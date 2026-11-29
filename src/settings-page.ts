@@ -538,41 +538,52 @@ body{min-height:100vh}
 .st-banner{width:min(1080px,calc(100% - 32px));margin:12px auto 0;padding:10px 14px;border-radius:10px;background:var(--accent-tint);color:var(--text);font-size:14px}
 .st-banner.warn{background:color-mix(in srgb,var(--warning) 16%,var(--surface))}
 .st-banner.ok{background:var(--ok-tint)}
-.st-layout{display:grid;grid-template-columns:200px minmax(0,1fr);gap:40px;width:min(1080px,100%);margin:0 auto;padding:24px 16px 48px}
+.st-layout{display:grid;grid-template-columns:200px minmax(0,1fr);gap:56px;justify-content:center;width:min(1080px,100%);margin:0 auto;padding:24px 16px 48px}
 .st-layout.st-setup{grid-template-columns:minmax(0,680px);justify-content:center}
 .st-nav{position:sticky;top:76px;align-self:start;display:flex;flex-direction:column;gap:2px}
 .st-nav a{display:block;padding:7px 10px;border-radius:8px;color:var(--text-2);text-decoration:none;font-size:14px}
 .st-nav a:hover{background:var(--fill);color:var(--text)}
 .st-nav a.on{background:var(--fill);color:var(--text);font-weight:600}
-.st-main{min-width:0;max-width:720px}
-.st-section{padding:8px 0 36px;margin-bottom:28px;border-bottom:1px solid var(--line);scroll-margin-top:72px}
+.st-main{min-width:0;max-width:760px}
+.st-section{position:relative;padding:4px 0 36px;margin-bottom:28px;border-bottom:1px solid var(--line);scroll-margin-top:72px}
 .st-section:last-child{border-bottom:0}
-.st-section h2{margin:0 0 4px;font-size:20px;font-weight:600;letter-spacing:-.01em}
-.st-section h3{margin:0 0 2px;font-size:15px;font-weight:600}
-.st-lede{margin:0 0 20px;color:var(--muted);font-size:14px;max-width:62ch}
-.st-form{display:flex;flex-direction:column;gap:18px}
-.st-field{display:flex;flex-direction:column;gap:6px}
-.st-field>label,.st-label{font-size:14px;font-weight:600;color:var(--text)}
+.st-section h2{margin:0 0 4px;padding-right:120px;font-size:18px;font-weight:600;letter-spacing:-.01em}
+.st-lede{margin:0 0 6px;color:var(--muted);font-size:14px;max-width:62ch}
+/* A setting is a row: the label and its help on the left, the control on the right, a hairline between rows. */
+.st-form{display:block}
+.st-field{display:grid;grid-template-columns:280px minmax(0,1fr);column-gap:32px;row-gap:4px;align-items:start;padding:14px 0;border-top:1px solid var(--line)}
+.st-field>label,.st-label{font-size:14px;font-weight:500;color:var(--text)}
+.st-field>label{grid-column:1;padding-top:9px;line-height:20px}
+.st-field>input,.st-field>select,.st-field>textarea,.st-field>.st-secret,.st-field>.st-inline,.st-field>.st-error{grid-column:2}
+.st-field>.st-help{grid-column:1}
 .st-help{margin:0;color:var(--muted);font-size:12.5px;line-height:1.5;max-width:62ch}
 .st-error{margin:0;color:var(--critical-text);font-size:12.5px}
 .st-input,.st-field input[type=text],.st-field input[type=password],.st-field input[type=url],.st-field input[type=email],.st-field input[type=number],.st-field select,.st-field textarea{
-  width:100%;min-height:40px;padding:8px 11px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px}
-.st-field textarea{min-height:76px;resize:vertical;line-height:1.5}
+  width:100%;min-height:38px;padding:8px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;transition:border-color .12s}
+.st-field textarea{min-height:64px;resize:vertical;line-height:1.5}
 .st-field input:focus,.st-field select:focus,.st-field textarea:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
 .st-field.bad input,.st-field.bad select,.st-field.bad textarea{border-color:var(--critical)}
+@media(hover:hover){.st-field:not(.bad) input:hover,.st-field:not(.bad) select:hover,.st-field:not(.bad) textarea:hover{border-color:var(--muted)}}
 .st-field input::placeholder,.st-field textarea::placeholder{color:var(--muted);opacity:.75}
+.st-field input[inputmode=numeric]{max-width:128px;font-variant-numeric:tabular-nums}
+.st-field select{max-width:280px}
+.st-field[data-key=LLM_MODEL] input{max-width:320px}
 .st-row2{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:12px}
-.st-toggle{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;cursor:pointer}
-.st-toggle .st-toggle-text{display:flex;flex-direction:column;gap:4px}
-.st-toggle input{appearance:none;-webkit-appearance:none;position:relative;flex:none;width:36px;height:20px;margin:2px 0 0;border-radius:10px;background:var(--switch-off);cursor:pointer;transition:background .12s}
+.st-row2 .st-field{display:flex;flex-direction:column;gap:6px;padding:0;border-top:0}
+.st-row2 .st-field>label{padding-top:0}
+.st-toggle{cursor:pointer}
+.st-field>.st-toggle{grid-column:1 / -1;display:grid;grid-template-columns:280px minmax(0,1fr);column-gap:32px;row-gap:4px;align-items:start}
+.st-toggle .st-toggle-text{display:flex;flex-direction:column;gap:4px;grid-column:1}
+.st-toggle input{appearance:none;-webkit-appearance:none;position:relative;flex:none;grid-column:2;grid-row:1;width:36px;height:20px;margin:0;border-radius:10px;background:var(--switch-off);cursor:pointer;transition:background .12s}
 .st-toggle input::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .2s cubic-bezier(.2,.7,.2,1)}
 .st-toggle input:checked{background:var(--accent)}.st-toggle input:checked::after{transform:translateX(16px)}
 .st-secret{display:flex;align-items:center;gap:8px}
 .st-secret input{flex:1}
-.st-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;background:var(--fill);color:var(--muted);white-space:nowrap}
-.st-pill.set{background:var(--ok-tint);color:var(--ok)}
-.st-pill.warn{background:color-mix(in srgb,var(--warning) 18%,var(--surface));color:var(--warning-text)}
-.st-pill.off{background:var(--fill);color:var(--muted)}
+/* A state is a word in its colour, not a badge: the rows carry enough edges already. */
+.st-pill{display:inline-block;font-size:12.5px;font-weight:500;color:var(--muted);white-space:nowrap}
+.st-pill.set{color:var(--ok)}
+.st-pill.warn{color:var(--warning-text)}
+.st-pill.off{color:var(--muted)}
 .st-link{border:0;background:none;padding:4px 2px;color:var(--accent);font:inherit;font-size:13px;cursor:pointer}
 .st-link:hover{text-decoration:underline}
 .st-link.danger{color:var(--critical-text)}
@@ -581,8 +592,8 @@ body{min-height:100vh}
 .st-more>summary::-webkit-details-marker{display:none}
 .st-more>summary::before{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .15s}
 .st-more[open]>summary::before{transform:rotate(45deg)}
-.st-more>.st-form{margin-top:18px}
-.st-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding-top:4px}
+.st-more>.st-form{margin-top:0}
+.st-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding-top:12px}
 .st-result{margin-right:auto;font-size:13px;color:var(--muted)}
 .st-foot .st-btn+.st-result{margin-left:4px}
 .st-result.ok{color:var(--ok)}.st-result.bad{color:var(--critical-text)}
@@ -592,19 +603,38 @@ body{min-height:100vh}
 .st-btn.primary:hover:not(:disabled){filter:brightness(1.07);background:var(--accent)}
 .st-btn.danger{color:var(--critical-text)}
 .st-btn:disabled{opacity:.5;cursor:default}
+/* Quiet while there is nothing to save, primary once a value differs from what is stored. */
+.st-foot>.st-btn.primary:disabled{border-color:transparent;background:none;color:var(--muted);opacity:1;font-weight:500}
+/* The test of a section sits by its heading. */
+.st-form>.st-foot>.st-btn:not(.primary){position:absolute;top:3px;right:0;min-height:34px;padding:5px 12px;border:0;background:none;color:var(--accent)}
 .st-mailboxes{list-style:none;margin:0 0 16px;padding:0;border-top:1px solid var(--line)}
-.st-mb{display:grid;grid-template-columns:10px minmax(0,1fr) auto;align-items:center;gap:12px;padding:14px 2px;border-bottom:1px solid var(--line)}
+.st-mb{display:grid;grid-template-columns:10px minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
 .st-dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .st-dot.ready{background:var(--ok)}.st-dot.warn{background:var(--warning)}.st-dot.off{background:var(--line-strong)}
 .st-mb-name{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .st-mb-meta{color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .st-mb-note{font-size:12.5px;margin-top:3px}
 .st-mb-note.ok{color:var(--ok)}.st-mb-note.bad{color:var(--critical-text)}
-.st-mb-actions{display:flex;align-items:center;gap:6px}
+.st-mb-actions{display:flex;align-items:center;gap:2px}
+.st-mb-actions .st-pill{margin-right:6px}
+.st-mb-actions .st-btn,.st-block .st-btn:not(.primary){min-height:32px;padding:4px 8px;border:0;background:none;color:var(--accent);font-size:13px;font-weight:600;border-radius:8px}
+@media(hover:hover){.st-mb-actions .st-btn:hover:not(:disabled),.st-block .st-btn:not(.primary):hover:not(:disabled){background:var(--fill)}}
+[data-mailboxes]>button.st-btn{width:100%;margin-top:8px;min-height:40px;border:1px dashed var(--line-strong);border-radius:10px;background:none;color:var(--accent);font-weight:600}
+[data-mailboxes]>button.st-btn:hover:not(:disabled){border-color:var(--accent);background:none}
 .st-empty{color:var(--muted);font-size:14px;padding:16px 2px;border-bottom:1px solid var(--line);margin:0}
+/* Access: the administrator password is a row too, its actions where the controls start. */
 .st-block{display:flex;flex-direction:column;gap:10px;padding:16px 0;border-top:1px solid var(--line)}
-.st-block:first-of-type{border-top:0;padding-top:0}
-.st-token{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:10px 0}
+.st-block:first-of-type{display:grid;grid-template-columns:280px minmax(0,1fr);column-gap:32px;row-gap:10px;align-items:start;padding-top:14px}
+.st-block>h3{margin:0;font-size:14px;font-weight:500;line-height:20px}
+.st-block>.st-help{margin:0}
+.st-block:first-of-type>h3{grid-column:1;grid-row:1}
+.st-block:first-of-type>.st-help{grid-column:1;grid-row:2}
+.st-block:first-of-type>.st-inline{grid-column:2;grid-row:1;margin:0}
+.st-block:first-of-type>.st-form{grid-column:2}
+.st-block:first-of-type>.st-help:last-child{grid-column:1 / -1;grid-row:auto;max-width:72ch;margin-top:6px}
+.st-block>.st-help:last-child{margin-top:14px}
+.st-token{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:14px 0;border-top:1px solid var(--line)}
+.st-block>.st-field{margin-top:4px}
 .st-code{display:block;padding:9px 11px;border-radius:8px;background:var(--fill);font:13px/1.5 ui-monospace,"SF Mono",Menlo,monospace;word-break:break-all;user-select:all}
 .st-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .st-steps{display:flex;gap:6px;list-style:none;margin:0 0 28px;padding:0;counter-reset:step}
@@ -626,6 +656,10 @@ body{min-height:100vh}
 .st-dialog-head{padding:18px 20px 6px}
 .st-dialog-head h2{margin:0;font-size:18px;font-weight:600}
 .st-dialog-body{padding:12px 20px 18px;overflow:auto;display:flex;flex-direction:column;gap:16px}
+/* The dialog is narrower: a shorter label column, and the help under the control. */
+.st-dialog .st-field{grid-template-columns:132px minmax(0,1fr);column-gap:16px;padding:12px 0;border-top:0}
+.st-dialog .st-field>label{padding-top:9px}
+.st-dialog .st-field>.st-help,.st-dialog .st-field>*:not(label):not(.st-help):not(.st-error){grid-column:2}
 .st-dialog-foot{display:flex;align-items:center;gap:10px;padding:14px 20px;border-top:1px solid var(--line)}
 .st-dialog-foot .st-spacer{flex:1}
 .st-note{margin:0;padding:10px 12px;border-radius:8px;background:var(--fill);color:var(--text-2);font-size:13px;line-height:1.5}
@@ -648,6 +682,20 @@ body{min-height:100vh}
   .st-mb{grid-template-columns:10px minmax(0,1fr);}
   .st-mb-actions{grid-column:2}
   .st-summary li{grid-template-columns:110px minmax(0,1fr)}
+  .st-section h2{padding-right:0}
+  .st-form>.st-foot>.st-btn:not(.primary){top:0}
+  .st-field{grid-template-columns:minmax(0,1fr);row-gap:6px}
+  .st-field>label{grid-column:1;padding-top:0}
+  .st-field>input,.st-field>select,.st-field>textarea,.st-field>.st-secret,.st-field>.st-inline,.st-field>.st-help,.st-field>.st-error{grid-column:1}
+  .st-field select,.st-field input[inputmode=numeric],.st-field[data-key=LLM_MODEL] input{max-width:none}
+  .st-field>.st-toggle{grid-template-columns:minmax(0,1fr) auto;column-gap:16px}
+  .st-toggle .st-toggle-text{grid-column:1}
+  .st-toggle input{grid-column:2;margin:2px 0 0}
+  .st-block:first-of-type{display:block}
+  .st-block:first-of-type>.st-inline{margin-top:10px}
+  .st-dialog .st-field{grid-template-columns:minmax(0,1fr);row-gap:6px}
+  .st-dialog .st-field>label{padding-top:0}
+  .st-dialog .st-field>.st-help,.st-dialog .st-field>*:not(label):not(.st-help):not(.st-error){grid-column:1}
 }
 `;
 
