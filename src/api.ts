@@ -31,7 +31,7 @@ import type { PollStats } from './services/watcher.js';
 import { mailboxFailure, resolveTarget, sendBodyLimit, type WebBackend } from './web-actions.js';
 import { BodyTooLargeError, crossSite, json, readBody, timedOut, within, type WebResponse } from './web-http.js';
 import { liveHub } from './web-live.js';
-import type { Language } from './web-strings.js';
+import type { Language } from './lang.js';
 
 export interface ApiOptions {
   backend?: Partial<WebBackend> | undefined;

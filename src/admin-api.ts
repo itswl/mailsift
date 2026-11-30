@@ -47,7 +47,7 @@ import {
 } from './services/settings-store.js';
 import { hostPort, requestChannel } from './web-access.js';
 import { json, rateWindow, readCookie, readJson, type WebResponse } from './web-http.js';
-import type { Language } from './web-strings.js';
+import type { Language } from './lang.js';
 
 const log = getLogger('settings');
 

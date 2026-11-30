@@ -29,6 +29,7 @@ import { ADMIN_COOKIE, adminCookie, adminSessionOf, routeAdmin, routeProviderRed
 import { agentPrincipal, owner, type Principal } from './agents/principal.js';
 import { agentByToken, sawAgent } from './agents/registry.js';
 import { failed, routeApi, type ApiOptions } from './api.js';
+import { isLanguage, type Language } from './lang.js';
 import { McpToolError } from './mcp-errors.js';
 import { bootId, serverMode } from './services/runtime-control.js';
 import {
@@ -54,7 +55,6 @@ export interface SiteOptions extends ApiOptions {
   setupMode?: boolean | undefined;
 }
 
-export type Language = 'en' | 'zh-CN';
 export const LANGUAGE_COOKIE = 'mailsift_lang';
 
 /**
@@ -64,7 +64,7 @@ export const LANGUAGE_COOKIE = 'mailsift_lang';
  */
 export function languageOf(req: IncomingMessage): Language {
   const stored = readCookie(req.headers.cookie, LANGUAGE_COOKIE);
-  if (stored === 'zh-CN' || stored === 'en') return stored;
+  if (isLanguage(stored)) return stored;
   const ranked = String(req.headers['accept-language'] ?? '').split(',')
     .map((part, index) => {
       const [tag = '', ...params] = part.trim().toLowerCase().split(';');

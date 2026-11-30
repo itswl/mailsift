@@ -56,7 +56,7 @@ import {
 import {
   json, rateWindow, readJson, readJsonOrSize, text, textList, timedOut, within, type Session, type TimedOut, type WebResponse,
 } from './web-http.js';
-import type { Language } from './web-strings.js';
+import type { Language } from './lang.js';
 import { getLogger } from './logger.js';
 import { suppressSelfForwards } from './services/triage.js';
 

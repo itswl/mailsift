@@ -7,7 +7,7 @@
  * values reach it unchanged (see services/settings-store.ts). A key that is not
  * listed here cannot be saved.
  */
-import type { Language } from './web-strings.js';
+import type { Language } from './lang.js';
 
 export type FieldType = 'text' | 'secret' | 'number' | 'boolean' | 'textarea' | 'select' | 'url' | 'list';
 
