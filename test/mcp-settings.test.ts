@@ -11,20 +11,22 @@ import * as imapClient from '../src/imap/client.js';
 import { authorizedUsernames } from '../src/imap/auth.js';
 import { setSettingsAccounts } from '../src/config.js';
 import { StateStore } from '../src/services/state.js';
-import {
-  adminSessionValid, claimAdmin, closeSettingsStore, issueSetupCode, readSettings, signInAdmin, startAdminSession, updateSettings,
-} from '../src/services/settings-store.js';
+import { closeSettingsStore, readSettings } from '../src/services/settings-store.js';
 import { rememberBootState } from '../src/services/settings-runtime.js';
 import { onRestartRequested, resetRuntimeControl, setServerMode } from '../src/services/runtime-control.js';
+import { activity } from '../src/agents/ledger.js';
+import { asOwner, refusalOf } from './helpers.js';
 
 /**
- * The settings API of the page, as tools.
+ * The settings, as tools.
  *
- * Each of these tools is one route of admin-api.ts run in-process, so what is
- * tested here is the join: that a caller is admitted by its credential alone,
- * that what the page is handed to redraw itself with becomes an answer a
- * caller can read, and that a refusal comes back under the codes the other
- * tools use. What each route checks for itself is in test/admin-api.test.ts.
+ * Each of these operations is one route of admin-api.ts run in-process, so
+ * what is tested here is the join: that a caller is admitted by what it is
+ * granted alone (the stand-in `admin` has the settings; the operator has the
+ * rules that decide mail and no other setting), that what the settings layer
+ * answers to redraw a page with becomes an answer a caller can read, and that
+ * a refusal comes back under the codes the other tools use. What each route
+ * checks for itself is in test/admin-api.test.ts.
  */
 const open: Array<() => Promise<void>> = [];
 
@@ -84,15 +86,8 @@ async function refusal(client: Client, name: string, args: Record<string, unknow
   return JSON.parse((answer.content as Array<{ text: string }>)[0]!.text) as Record<string, unknown>;
 }
 
-/** The administrator password, set as the first-run form sets it. */
-function claim(password: string): void {
-  expect(claimAdmin(issueSetupCode()!, password)).toBeTruthy();
-}
-
 const settingsOf = (answer: Record<string, unknown>): Record<string, Record<string, unknown>> =>
   Object.fromEntries((answer['settings'] as Array<Record<string, unknown>>).map((field) => [field['key'], field]));
-
-const PASSWORD = 'the first password';
 
 describe('the rules that decide mail without a model', () => {
   it('gives them to a writer as the service will run on them, and changes only what is asked', async () => {
@@ -176,19 +171,37 @@ describe('the rules that decide mail without a model', () => {
   });
 });
 
-describe('the administrator’s tools', () => {
-  it('are reached by the token alone: nothing else is asked of the caller, and the page’s whole state is never handed over', async () => {
-    // No password is set and no browser is signed in: an administrator who issued the token is not made to sign in again.
+describe('the settings tools', () => {
+  it('are reached by the grant alone: nothing else is asked of the caller, and the page’s whole state is never handed over', async () => {
+    // No password is set and no browser is signed in: an agent the owner granted the settings is not asked for either.
     expect(readSettings().setupCompletedAt).toBeUndefined();
     const holder = await connect({ admin: true });
     const all = await call(holder, 'get_settings');
     expect(all).toMatchObject({
       mode: 'running', setupComplete: false, restart: { pending: false, manual: false }, supervised: false,
-      tokens: { read: false, write: false, admin: false }, oauthApps: { gmail: false, outlook: false },
+      oauthApps: { gmail: false, outlook: false },
     });
     expect(typeof all['timeZone']).toBe('string');
     // The page's copies of the values, and where the request came from, are the page's business.
     for (const key of ['values', 'secrets', 'channel']) expect(all).not.toHaveProperty(key);
+    // The tokens of 0.3 are agents now, and nothing of them is among the settings.
+    expect(all).not.toHaveProperty('tokens');
+  });
+
+  it('are refused to an agent that has the mailbox and not the settings, and the leash to every agent', async () => {
+    const writer = await connect({ writable: true });
+    for (const name of ['get_settings', 'update_settings', 'manage_mailbox', 'test_notifications', 'test_model']) {
+      expect(await refusal(writer, name, { values: { DIGEST_HOUR: '8' }, action: 'delete', id: 'x' }), name).toMatchObject({ code: 'NOT_GRANTED' });
+    }
+    expect(readSettings().values).toEqual({});
+    // Who the agents are, and finishing setup, are the owner's whatever is granted; what 0.3 did with a token is no operation.
+    const holder = await connect({ admin: true });
+    for (const name of ['make_agent', 'set_grants', 'revoke_agent', 'finish_setup']) {
+      expect(await refusal(holder, name, { name: 'helper', grants: { settings: 'on' } }), name).toMatchObject({ code: 'OWNER_ONLY' });
+    }
+    for (const name of ['rotate_token', 'change_admin_password', 'end_other_sessions']) {
+      expect(await refusal(holder, name, { kind: 'admin' }), name).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    }
   });
 
   it('lists every setting with its meaning, its limits and its value, and a secret only as set', async () => {
@@ -206,7 +219,7 @@ describe('the administrator’s tools', () => {
     // A secret is never given back, only whether one is stored; the words of the page are English here, whoever asks.
     expect(fields['LLM_API_KEY']).toMatchObject({ type: 'secret', label: 'API key', set: false });
     expect(fields['LLM_API_KEY']).not.toHaveProperty('value');
-    // The tokens are replaced one at a time by rotate_token, and are not among the settings.
+    // The three tokens of 0.3 are carried over as agents, and are not among the settings.
     for (const key of ['MCP_TOKEN', 'MCP_WRITE_TOKEN', 'MCP_ADMIN_TOKEN']) expect(fields[key]).toBeUndefined();
 
     await call(holder, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123', DIGEST_HOUR: '8' } });
@@ -223,7 +236,7 @@ describe('the administrator’s tools', () => {
     expect((some['settings'] as unknown[]).map((field) => (field as { key: string }).key)).toEqual(['DIGEST_HOUR', 'SMTP_ENABLED']);
     expect(some['unknown']).toEqual(['NOPE']);
     // The rest of the answer is the same as it is without keys.
-    expect(some).toMatchObject({ mode: 'running', tokens: { read: false, write: false, admin: false } });
+    expect(some).toMatchObject({ mode: 'running', setupComplete: false, oauthApps: { gmail: false, outlook: false } });
   });
 
   it('saves settings as the page does, all of a save or none of it, and says how the change takes effect', async () => {
@@ -251,7 +264,7 @@ describe('the administrator’s tools', () => {
     expect(await refusal(holder, 'update_settings', { values: {} })).toMatchObject({ code: 'INVALID_ARGUMENT' });
     const many = Object.fromEntries(Array.from({ length: 201 }, (_, n) => [`K${n}`, 'x']));
     expect(await refusal(holder, 'update_settings', { values: many })).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    // The API tokens are not settings: one is replaced by rotate_token alone.
+    // The tokens of 0.3 are not settings: an agent's token is made, and taken away, by the owner alone.
     expect(await refusal(holder, 'update_settings', { values: { MCP_ADMIN_TOKEN: 'ms_mine' } })).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(readSettings().values['MCP_ADMIN_TOKEN']).toBeUndefined();
   });
@@ -441,80 +454,41 @@ describe('the administrator’s tools', () => {
     expect(readSettings().values['LLM_API_KEY']).toBeUndefined();
   });
 
-  it('replaces any of the three tokens, and gives the new one once', async () => {
-    const holder = await connect({ admin: true });
-    const issued: Record<string, string> = {};
-    for (const kind of ['read', 'write', 'admin']) {
-      const answer = await call(holder, 'rotate_token', { kind });
-      expect(answer).toMatchObject({ kind, applied: 'manual' });
-      expect(answer).not.toHaveProperty('state');
-      issued[kind] = String(answer['token']);
-      expect(issued[kind]).toMatch(/^ms_/);
-    }
-    // Each is its own value, and each is what is stored under its own key.
-    expect(new Set(Object.values(issued)).size).toBe(3);
-    expect(readSettings().values).toMatchObject({ MCP_TOKEN: issued['read'], MCP_WRITE_TOKEN: issued['write'], MCP_ADMIN_TOKEN: issued['admin'] });
-    expect((await call(holder, 'get_settings'))['tokens']).toEqual({ read: true, write: true, admin: true });
-    // A kind that is not one of the three is a wrong argument, and replaces nothing.
-    expect(await refusal(holder, 'rotate_token', { kind: 'root' })).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(Object.keys(readSettings().values)).toHaveLength(3);
+  it('finishes setup for the owner alone, and only with a mailbox that can be checked', async () => {
+    setServerMode('setup');
+    expect(await refusalOf(asOwner(store, 'finish_setup'))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('no_mailbox') });
+    expect(readSettings().setupCompletedAt).toBeUndefined();
+    await asOwner(store, 'manage_mailbox', { action: 'save', mailbox: { provider: 'qq', username: 'me@qq.com', password: 'pw' } });
+    const done = await asOwner(store, 'finish_setup');
+    // No supervisor in a test: the owner is told to restart.
+    expect(done).toMatchObject({ finished: true, applied: 'manual' });
+    expect(String(done['restart'])).toContain('restarted by hand');
+    expect(done).not.toHaveProperty('state');
+    expect(readSettings().setupCompletedAt).toBeTruthy();
   });
 
-  it('changes the administrator password only with the current one, as the page asks for it', async () => {
-    claim(PASSWORD);
-    const holder = await connect({ admin: true });
-    // A leaked token does not lock its owner out: the current password is still needed.
-    const wrong = await refusal(holder, 'change_admin_password', { current: 'not the password', next: 'the second password' });
-    expect(wrong).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(String(wrong['message'])).toContain('not_accepted');
-    expect(String(wrong['hint'])).toContain('Ask the owner for it');
-    expect(await refusal(holder, 'change_admin_password', { current: PASSWORD, next: 'short' })).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(signInAdmin(PASSWORD)).toBeTruthy();
-
-    // Every session of the page is ended by the change; the tokens are as they were.
-    const browser = startAdminSession();
-    await call(holder, 'rotate_token', { kind: 'admin' });
-    expect(await call(holder, 'change_admin_password', { current: PASSWORD, next: 'the second password' }))
-      .toMatchObject({ changed: true });
-    expect(adminSessionValid(browser)).toBe(false);
-    expect(signInAdmin(PASSWORD)).toBeUndefined();
-    expect(signInAdmin('the second password')).toBeTruthy();
-    expect(readSettings().values['MCP_ADMIN_TOKEN']).toMatch(/^ms_/);
-  });
-
-  it('signs out every browser session of the page', async () => {
-    claim(PASSWORD);
-    const holder = await connect({ admin: true });
-    const one = startAdminSession();
-    const two = startAdminSession();
-    // The caller holding the token keeps no session, so every one there is belongs to a browser: the two here, and the
-    // one the claim form opened.
-    expect(await call(holder, 'end_other_sessions')).toEqual({ ended: 3 });
-    expect(adminSessionValid(one)).toBe(false);
-    expect(adminSessionValid(two)).toBe(false);
-    expect(await call(holder, 'end_other_sessions')).toEqual({ ended: 0 });
-    // Signing in again is as it was.
-    expect(signInAdmin(PASSWORD)).toBeTruthy();
-  });
-
-  it('puts on record which setting, token and mailbox a call was about, and never a value', async () => {
+  it('puts on record which setting and mailbox a call was about, and never a value', async () => {
     const holder = await connect({ admin: true });
     await call(holder, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123', DIGEST_HOUR: '8' } });
-    await call(holder, 'rotate_token', { kind: 'admin' });
     const added = await call(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'qq', username: 'me@qq.com', password: 'p|w' } });
     const id = String((added['mailbox'] as Record<string, unknown>)['id']);
     await call(holder, 'manage_mailbox', { action: 'save', id, mailbox: { name: 'Work', password: 'another|one' } });
     const targets = (action: string): Array<Record<string, string>> => store.listMcpAudit(20)
       .filter((row) => row.action === action).map((row) => JSON.parse(row.target ?? '{}') as Record<string, string>);
     expect(targets('update_settings')).toEqual([{ settings: 'LLM_API_KEY,DIGEST_HOUR' }]);
-    expect(targets('rotate_token')).toEqual([{ kind: 'admin' }]);
     // Newest first, as list_audit gives them.
     expect(targets('manage_mailbox')).toEqual([{ action: 'save', id }, { action: 'save' }]);
-    // A value may be a secret, a password or a token: none of them is written down.
-    const written = JSON.stringify(store.listMcpAudit(50));
-    for (const secret of ['sk-secret-123', 'p|w', 'another|one', readSettings().values['MCP_ADMIN_TOKEN']!]) {
-      expect(written, 'a value in the audit').not.toContain(secret);
+    // Each row is under the agent's own name.
+    expect(new Set(store.listMcpAudit(20).map((row) => row.client))).toEqual(new Set(['agent:admin']));
+    // A value may be a secret or a password: none of them is written down, in the audit or in the ledger.
+    const written = JSON.stringify([store.listMcpAudit(50), activity(store, { limit: 50 })]);
+    for (const secret of ['sk-secret-123', 'p|w', 'another|one']) {
+      expect(written, 'a value on record').not.toContain(secret);
     }
+    // The ledger has each change with the plain facts of it: which settings, which action on a mailbox.
+    expect(activity(store, { limit: 50 }).map((row) => [row.actor, row.op, row.outcome])).toEqual([
+      ['agent:admin', 'manage_mailbox', 'done'], ['agent:admin', 'manage_mailbox', 'done'], ['agent:admin', 'update_settings', 'done'],
+    ]);
   });
 });
 

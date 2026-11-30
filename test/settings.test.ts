@@ -7,11 +7,13 @@ import type { IncomingMessage } from 'node:http';
 import { createRequire } from 'node:module';
 import {
   adminPasswordSet, adminSessionValid, changeAdminPassword, claimAdmin, closeSettingsStore, endOtherAdminSessions,
-  ensureAccessTokens, issueSetupCode, newAccessToken, normalizeSetupCode, readSettings, resetAdmin, savePendingSignIn, settingsKeyPath,
+  issueSetupCode, normalizeSetupCode, readSettings, resetAdmin, savePendingSignIn, settingsKeyPath,
   signInAdmin, SettingsKeyError, startAdminSession, takePendingSignIn, updateSettings,
 } from '../src/services/settings-store.js';
-import { applySettings, differsFromBoot, mailboxReadiness, rememberBootState } from '../src/services/settings-runtime.js';
-import { checkField, crossFieldProblems, FIELD_BY_KEY, SECRET_KEYS, TRIAGE_RULE_KEYS } from '../src/settings-catalog.js';
+import { applyLiveSettings, applySettings, differsFromBoot, mailboxReadiness, rememberBootState } from '../src/services/settings-runtime.js';
+import {
+  ACCESS_TOKEN_KEYS, checkField, crossFieldProblems, FIELD_BY_KEY, LIVE_KEYS, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, TRIAGE_RULE_KEYS,
+} from '../src/settings-catalog.js';
 import { loadConfig, setSettingsAccounts } from '../src/config.js';
 import { requestChannel } from '../src/web-access.js';
 import { authorizedUsernames, TokenStore } from '../src/imap/auth.js';
@@ -68,21 +70,6 @@ describe('the settings document', () => {
     closeSettingsStore();
     writeFileSync(settingsKeyPath(), Buffer.alloc(32, 7));
     expect(() => readSettings()).toThrow(/not the key/);
-  });
-
-  it('creates the API tokens once, different from each other, and never the admin token', () => {
-    const first = ensureAccessTokens();
-    expect(first.read).not.toBe(first.write);
-    expect(first.read).toMatch(/^ms_/);
-    expect(ensureAccessTokens()).toEqual(first);
-    // The admin token carries everything: it exists only once an administrator asks for it (see test/admin-api.test.ts).
-    expect(readSettings().values['MCP_ADMIN_TOKEN']).toBeUndefined();
-    expect(ensureAccessTokens()).toEqual(first);
-    expect(readSettings().values['MCP_ADMIN_TOKEN']).toBeUndefined();
-    // Once one is issued it is left alone, like the other two.
-    updateSettings((doc) => { doc.values['MCP_ADMIN_TOKEN'] = newAccessToken(); });
-    expect(ensureAccessTokens()).toEqual(first);
-    expect(readSettings().values['MCP_ADMIN_TOKEN']).toMatch(/^ms_/);
   });
 
   it('keeps a pending OAuth sign-in across a restart, for one use only', () => {
@@ -152,11 +139,11 @@ describe('administrator access', { timeout: 30_000 }, () => {
     expect(claimAdmin(code, 'a fresh long password')).toBeTruthy();
   });
 
-  it('loses no API token to that reset: they are settings, replaced one at a time by their own route', () => {
+  it('loses no token of 0.3 still stored to that reset: it waits there to be carried over as an agent', () => {
     updateSettings((doc) => { doc.values['MCP_ADMIN_TOKEN'] = 'ms_admin'; });
     resetAdmin();
-    // A reset is for an administrator who forgot the password. A token that may have leaked is replaced after signing
-    // back in, which is what the page's Access section and rotate_token do.
+    // A reset is for an owner who forgot the password. What an agent may do is taken away after signing
+    // back in, by revoking it or moving its grants.
     expect(readSettings().values['MCP_ADMIN_TOKEN']).toBe('ms_admin');
   });
 
@@ -192,9 +179,27 @@ describe('the field catalog', () => {
     }
     // Each token is managed by its own control, never through the field list.
     for (const key of ['MCP_TOKEN', 'MCP_WRITE_TOKEN', 'MCP_ADMIN_TOKEN']) expect(FIELD_BY_KEY.has(key), key).toBe(false);
-    // The four settings a writer may change without being the administrator, and no more.
+    // The four settings the rules grant reaches without the settings grant, and no more.
     expect([...TRIAGE_RULE_KEYS].sort()).toEqual(['MAIL_ALWAYS_IMPORTANT', 'MAIL_CONTEXT', 'MAIL_KEYWORDS', 'MAIL_NEVER_IMPORTANT']);
     for (const key of TRIAGE_RULE_KEYS) expect(FIELD_BY_KEY.has(key), key).toBe(true);
+  });
+
+  it('has a section for the agents, whose three settings are read where they are used', () => {
+    const agents = SETTING_FIELDS.filter((field) => field.section === 'agents');
+    expect(agents.map((field) => field.key)).toEqual(['AGENT_INSTRUCTIONS', 'AGENT_HOLD_SECONDS', 'AGENT_TAKEN_MINUTES']);
+    expect(agents.every((field) => field.live === true)).toBe(true);
+    expect([...LIVE_KEYS].sort()).toEqual(['AGENT_HOLD_SECONDS', 'AGENT_INSTRUCTIONS', 'AGENT_TAKEN_MINUTES']);
+    expect(SECTION_TITLES.agents).toEqual({ en: 'Agents', zh: '智能体' });
+    const field = (key: string) => FIELD_BY_KEY.get(key)!;
+    // The hold may be switched off, and is held to a quarter of an hour; a taking to between five minutes and four hours.
+    expect(checkField(field('AGENT_HOLD_SECONDS'), '0')).toEqual({ value: '0' });
+    expect(checkField(field('AGENT_HOLD_SECONDS'), '900')).toEqual({ value: '900' });
+    expect(checkField(field('AGENT_HOLD_SECONDS'), '901')).toHaveProperty('problem');
+    expect(checkField(field('AGENT_TAKEN_MINUTES'), '4')).toHaveProperty('problem');
+    expect(checkField(field('AGENT_TAKEN_MINUTES'), '240')).toEqual({ value: '240' });
+    expect(checkField(field('AGENT_INSTRUCTIONS'), 'x'.repeat(4001))).toHaveProperty('problem');
+    // The three tokens of 0.3 are named so a database from then hands them over once, and are no setting.
+    expect(ACCESS_TOKEN_KEYS).toEqual(['MCP_TOKEN', 'MCP_WRITE_TOKEN', 'MCP_ADMIN_TOKEN']);
   });
 });
 
@@ -223,15 +228,48 @@ describe('handing the settings to the service', () => {
     expect(process.env.LOG_LEVEL).toBe('error');
   });
 
-  it('gives the service a token issued in Settings in place of the one it was started with', () => {
+  it('hands the process a token of 0.3 that is still stored, in place of the one it was started with', () => {
     process.env.MCP_ADMIN_TOKEN = 'ms_from-the-environment';
     const doc = updateSettings((d) => { d.values['MCP_ADMIN_TOKEN'] = 'ms_rotated'; });
     applySettings(doc, new Set());
-    // What the endpoint reads at its next start is the one generated in Settings.
+    // What the listener reads as it starts, to carry over as an agent, is the one a 0.3 Settings page generated.
     expect(process.env.MCP_ADMIN_TOKEN).toBe('ms_rotated');
     const cleared = updateSettings((d) => { delete d.values['MCP_ADMIN_TOKEN']; });
     applySettings(cleared, new Set());
     expect(process.env.MCP_ADMIN_TOKEN).toBe('ms_from-the-environment');
+  });
+
+  it('puts a setting that is read where it is used in place at once, and asks for no restart for it', () => {
+    const boot = updateSettings((d) => { d.setupCompletedAt = 'now'; });
+    rememberBootState(boot, new Set());
+    process.env.AGENT_TAKEN_MINUTES = '45';
+    const saved = updateSettings((d) => {
+      d.values['AGENT_HOLD_SECONDS'] = '30';
+      d.values['AGENT_INSTRUCTIONS'] = 'Archive receipts.';
+      d.values['AGENT_TAKEN_MINUTES'] = '10';
+      d.values['POLL_INTERVAL_SECONDS'] = '600';
+    });
+    const interval = process.env.POLL_INTERVAL_SECONDS;
+    applyLiveSettings(saved);
+    expect(process.env.AGENT_HOLD_SECONDS).toBe('30');
+    expect(process.env.AGENT_INSTRUCTIONS).toBe('Archive receipts.');
+    expect(process.env.AGENT_TAKEN_MINUTES).toBe('10');
+    // Only those: a setting the service read as it started still waits for the restart.
+    expect(process.env.POLL_INTERVAL_SECONDS).toBe(interval);
+    // Removed again, each goes back to what the environment held before mailsift touched it.
+    const cleared = updateSettings((d) => {
+      for (const key of LIVE_KEYS) delete d.values[key];
+      delete d.values['POLL_INTERVAL_SECONDS'];
+    });
+    applyLiveSettings(cleared);
+    expect(process.env.AGENT_HOLD_SECONDS).toBeUndefined();
+    expect(process.env.AGENT_INSTRUCTIONS).toBeUndefined();
+    expect(process.env.AGENT_TAKEN_MINUTES).toBe('45');
+    delete process.env.AGENT_TAKEN_MINUTES;
+    // What is in place already is no part of what the running service was started with.
+    const live = updateSettings((d) => { d.values['AGENT_HOLD_SECONDS'] = '300'; });
+    expect(differsFromBoot(live, new Set())).toBe(false);
+    applyLiveSettings(updateSettings((d) => { delete d.values['AGENT_HOLD_SECONDS']; }));
   });
 
   it('needs a restart only when what the service runs on changed', () => {
