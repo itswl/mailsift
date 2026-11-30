@@ -535,7 +535,9 @@ button.digest-item{cursor:pointer;border-radius:6px}
 .message-note{display:flex;flex-wrap:wrap;align-items:center;gap:0 2px;margin:0 0 6px;font-size:12px;color:var(--muted)}
 .message-note.caution{flex-wrap:nowrap;align-items:flex-start;gap:6px;color:var(--warning-text);font-size:13px}
 .message-note .icon{flex:none;width:15px;height:15px;margin-top:2px}
-.message-note .text-btn{margin:-4px 0}
+/* "Always for <address>" names a whole address, and an address can be longer
+   than a phone: it wraps where it must instead of pushing the sheet sideways. */
+.message-note .text-btn{margin:-4px 0;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}
 .message>.inline-status,.message>.inline-error{margin:12px 0 4px}
 .mail-frame{display:block;width:100%;height:96px;border:0;background:transparent}
 .mail-frame.paper{border-radius:10px;background:#fff}
