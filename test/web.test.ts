@@ -669,6 +669,14 @@ describe('layout', () => {
     expect(page).toContain('.detail h3{margin:0 0 6px;font-size:18px;line-height:1.3;font-weight:600;overflow-wrap:anywhere}');
   });
 
+  it('lets the note that offers a sender\'s images wrap, so a long address does not scroll the sheet sideways', async () => {
+    // "Always for <address>" names a whole address, and a button is nowrap by
+    // default: a long one pushed the sheet's body past the edge, so the message
+    // and the cards beside it sat off-centre and could be dragged sideways.
+    const page = String((await routeWeb(request(), url('/'), '', seeded())).body);
+    expect(page).toContain('.message-note .text-btn{margin:-4px 0;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}');
+  });
+
   it('keeps a definition value inside its own grid column', async () => {
     // dd carries a 40px inline start margin by default.
     expect(String((await routeWeb(request(), url('/'), '', seeded())).body)).toContain('.detail dd{margin:0}');
