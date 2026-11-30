@@ -197,10 +197,10 @@ describe('the administrator’s tools', () => {
     expect(fields['DIGEST_HOUR']).toMatchObject({
       key: 'DIGEST_HOUR', section: 'schedule', type: 'number', label: 'Digest hour (0–23)', value: '', default: '9', min: 0, max: 23,
     });
-    expect(fields['LLM_PROVIDER']).toMatchObject({
-      type: 'select', value: '', default: 'deepseek',
-      options: ['deepseek', 'openai', 'openrouter', 'dashscope', 'moonshot', 'glm', 'zhipu', 'minimax', 'siliconflow', 'xai', 'custom'],
-    });
+    expect(fields['LLM_BASE_URL']).toMatchObject({ section: 'ai', type: 'url' });
+    // No provider to choose: an address, a key and a model are the whole of it.
+    expect(fields['LLM_PROVIDER']).toBeUndefined();
+    expect(fields['DECIDER_BASE_URL']).toMatchObject({ section: 'decider', type: 'url', value: '' });
     expect(fields['MAIL_CONTEXT']).toMatchObject({ section: 'triage', type: 'textarea', maxLength: 4000 });
     expect(fields['MAIL_CONTEXT']).not.toHaveProperty('advanced');
     // A secret is never given back, only whether one is stored; the words of the page are English here, whoever asks.

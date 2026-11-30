@@ -11,7 +11,7 @@ import type { Language } from './web-strings.js';
 
 export type FieldType = 'text' | 'secret' | 'number' | 'boolean' | 'textarea' | 'select' | 'url' | 'list';
 
-export type SectionId = 'ai' | 'notifications' | 'triage' | 'schedule' | 'privacy' | 'sending' | 'oauth' | 'access' | 'advanced';
+export type SectionId = 'ai' | 'decider' | 'notifications' | 'triage' | 'schedule' | 'privacy' | 'sending' | 'oauth' | 'access' | 'advanced';
 
 type Words = { en: string; zh: string };
 
@@ -47,27 +47,12 @@ const OFF_ON = [
   { value: 'true', label: w('Always', '总是') },
   { value: 'false', label: w('Never', '从不') },
 ];
-const LLM_PROVIDERS = ['deepseek', 'openai', 'openrouter', 'dashscope', 'moonshot', 'glm', 'zhipu', 'minimax', 'siliconflow', 'xai'];
-const LLM_PROVIDER_NAMES: Record<string, string> = {
-  deepseek: 'DeepSeek', openai: 'OpenAI', openrouter: 'OpenRouter', dashscope: 'DashScope (Qwen)', moonshot: 'Moonshot (Kimi)',
-  glm: 'GLM (bigmodel.cn)', zhipu: 'Zhipu', minimax: 'MiniMax', siliconflow: 'SiliconFlow', xai: 'xAI',
-};
-
 export const SETTING_FIELDS: SettingField[] = [
-  // ---- AI model ----
-  {
-    key: 'LLM_PROVIDER', section: 'ai', type: 'select', defaultValue: 'deepseek',
-    label: w('Provider', '模型服务商'),
-    help: w('Choose a preset, or "Custom endpoint" and enter its address below.', '选择预设，或选“自定义接口”并在下方填写地址。'),
-    options: [
-      ...LLM_PROVIDERS.map((value) => ({ value, label: w(LLM_PROVIDER_NAMES[value] ?? value, LLM_PROVIDER_NAMES[value] ?? value) })),
-      { value: 'custom', label: w('Custom endpoint (OpenAI-compatible)', '自定义接口（OpenAI 兼容）') },
-    ],
-  },
+  // ---- AI model: the summary model, at any OpenAI-compatible address ----
   {
     key: 'LLM_BASE_URL', section: 'ai', type: 'url', placeholder: 'https://api.example.com/v1',
     label: w('Endpoint address', '接口地址'),
-    help: w('Only for a custom endpoint, or to override a preset. mailsift posts to its /chat/completions.', '仅自定义接口或覆盖预设时填写；mailsift 会请求其 /chat/completions。'),
+    help: w('The base address of an OpenAI-compatible API; mailsift posts to its /chat/completions. Leave empty for DeepSeek.', 'OpenAI 兼容接口的基地址，mailsift 会请求其 /chat/completions。留空则使用 DeepSeek。'),
   },
   {
     key: 'LLM_MODEL', section: 'ai', type: 'text', defaultValue: 'deepseek-flash', maxLength: 200,
@@ -98,14 +83,24 @@ export const SETTING_FIELDS: SettingField[] = [
     help: w('Turn off only if the provider rejects response_format.', '仅在服务商不支持 response_format 时关闭。'),
   },
   { key: 'LLM_ALERT_AFTER_FAILURES', section: 'ai', type: 'number', defaultValue: '2', min: 1, max: 100, advanced: true, label: w('Alert after this many failed requests in a row', '连续失败多少次后告警') },
+  // ---- Two-stage decision model: a decision model answering typed questions, behind any address ----
   {
-    key: 'DECIDER_API_TOKEN', section: 'ai', type: 'secret', advanced: true,
-    label: w('Two-stage decision model token', '两阶段判断模型 Token'),
-    help: w('Optional. With a token, a calibrated decision model (Cloudflare Clef) decides importance and the model above only writes the summary.', '可选。填写后由校准过的判断模型（Cloudflare Clef）决定重要度，上面的模型只负责写摘要。'),
+    key: 'DECIDER_API_TOKEN', section: 'decider', type: 'secret',
+    label: w('API key', 'API Key'),
+    help: w('Optional. With a key, the decision model judges importance and category first and the model above only writes the summary; without one, the model above does everything in one stage.', '可选。填写后由判断模型先判定重要度和分类，上面的模型只写摘要；不填则由上面的模型一次完成。'),
   },
-  { key: 'DECIDER_BASE_URL', section: 'ai', type: 'url', advanced: true, placeholder: 'https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/@cf/cloudflare', label: w('Decision model endpoint', '判断模型接口地址') },
-  { key: 'DECIDER_MODEL', section: 'ai', type: 'text', defaultValue: 'clef-flash', advanced: true, maxLength: 100, label: w('Decision model', '判断模型') },
-  { key: 'DECIDER_TIMEOUT_SECONDS', section: 'ai', type: 'number', defaultValue: '15', min: 1, max: 120, advanced: true, label: w('Decision timeout (seconds)', '判断超时（秒）') },
+  {
+    key: 'DECIDER_BASE_URL', section: 'decider', type: 'url',
+    placeholder: 'https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/@cf/cloudflare/clef-flash',
+    label: w('Endpoint address', '接口地址'),
+    help: w('The complete address the decision request is posted to, as it is; the model travels in the request. On Cloudflare Workers AI the address ends with the model; a gateway names its own path, such as /v1/systemone.', '判断请求原样发往这个完整地址，模型随请求体发送。Cloudflare Workers AI 的地址以模型结尾；网关则用自己的路径，如 /v1/systemone。'),
+  },
+  {
+    key: 'DECIDER_MODEL', section: 'decider', type: 'text', defaultValue: 'clef-flash', maxLength: 100,
+    label: w('Model', '模型'),
+    help: w('A decision model: clef-flash on Cloudflare, or one the gateway allows, written as provider/model.', '决策模型：Cloudflare 上的 clef-flash，或网关允许的决策模型，写成 provider/model。'),
+  },
+  { key: 'DECIDER_TIMEOUT_SECONDS', section: 'decider', type: 'number', defaultValue: '15', min: 1, max: 120, advanced: true, label: w('Decision timeout (seconds)', '判断超时（秒）') },
   { key: 'AI_GATEWAY_ID', section: 'ai', type: 'text', advanced: true, maxLength: 200, label: w('Cloudflare AI Gateway ID', 'Cloudflare AI Gateway ID'), help: w('Only for endpoints on Cloudflare.', '仅用于 Cloudflare 上的接口。') },
 
   // ---- Notifications ----
@@ -253,6 +248,7 @@ export const SETTING_FIELDS: SettingField[] = [
 
 export const SECTION_TITLES: Record<SectionId, Words> = {
   ai: w('AI model', 'AI 模型'),
+  decider: w('Two-stage decision model', '两阶段判断模型'),
   notifications: w('Notifications', '通知'),
   triage: w('Triage rules', '分诊规则'),
   schedule: w('Checking and digest', '检查与摘要'),
@@ -359,9 +355,6 @@ export function checkField(field: SettingField, raw: string): { value: string } 
 /** Checks that span fields, run on the would-be result of a save. */
 export function crossFieldProblems(values: Record<string, string>): FieldProblem[] {
   const problems: FieldProblem[] = [];
-  if (values['LLM_PROVIDER'] === 'custom' && !values['LLM_BASE_URL']) {
-    problems.push({ key: 'LLM_BASE_URL', message: w('A custom endpoint needs its address.', '自定义接口需要填写地址。') });
-  }
   if (values['DECIDER_API_TOKEN'] && !values['DECIDER_BASE_URL']) {
     problems.push({ key: 'DECIDER_BASE_URL', message: w('The decision model needs its endpoint.', '判断模型需要接口地址。') });
   }

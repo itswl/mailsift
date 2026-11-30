@@ -200,6 +200,53 @@ describe('the settings API', { timeout: 30_000 }, () => {
     expect((await call('/api/admin/state')).answer.status).toBe(401);
   });
 
+  it('tests the two-stage decision model with the address, key and model as typed, in either response shape', async () => {
+    await claim();
+    try {
+      const seen: string[] = [];
+      vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+        seen.push(String(input));
+        expect(JSON.parse(String(init?.body)).model).toBe('cloudflare-jev/@cf/cloudflare/clef-flash');
+        return new Response(JSON.stringify({
+          model: 'clef-flash',
+          answers: {
+            importance: { type: 'choice', choice: 'warning', confidence: 0.49 },
+            category: { type: 'choice', choice: 'Finance' },
+            action_required: { type: 'noul', noul: 0.74 },
+          },
+          usage: { input_tokens: 434, output_tokens: 0 },
+        }), { status: 200 });
+      }));
+      const values = { DECIDER_API_TOKEN: 'gw-key', DECIDER_BASE_URL: 'https://gateway.example/v1/systemone', DECIDER_MODEL: 'cloudflare-jev/@cf/cloudflare/clef-flash' };
+      const good = await call('/api/admin/test/decider', { body: { values } });
+      expect(good.answer.status).toBe(200);
+      expect(String(good.json['message'])).toContain('warning');
+      expect(seen).toEqual(['https://gateway.example/v1/systemone']);
+      // A refusal comes back in the service's own words, and never with the key.
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+        error: { type: 'permission_error', message: 'the gateway key may not use that model' },
+      }), { status: 403 })));
+      const bad = await call('/api/admin/test/decider', { body: { values } });
+      expect(bad.answer.status).toBe(400);
+      expect(String(bad.json['error'])).toContain('may not use that model');
+      expect(String(bad.json['error'])).not.toContain('gw-key');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('serves each settings section at an address of its own, to the administrator only, and sends an unknown one home', async () => {
+    await claim();
+    // Settings pages wait for setup to be finished; the sections are reachable once it is.
+    updateSettings((doc) => { doc.setupCompletedAt = new Date().toISOString(); });
+    const page = await call('/settings/ai');
+    expect(page.answer.status).toBe(200);
+    expect(String(page.answer.body)).toContain('id="boot"');
+    const nowhere = await call('/settings/nope');
+    expect(nowhere.answer.status).toBe(303);
+    expect(nowhere.answer.headers?.['location']).toBe('/');
+  });
+
   it('signs in at the ordinary form with the administrator password', async () => {
     await claim();
     cookie = '';
@@ -338,7 +385,7 @@ describe('signing in to Gmail and Outlook', { timeout: 30_000 }, () => {
     cookie = '';
     const back = await call(`/?state=${start.json['state']}&code=the-code`);
     expect(back.answer.status).toBe(303);
-    expect(back.answer.headers?.['location']).toBe(`http://127.0.0.1:8410/settings?oauth=ok&mailbox=${id}#mailboxes`);
+    expect(back.answer.headers?.['location']).toBe(`http://127.0.0.1:8410/settings/mailboxes?oauth=ok&mailbox=${id}`);
     const sent = String((fetchMock.mock.calls[0]![1] as RequestInit).body);
     expect(sent).toContain('code=the-code');
     expect(sent).toContain('code_verifier=');
@@ -392,7 +439,7 @@ describe('calls from the MCP server', { timeout: 30_000 }, () => {
     // The pages need a browser, claiming needs the one-time setup code, and no other route is gone through, whatever
     // the caller holds.
     for (const [path, body] of [
-      ['/settings', undefined], ['/setup', undefined], ['/', undefined], ['/api/summary', undefined],
+      ['/settings', undefined], ['/settings/ai', undefined], ['/setup', undefined], ['/', undefined], ['/api/summary', undefined],
       ['/api/admin/claim', { code: 'x', password: 'a long password' }], ['/api/admin', undefined],
     ] as Array<[string, unknown]>) {
       const answer = await callAdmin(path, body, { ...caller, adminByToken: true });

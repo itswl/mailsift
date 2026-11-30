@@ -551,32 +551,13 @@ function skipSensitiveContent(): boolean {
   return (process.env.LLM_SKIP_SENSITIVE ?? 'true').toLowerCase() !== 'false';
 }
 
+/**
+ * The base address of the OpenAI-compatible API that the summary stage and
+ * the assistant post to: the endpoint address that was set, else DeepSeek.
+ * There are no provider presets; an address and a key are all an endpoint needs.
+ */
 export function resolveLlmBaseUrl(source: Record<string, string | undefined> = process.env): string {
-  const explicit = source['LLM_BASE_URL']?.trim();
-  const provider = source['LLM_PROVIDER']?.trim().toLowerCase();
-  // "custom" is what the settings page stores for an endpoint of one's own.
-  if (!provider || provider === 'custom') return explicit || 'https://api.deepseek.com';
-
-  const presets: Record<string, string> = {
-    deepseek: 'https://api.deepseek.com',
-    xai: 'https://api.x.ai/v1',
-    openrouter: 'https://openrouter.ai/api/v1',
-    glm: 'https://open.bigmodel.cn/api/paas/v4',
-    zhipu: 'https://open.bigmodel.cn/api/paas/v4',
-    minimax: 'https://api.minimaxi.com/v1',
-    moonshot: 'https://api.moonshot.cn/v1',
-    dashscope: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    siliconflow: 'https://api.siliconflow.cn/v1',
-    openai: 'https://api.openai.com/v1',
-  };
-  const preset = presets[provider];
-  if (!preset) {
-    throw new Error(
-      `Unknown LLM_PROVIDER "${provider}"; choose from ${Object.keys(presets).sort().join(' / ')}. ` +
-        'For a custom provider, leave LLM_PROVIDER empty and set LLM_BASE_URL.',
-    );
-  }
-  return explicit || preset;
+  return source['LLM_BASE_URL']?.trim() || 'https://api.deepseek.com';
 }
 
 /** Log token usage; triage is the service's only paid call. */

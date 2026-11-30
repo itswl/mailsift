@@ -240,6 +240,25 @@ function normalizeMailbox(raw: unknown): MailboxSettings | undefined {
   return out;
 }
 
+/**
+ * Earlier releases took the decision model's address as a prefix and ended it
+ * with the model's name; the address is now posted to as it is. An address
+ * still in the old shape (…/ai/run/@cf/cloudflare: the two segments Workers AI
+ * puts before the model) gets the model appended, once. A complete address
+ * holds three segments after /ai/run/ and a gateway's own path none, so
+ * neither matches again. Applied as the document is read, and written back
+ * with the next save.
+ */
+const LEGACY_DECIDER_ADDRESS = /\/ai\/run\/[^/]+\/[^/]+$/;
+function migrateDeciderAddress(values: Record<string, string>): void {
+  const address = values['DECIDER_BASE_URL'];
+  if (!address) return;
+  const trimmed = address.trim().replace(/\/+$/, '');
+  if (LEGACY_DECIDER_ADDRESS.test(trimmed)) {
+    values['DECIDER_BASE_URL'] = `${trimmed}/${(values['DECIDER_MODEL'] ?? 'clef-flash').trim()}`;
+  }
+}
+
 function parseDocument(raw: string | undefined): SettingsDocument {
   if (!raw) return emptyDocument();
   const parsed: unknown = JSON.parse(raw);
@@ -254,6 +273,7 @@ function parseDocument(raw: string | undefined): SettingsDocument {
   const mailboxes = Array.isArray(p['mailboxes'])
     ? (p['mailboxes'] as unknown[]).map(normalizeMailbox).filter((m): m is MailboxSettings => Boolean(m))
     : [];
+  migrateDeciderAddress(values);
   return {
     values,
     mailboxes,

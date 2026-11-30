@@ -1103,7 +1103,7 @@ function renderHealth() {
     // Everything a person can fix about a mailbox is fixed in Settings now.
     if (m.fix && m.fix !== 'connection') {
       const link = el('a', 'text-btn', t('mailboxes.openSettings'));
-      link.href = '/settings#mailboxes';
+      link.href = '/settings/mailboxes';
       row.appendChild(link);
     }
     body.appendChild(row);

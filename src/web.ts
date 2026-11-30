@@ -1388,7 +1388,7 @@ async function route(
 
   if (options.adminAuth) {
     const settings = await routeAdmin(req, url, {
-      lang, nonce, client, version: webVersion(), admin, ...(adminByToken ? { adminByToken: true } : {}),
+      lang, nonce, client, version: webVersion(), admin, store, ...(adminByToken ? { adminByToken: true } : {}),
     });
     if (settings) return settings;
     // Until setup is finished there is no mail to show: the page is the setup.

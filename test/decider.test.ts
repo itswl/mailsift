@@ -14,7 +14,7 @@ const RULES: Rules = {
 
 function enableDecider(): void {
   process.env.LLM_API_KEY = 'llm-key';
-  process.env.DECIDER_BASE_URL = 'https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/cloudflare';
+  process.env.DECIDER_BASE_URL = 'https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/cloudflare/clef-flash';
   process.env.DECIDER_API_TOKEN = 'decider-token';
   process.env.DECIDER_MODEL = 'clef-flash';
 }
@@ -92,7 +92,7 @@ describe('deciderConfigured', () => {
   });
 
   it('stays off without a token even when a URL is set', () => {
-    process.env.DECIDER_BASE_URL = 'https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/cloudflare';
+    process.env.DECIDER_BASE_URL = 'https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/cloudflare/clef-flash';
     expect(deciderConfigured()).toBe(false);
   });
 });
@@ -157,7 +157,7 @@ describe('decideMessages', () => {
     enableDecider();
     const spy = vi.fn(async (input: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body));
-      expect(String(input)).toContain('/ai/run/@cf/cloudflare/clef-flash');
+      expect(String(input)).toBe('https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/cloudflare/clef-flash');
       expect(body.model).toBe('clef-flash');
       expect(body.state.subject).toBe('测试主题');
       expect(body.state.user_context).toBe('独立开发者');
@@ -194,6 +194,52 @@ describe('decideMessages', () => {
     await decideMessages([makeMessage({ subject: '验证码 889900', body: '您的验证码是 889900' })], RULES);
     const body = JSON.parse(String(spy.mock.calls[0]![1]?.body));
     expect(body.state.body).toBe('验证码邮件（内容已隐藏）');
+  });
+});
+
+describe("the decision service's shapes", () => {
+  it("reads a gateway's bare answers as readily as Cloudflare's envelope", async () => {
+    enableDecider();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      model: 'clef-flash',
+      answers: {
+        importance: { type: 'choice', choice: 'warning', probabilities: { critical: 0.12, info: 0.08, warning: 0.8 }, confidence: 0.49 },
+        category: { type: 'choice', choice: 'Finance', confidence: 0.96 },
+        action_required: { type: 'noul', noul: 0.74 },
+      },
+      usage: { input_tokens: 434, output_tokens: 0 },
+    }), { status: 200 })));
+    const [decision] = (await decideMessages([makeMessage()], RULES))!;
+    expect(decision).toMatchObject({ importance: 'warning', category: 'Finance', actionRequired: true, confidence: 0.49 });
+  });
+
+  it("posts to the address as given, under a gateway's own path, with the model in the body", async () => {
+    process.env.LLM_API_KEY = 'k';
+    process.env.DECIDER_API_TOKEN = 'gw';
+    process.env.DECIDER_BASE_URL = 'https://gateway.example/v1/systemone';
+    process.env.DECIDER_MODEL = 'cloudflare-jev/@cf/cloudflare/clef-flash';
+    const spy = vi.fn(async () => new Response(JSON.stringify({
+      answers: { importance: { choice: 'info' }, category: { choice: 'Marketing' }, action_required: { noul: 0.1 } },
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', spy);
+    await decideMessages([makeMessage()], RULES);
+    expect(String(spy.mock.calls[0]![0])).toBe('https://gateway.example/v1/systemone');
+    expect(JSON.parse(String(spy.mock.calls[0]![1]?.body)).model).toBe('cloudflare-jev/@cf/cloudflare/clef-flash');
+  });
+
+  it("reports a refusal in the service's own words, from either shape", async () => {
+    enableDecider();
+    const seen: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      error: { type: 'permission_error', message: 'the gateway key may not use that model' },
+    }), { status: 403 })));
+    expect(await decideMessages([makeMessage()], RULES, (e) => seen.push(e))).toBeNull();
+    expect(String(seen[0])).toContain('the gateway key may not use that model');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      success: false, errors: [{ message: 'workers ai is down' }],
+    }), { status: 200 })));
+    expect(await decideMessages([makeMessage()], RULES, (e) => seen.push(e))).toBeNull();
+    expect(String(seen[1])).toContain('workers ai is down');
   });
 });
 

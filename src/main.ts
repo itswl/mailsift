@@ -121,10 +121,9 @@ async function checkConfig(): Promise<number> {
 
   if (process.env.LLM_API_KEY?.trim()) {
     try {
-      const provider = process.env.LLM_PROVIDER?.trim();
       console.log(
         `✅ LLM: ${process.env.LLM_MODEL ?? 'deepseek-flash'} @ ` +
-          `${provider ? `${provider} -> ` : ''}${resolveLlmBaseUrl()}; ` +
+          `${resolveLlmBaseUrl()}${process.env.LLM_BASE_URL?.trim() ? '' : ' (the default)'}; ` +
           `output language: ${process.env.LLM_OUTPUT_LANGUAGE?.trim() || 'en'}`,
       );
       if (deciderConfigured()) {

@@ -119,7 +119,7 @@ const EN: Dict = {
   'oauth.failed': 'The sign-in did not complete. Try again.',
   'oauth.expired': 'That sign-in had expired. Start it again.',
   'oauth.reopen': 'Open the sign-in page again',
-  'ai.lede': 'Without a model, mailsift judges mail with local rules and keywords. With one, parts of each message (redacted, see Privacy) go to the provider you choose.',
+  'ai.lede': 'Without a model, mailsift judges mail with local rules and keywords. With one, parts of each message (redacted, see Privacy) go to the endpoint you set.',
   'notifications.lede': 'Where important mail is pushed. The web view and browser notifications work without any of these.',
   'notifications.test': 'Send a test',
   'triage.lede': 'What counts as important to you.',
@@ -128,6 +128,98 @@ const EN: Dict = {
   'sending.lede': 'Replying and sending from the web view (and MCP clients holding the write token or the admin token).',
   'oauth.lede': 'Gmail and Outlook usually refuse app passwords. Register an OAuth app once and every such mailbox signs in through it.',
   'advanced.lede': 'Limits and diagnostics. The defaults suit almost everyone.',
+  'nav.home': 'All settings',
+  'home.mail': 'Mail',
+  'home.models': 'Models',
+  'home.notify': 'Notifications',
+  'home.privacy': 'Privacy and access',
+  'home.advanced': 'Advanced',
+  'home.hint.mailboxes': 'The IMAP mailboxes mailsift checks.',
+  'home.hint.triage': 'What counts as important, and what reaches you in real time.',
+  'home.hint.schedule': 'How often to check, real-time wake-ups, and the daily digest.',
+  'home.hint.oauth': 'The OAuth app Gmail and Outlook mailboxes sign in through.',
+  'home.hint.ai': 'The model that reads your mail and writes the summaries: address, key, model.',
+  'home.hint.decider': 'A decision model that judges importance first; the model above then only explains.',
+  'home.hint.notifications': 'Where important mail is pushed: Feishu, a webhook, this device.',
+  'home.hint.log': 'Every push and reminder as it was delivered, retried or dropped.',
+  'home.hint.sending': 'Replying and sending from the web view.',
+  'home.hint.privacy': 'What reaches the models, and how long mailsift keeps its records.',
+  'home.hint.access': 'Your password, the MCP endpoint, and the tokens AI clients use.',
+  'home.hint.advanced': 'Limits and diagnostics. The defaults suit almost everyone.',
+  'decider.lede': 'Optional, and on once a key is set. A decision model answers typed questions (importance, category, whether action is needed) and cannot invent a label; the model above then writes only the summary. Any service that speaks the protocol works: Cloudflare Workers AI, or a gateway that fronts one.',
+  'log.title': 'Delivery log',
+  'log.lede': 'The latest pushes and reminders, newest first, for as long as records are kept.',
+  'log.today': 'Today',
+  'log.empty': 'Nothing has been sent yet.',
+  'log.loading': 'Loading…',
+  'log.failed': 'Could not load the log.',
+  'log.delivered': 'Delivered',
+  'log.pending': 'Retrying',
+  'log.queued': 'Queued',
+  'log.held': 'Held',
+  'log.attempts': '{n} attempts',
+  'log.attempts1': '1 attempt',
+  'log.next': 'next try {when}',
+  'log.noSubject': '(no subject)',
+  'common.discard': 'Discard',
+  'common.changed': 'Changed: {list}',
+  'block.ai.main.title': 'Summary model',
+  'block.ai.main.about': 'Any OpenAI-compatible endpoint: the address, a key, and the name of the model.',
+  'block.ai.options.title': 'Request options',
+  'block.ai.options.about': 'How much of each message is sent, how long mailsift waits, and when it alerts.',
+  'block.decider.main.title': 'Decision model',
+  'block.decider.main.about': 'The address is posted to as it is; the model travels in the request.',
+  'block.notify.feishu.title': 'Feishu / Lark bot',
+  'block.notify.feishu.about': 'A custom bot in a group chat; the code is shown in the card itself.',
+  'block.notify.webhook.title': 'Webhook',
+  'block.notify.webhook.about': 'Each push POSTed as JSON to an address of yours.',
+  'block.notify.browser.title': 'Browser notifications',
+  'block.notify.browser.about': 'Codes and important mail, on each device that turns them on with the bell in the mail view.',
+  'block.notify.heartbeat.title': 'Heartbeat',
+  'block.notify.heartbeat.about': 'Requested after every poll, so an outside monitor notices when mailsift stops.',
+  'block.notify.options.title': 'Delivery options',
+  'block.notify.options.about': 'Browser notifications on the server, retries, the dry run, and what push services need.',
+  'block.triage.main.title': 'What matters to you',
+  'block.triage.main.about': 'Read with every batch the model judges.',
+  'block.schedule.check.title': 'Checking',
+  'block.schedule.check.about': 'How often mailboxes are checked, and whether a connection is kept open to hear of new mail at once.',
+  'block.schedule.digest.title': 'Daily digest',
+  'block.schedule.digest.about': 'What was not pushed, in one message a day.',
+  'block.schedule.alerts.title': 'Alerts',
+  'block.schedule.alerts.about': 'When a mailbox keeps failing.',
+  'block.privacy.model.title': 'What the models see',
+  'block.privacy.model.about': 'Codes and sign-in links stay local; identifiers can be redacted first.',
+  'block.privacy.records.title': 'Records',
+  'block.privacy.records.about': 'How long mailsift keeps what it records about each message.',
+  'block.privacy.sent.title': 'Your sent mail',
+  'block.privacy.sent.about': 'Read from Sent to complete conversations; never judged, never sent to a model.',
+  'block.sending.main.title': 'Sending',
+  'block.sending.main.about': 'Reply, forward and write from the web view and through MCP.',
+  'block.oauth.main.title': 'OAuth app',
+  'block.oauth.main.about': 'Register one with Google and Microsoft; every such mailbox signs in through it.',
+  'block.access.password.title': 'Administrator password',
+  'block.access.mcp.title': 'MCP clients',
+  'block.access.options.title': 'Request limits',
+  'block.access.options.about': 'For a server reached through a reverse proxy, or asked too often.',
+  'block.advanced.mcp.title': 'MCP limits',
+  'block.advanced.mcp.about': 'What a live read may fetch, scan or return.',
+  'block.advanced.system.title': 'Server',
+  'block.advanced.system.about': 'Logging, the largest message read whole, and metrics.',
+  'channels.title': 'Channels',
+  'channels.test': 'Send a test',
+  'channels.edit': 'Edit',
+  'channels.add': 'Set up',
+  'channels.configured': 'Ready',
+  'channels.notSet': 'Not set',
+  'channels.devices': '{n} devices notified',
+  'channels.devices1': '1 device notified',
+  'channels.devices.none': 'No device yet: open the mail view and tap the bell',
+  'tokens.new': 'New token',
+  'tokens.listTitle': 'Tokens',
+  'tokens.freshTitle': 'New token: {k}',
+  'tokens.freshOnce': 'Shown once. Copy it now: it is not kept anywhere you can read it again.',
+  'tokens.use': 'For an MCP client, paste this configuration',
+  'tokens.done': 'Done',
   'access.lede': 'How you, and the AI clients you connect, reach this server.',
   'access.password': 'Administrator password',
   'access.passwordBody': 'Signs in to the web view and these settings.',
@@ -284,7 +376,7 @@ const ZH: Dict = {
   'oauth.failed': '授权没有完成，请重试。',
   'oauth.expired': '这次授权已过期，请重新开始。',
   'oauth.reopen': '重新打开授权页面',
-  'ai.lede': '不配置模型时，mailsift 用本地规则和关键词判断。配置后，每封邮件的部分内容（已脱敏，见“隐私”）会发送给你选择的服务商。',
+  'ai.lede': '不配置模型时，mailsift 用本地规则和关键词判断。配置后，每封邮件的部分内容（已脱敏，见“隐私”）会发送给你设置的接口。',
   'notifications.lede': '重要邮件推送到哪里。不配置这些，网页和浏览器通知也能正常使用。',
   'notifications.test': '发送测试',
   'triage.lede': '对你来说什么算重要。',
@@ -293,6 +385,98 @@ const ZH: Dict = {
   'sending.lede': '从网页（以及持有写令牌或管理令牌的 MCP 客户端）回复和发信。',
   'oauth.lede': 'Gmail 和 Outlook 通常不接受应用专用密码。注册一次 OAuth 应用，所有这类邮箱都通过它登录。',
   'advanced.lede': '各类上限与诊断选项。默认值适合绝大多数情况。',
+  'nav.home': '全部设置',
+  'home.mail': '邮件',
+  'home.models': '模型',
+  'home.notify': '通知',
+  'home.privacy': '隐私与访问',
+  'home.advanced': '高级',
+  'home.hint.mailboxes': 'mailsift 检查的 IMAP 邮箱。',
+  'home.hint.triage': '什么算重要，以及什么会实时推送给你。',
+  'home.hint.schedule': '多久检查一次、实时唤醒，以及每日摘要。',
+  'home.hint.oauth': 'Gmail 与 Outlook 邮箱登录所用的 OAuth 应用。',
+  'home.hint.ai': '读邮件、写摘要的模型：地址、Key、模型。',
+  'home.hint.decider': '先判断重要度的决策模型；上面的模型之后只负责解释。',
+  'home.hint.notifications': '重要邮件推送到哪里：飞书、Webhook、本机。',
+  'home.hint.log': '每一次推送与提醒的送达、重试或丢弃记录。',
+  'home.hint.sending': '从网页回复和发信。',
+  'home.hint.privacy': '哪些内容会发给模型，以及 mailsift 的记录保留多久。',
+  'home.hint.access': '你的密码、MCP 地址，以及 AI 客户端使用的令牌。',
+  'home.hint.advanced': '各类上限与诊断选项。默认值适合绝大多数情况。',
+  'decider.lede': '可选，填了 Key 就启用。决策模型回答类型化的问题（重要度、分类、是否需要行动），不会编造标签；上面的模型随后只写摘要。任何讲这套协议的服务都可以：Cloudflare Workers AI，或前置它的网关。',
+  'log.title': '发送记录',
+  'log.lede': '最近的推送与提醒，最新的在前，保留期内可见。',
+  'log.today': '今天',
+  'log.empty': '还没有发送过任何通知。',
+  'log.loading': '正在加载…',
+  'log.failed': '无法加载记录。',
+  'log.delivered': '已送达',
+  'log.pending': '等待重试',
+  'log.queued': '等待发送',
+  'log.held': '暂缓',
+  'log.attempts': '已尝试 {n} 次',
+  'log.attempts1': '已尝试 1 次',
+  'log.next': '下次 {when}',
+  'log.noSubject': '（无主题）',
+  'common.discard': '放弃',
+  'common.changed': '已修改：{list}',
+  'block.ai.main.title': '摘要模型',
+  'block.ai.main.about': '任何 OpenAI 兼容的接口：地址、Key 和模型名。',
+  'block.ai.options.title': '请求选项',
+  'block.ai.options.about': '每封邮件发送多少、等待多久，以及何时告警。',
+  'block.decider.main.title': '决策模型',
+  'block.decider.main.about': '地址原样请求；模型随请求体发送。',
+  'block.notify.feishu.title': '飞书 / Lark 机器人',
+  'block.notify.feishu.about': '群里的自定义机器人；验证码直接显示在卡片里。',
+  'block.notify.webhook.title': 'Webhook',
+  'block.notify.webhook.about': '每条推送以 JSON POST 到你的地址。',
+  'block.notify.browser.title': '浏览器通知',
+  'block.notify.browser.about': '验证码和重要邮件，发到每个在邮件页点过铃铛的设备。',
+  'block.notify.heartbeat.title': '心跳',
+  'block.notify.heartbeat.about': '每次轮询后请求一次，让外部监控发现 mailsift 停了。',
+  'block.notify.options.title': '投递选项',
+  'block.notify.options.about': '服务器端的浏览器通知开关、重试、演练模式，以及推送服务需要的细节。',
+  'block.triage.main.title': '对你来说什么重要',
+  'block.triage.main.about': '模型每批判断时都会读到。',
+  'block.schedule.check.title': '检查',
+  'block.schedule.check.about': '多久检查一次邮箱，以及是否保持连接以便即时得知新邮件。',
+  'block.schedule.digest.title': '每日摘要',
+  'block.schedule.digest.about': '没有实时推送的邮件，每天合成一条。',
+  'block.schedule.alerts.title': '告警',
+  'block.schedule.alerts.about': '邮箱持续失败时。',
+  'block.privacy.model.title': '模型能看到什么',
+  'block.privacy.model.about': '验证码和登录链接留在本地；身份信息可以先遮盖。',
+  'block.privacy.records.title': '记录',
+  'block.privacy.records.about': 'mailsift 对每封邮件的记录保留多久。',
+  'block.privacy.sent.title': '你发出的邮件',
+  'block.privacy.sent.about': '从已发送读取以补全会话；从不判断，也从不发给模型。',
+  'block.sending.main.title': '发信',
+  'block.sending.main.about': '从网页和通过 MCP 回复、转发、写信。',
+  'block.oauth.main.title': 'OAuth 应用',
+  'block.oauth.main.about': '在 Google 和 Microsoft 各注册一次；所有这类邮箱都通过它登录。',
+  'block.access.password.title': '管理员密码',
+  'block.access.mcp.title': 'MCP 客户端',
+  'block.access.options.title': '请求限制',
+  'block.access.options.about': '经由反向代理访问，或被请求得过于频繁时。',
+  'block.advanced.mcp.title': 'MCP 上限',
+  'block.advanced.mcp.about': '一次实时读取可以取多少、扫描多少、返回多少。',
+  'block.advanced.system.title': '服务器',
+  'block.advanced.system.about': '日志、完整读取的单封邮件上限，以及指标。',
+  'channels.title': '通知渠道',
+  'channels.test': '发送测试',
+  'channels.edit': '编辑',
+  'channels.add': '去设置',
+  'channels.configured': '已就绪',
+  'channels.notSet': '未设置',
+  'channels.devices': '{n} 台设备在接收',
+  'channels.devices1': '1 台设备在接收',
+  'channels.devices.none': '还没有设备：打开邮件页，点一下铃铛',
+  'tokens.new': '新建令牌',
+  'tokens.listTitle': '令牌',
+  'tokens.freshTitle': '新令牌：{k}',
+  'tokens.freshOnce': '只显示这一次。现在就复制：之后不会再有地方能看到它。',
+  'tokens.use': '给 MCP 客户端用，粘贴这段配置',
+  'tokens.done': '完成',
   'access.lede': '你和你连接的 AI 客户端如何访问这台服务器。',
   'access.password': '管理员密码',
   'access.passwordBody': '用于登录网页和这些设置。',
@@ -373,7 +557,10 @@ const EN_PROVIDER_ORDER = ['gmail', 'outlook', 'icloud', 'fastmail', 'yahoo', 'z
 const ZH_PROVIDER_ORDER = ['qq', 'qq_biz', '163', '126', 'feishu', 'lark', 'aliyun', 'sina', 'gmail', 'gmail_pw', 'outlook',
   'icloud', 'fastmail', 'yahoo', 'zoho', 'yandex', 'gmx', 'imap'];
 
-const SETTINGS_SECTIONS: SectionId[] = ['ai', 'notifications', 'triage', 'schedule', 'privacy', 'sending', 'access', 'advanced'];
+const SETTINGS_SECTIONS: SectionId[] = ['ai', 'decider', 'notifications', 'triage', 'schedule', 'privacy', 'sending', 'oauth', 'access', 'advanced'];
+
+/** The pages under /settings/: the mailboxes, every section with settings, and the delivery log. */
+export const SETTINGS_PAGE_IDS: readonly string[] = ['mailboxes', 'ai', 'decider', 'notifications', 'log', 'triage', 'schedule', 'privacy', 'sending', 'oauth', 'access', 'advanced'];
 
 function dict(lang: Language): Dict {
   return lang === 'zh-CN' ? ZH : EN;
@@ -508,7 +695,7 @@ export function renderSettingsPage(
   return shell(lang, title, `
     <header class="st-header">
       <div class="st-header-inner">
-        <a class="brand" href="${mode === 'setup' ? '/setup' : '/'}"><img class="brand-mark" src="/icon-192.png?v=3" alt="" aria-hidden="true"><strong>mailsift</strong></a>
+        <a class="brand" href="${mode === 'setup' ? '/setup' : '/settings'}"><img class="brand-mark" src="/icon-192.png?v=3" alt="" aria-hidden="true"><strong>mailsift</strong></a>
         <span class="st-crumb" id="crumb">${escapeHtml(title)}</span>
         <div class="st-header-actions">
           ${mode === 'settings' ? `<a class="word-btn" href="/" id="back">${escapeHtml(d['nav.back']!)}</a>` : ''}
@@ -538,13 +725,72 @@ body{min-height:100vh}
 .st-banner{width:min(1080px,calc(100% - 32px));margin:12px auto 0;padding:10px 14px;border-radius:10px;background:var(--accent-tint);color:var(--text);font-size:14px}
 .st-banner.warn{background:color-mix(in srgb,var(--warning) 16%,var(--surface))}
 .st-banner.ok{background:var(--ok-tint)}
-.st-layout{display:grid;grid-template-columns:200px minmax(0,1fr);gap:56px;justify-content:center;width:min(1080px,100%);margin:0 auto;padding:24px 16px 48px}
-.st-layout.st-setup{grid-template-columns:minmax(0,680px);justify-content:center}
-.st-nav{position:sticky;top:76px;align-self:start;display:flex;flex-direction:column;gap:2px}
-.st-nav a{display:block;padding:7px 10px;border-radius:8px;color:var(--text-2);text-decoration:none;font-size:14px}
-.st-nav a:hover{background:var(--fill);color:var(--text)}
-.st-nav a.on{background:var(--fill);color:var(--text);font-weight:600}
-.st-main{min-width:0;max-width:760px}
+.st-layout{display:block;width:min(1080px,100%);margin:0 auto;padding:24px 16px 48px}
+.st-layout.st-setup{width:min(680px,100%)}
+.st-main{min-width:0;max-width:860px;margin:0 auto}
+.st-title{margin:0 0 6px;font-size:24px;font-weight:600;letter-spacing:-.02em}
+.st-pagehead{margin-bottom:14px}
+.st-back{display:inline-block;margin-bottom:8px;color:var(--muted);font-size:13px;font-weight:600;text-decoration:none}
+.st-back:hover{color:var(--text)}
+/* The section nav: a row of pills under the page head, like the mail view's own; it scrolls sideways and brings the current one into view. */
+.st-nav{overflow-x:auto;scrollbar-width:none;margin:0 0 22px;padding-bottom:2px}
+.st-nav::-webkit-scrollbar{display:none}
+.st-nav-row{display:flex;flex-wrap:wrap;gap:6px;min-width:min-content}
+.st-nav-item{display:inline-flex;align-items:center;min-height:34px;padding:0 12px;border-radius:999px;background:var(--fill);color:var(--text-2);font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}
+.st-nav-item:hover{color:var(--text)}
+.st-nav-item.on{background:var(--accent-tint);color:var(--accent)}
+.st-nav-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* A block: what a part is on the left, the card that holds it on the right; above it, where there is no room for beside. */
+.st-blocks{display:flex;flex-direction:column;gap:28px}
+.st-block{display:grid;grid-template-columns:260px minmax(0,1fr);gap:28px;align-items:start;scroll-margin-top:80px}
+.st-block-title{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-.01em}
+.st-block-about{margin:0;color:var(--muted);font-size:13.5px;line-height:1.5}
+.st-block-body{min-width:0}
+.st-block-body>.st-form{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:0 20px 14px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.st-block-body>.st-form.bare{background:none;border:0;border-radius:0;padding:0;box-shadow:none}
+.st-block-body>.st-form.bare>.st-foot{border-top:0;padding-top:4px}
+.st-block-body .st-field{grid-template-columns:200px minmax(0,1fr);column-gap:24px}
+.st-block-body>.st-form>.st-toggle{grid-template-columns:200px minmax(0,1fr);column-gap:24px}
+.st-block-body>.st-form>.st-field:first-child{border-top:0}
+.st-block-body .st-foot{border-top:1px solid var(--line);margin-top:4px;padding-top:12px}
+/* The foot of a card: what happened and what changed on the left, the actions on the right. */
+.st-foot-note{display:flex;flex:1;flex-wrap:wrap;gap:0 10px;min-width:0;margin-right:auto}
+.st-changed{font-size:13px;color:var(--muted)}
+.st-btn.ghost{border-color:transparent;background:none;color:var(--muted)}
+.st-btn.ghost:hover:not(:disabled){background:var(--fill);color:var(--text)}
+/* The home: a list of groups, the way a phone's own settings are. */
+.st-home{max-width:680px}
+.st-home-group{margin:0 0 26px}
+.st-home-group-title{margin:0 0 6px;padding:0 12px;font-size:12.5px;font-weight:600;color:var(--muted);letter-spacing:.02em}
+.st-home-list,.st-list{list-style:none;margin:0;padding:0;background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.st-home-item{display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px 14px;color:var(--text);text-decoration:none;border-top:1px solid var(--line)}
+.st-home-item:first-child{border-top:0}
+@media(hover:hover){.st-home-item:hover{background:var(--fill)}.st-home-item:hover .st-home-icon{background:var(--surface)}}
+.st-home-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:var(--fill);color:var(--text-2)}
+.st-home-text{display:flex;flex-direction:column;gap:1px;min-width:0}
+.st-home-label{font-size:15px;font-weight:600}
+.st-home-hint{font-size:12.5px;color:var(--muted);line-height:1.4}
+.st-home-go{color:var(--muted);font-size:20px;line-height:1}
+/* Rows of a list: a channel, a token, a delivery. */
+.st-item{display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px 14px;border-top:1px solid var(--line)}
+.st-item:first-child{border-top:0}
+.st-item.is-off .st-item-title{color:var(--muted)}
+.st-item-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:var(--fill);color:var(--text-2)}
+.st-item-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.st-item-name{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0}
+.st-item-title{font-size:14.5px;font-weight:600}
+.st-item-meta{margin:0;font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+.st-item-error{margin:2px 0 0;font-size:12.5px;color:var(--critical-text)}
+.st-item-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.st-item-actions .st-btn{min-height:34px;padding:5px 10px;font-size:13px}
+.st-dayhead{padding:10px 14px 6px;font-size:12.5px;font-weight:600;color:var(--muted);background:color-mix(in srgb,var(--fill) 55%,var(--surface));border-top:1px solid var(--line)}
+.st-dayhead:first-child{border-top:0}
+.st-note{margin:0;padding:14px;font-size:14px;color:var(--muted)}
+.st-rowlink{display:flex;align-items:center;gap:10px;margin-top:12px;padding:11px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);font-size:14px;font-weight:600;text-decoration:none}
+.st-rowlink .st-home-go{margin-left:auto}
+@media(hover:hover){.st-rowlink:hover{background:var(--fill)}}
+.st-ico{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.st-snippet{margin:0;padding:10px 12px;border-radius:8px;background:var(--fill);font:12px/1.5 ui-monospace,"SF Mono",Menlo,monospace;white-space:pre-wrap;word-break:break-all;user-select:all;-webkit-user-select:all}
 .st-section{position:relative;padding:4px 0 36px;margin-bottom:28px;border-bottom:1px solid var(--line);scroll-margin-top:72px}
 .st-section:last-child{border-bottom:0}
 .st-section h2{margin:0 0 4px;padding-right:120px;font-size:18px;font-weight:600;letter-spacing:-.01em}
@@ -605,8 +851,7 @@ body{min-height:100vh}
 .st-btn:disabled{opacity:.5;cursor:default}
 /* Quiet while there is nothing to save, primary once a value differs from what is stored. */
 .st-foot>.st-btn.primary:disabled{border-color:transparent;background:none;color:var(--muted);opacity:1;font-weight:500}
-/* The test of a section sits by its heading. */
-.st-form>.st-foot>.st-btn:not(.primary){position:absolute;top:3px;right:0;min-height:34px;padding:5px 12px;border:0;background:none;color:var(--accent)}
+/* A test sits in the foot with the other actions of its card. */
 .st-mailboxes{list-style:none;margin:0 0 16px;padding:0;border-top:1px solid var(--line)}
 .st-mb{display:grid;grid-template-columns:10px minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
 .st-dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
@@ -675,15 +920,12 @@ body{min-height:100vh}
 .st-where summary{cursor:pointer}
 .st-claim .lang{align-self:center;margin-top:14px;border:0;background:none;color:var(--muted);font:inherit;font-size:13px;cursor:pointer}
 @media (max-width:820px){
-  .st-layout{grid-template-columns:minmax(0,1fr);gap:8px;padding-top:8px}
-  .st-nav{position:static;flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}
-  .st-nav a{white-space:nowrap}
+  .st-layout{padding-top:12px}
   .st-crumb{display:none}
   .st-mb{grid-template-columns:10px minmax(0,1fr);}
   .st-mb-actions{grid-column:2}
   .st-summary li{grid-template-columns:110px minmax(0,1fr)}
   .st-section h2{padding-right:0}
-  .st-form>.st-foot>.st-btn:not(.primary){top:0}
   .st-field{grid-template-columns:minmax(0,1fr);row-gap:6px}
   .st-field>label{grid-column:1;padding-top:0}
   .st-field>input,.st-field>select,.st-field>textarea,.st-field>.st-secret,.st-field>.st-inline,.st-field>.st-help,.st-field>.st-error{grid-column:1}
@@ -696,6 +938,13 @@ body{min-height:100vh}
   .st-dialog .st-field{grid-template-columns:minmax(0,1fr);row-gap:6px}
   .st-dialog .st-field>label{padding-top:0}
   .st-dialog .st-field>.st-help,.st-dialog .st-field>*:not(label):not(.st-help):not(.st-error){grid-column:1}
+  /* A block's heading goes above its card; a row's actions drop under its text. */
+  .st-block{grid-template-columns:minmax(0,1fr);gap:12px}
+  .st-block-body>.st-form{padding:0 16px 12px}
+  .st-nav-row{flex-wrap:nowrap}
+  .st-item{grid-template-columns:28px minmax(0,1fr);row-gap:8px}
+  .st-item-actions{grid-column:2;justify-content:flex-start}
+  .st-foot{gap:8px}
 }
 `;
 
@@ -878,23 +1127,19 @@ function makeForm(id, fields, options) {
     root.appendChild(el('details', { class: 'st-more' }, el('summary', { text: t('common.more') }), inner));
   }
   form.result = el('span', { class: 'st-result', 'aria-live': 'polite' });
+  form.changed = el('span', { class: 'st-changed' });
+  form.discard = el('button', { type: 'button', class: 'st-btn ghost', text: t('common.discard'), hidden: true, onclick: function () { render(); } });
   form.saveButton = el('button', { type: 'button', class: 'st-btn primary', disabled: true, text: options.saveLabel || t('common.save'), onclick: function () { save(form, options); } });
-  var foot = el('div', { class: 'st-foot' }, form.result);
+  var foot = el('div', { class: 'st-foot' }, el('div', { class: 'st-foot-note' }, form.result, form.changed));
   if (options.test) foot.appendChild(el('button', { type: 'button', class: 'st-btn', text: options.testLabel || t('common.test'), onclick: function (event) { runTest(form, options.test, event.target); } }));
-  if (!options.noSave) foot.appendChild(form.saveButton);
+  if (!options.noSave) { foot.appendChild(form.discard); foot.appendChild(form.saveButton); }
   root.appendChild(foot);
   form.node = root;
-  if (form.controls.LLM_PROVIDER && form.controls.LLM_BASE_URL) {
-    // The endpoint matters for a custom provider; for a preset it is an override few need.
-    var endpoint = root.querySelector('[data-key="LLM_BASE_URL"]');
-    var showEndpoint = function () {
-      endpoint.hidden = form.controls.LLM_PROVIDER.read() !== 'custom' && !form.controls.LLM_BASE_URL.read();
-    };
-    form.controls.LLM_PROVIDER.input.addEventListener('change', showEndpoint);
-    showEndpoint();
-  }
   form.onChange = function () {
-    form.saveButton.disabled = Object.keys(changes(form)).length === 0;
+    var changed = Object.keys(changes(form));
+    form.saveButton.disabled = changed.length === 0;
+    form.changed.textContent = changed.length ? t('common.changed', { list: changed.map(function (key) { return form.controls[key].field.label; }).join(', ') }) : '';
+    form.discard.hidden = changed.length === 0;
     if (options.onChange) options.onChange(form);
   };
   forms[id] = form;
@@ -1399,11 +1644,9 @@ function openMailbox(m) {
 // Access
 // ---------------------------------------------------------------------------
 
-function renderAccess(section) {
+function renderAccess(container) {
   var origin = location.origin;
   var endpoint = origin + '/mcp';
-  var passwordBlock = el('div', { class: 'st-block' },
-    el('h3', { text: t('access.password') }), el('p', { class: 'st-help', text: t('access.passwordBody') }));
   var changeArea = el('div', { class: 'st-form', hidden: true });
   var current = el('input', { type: 'password', id: 'pw-current', autocomplete: 'current-password' });
   var next = el('input', { type: 'password', id: 'pw-next', autocomplete: 'new-password', minlength: String(BOOT.minPassword) });
@@ -1420,28 +1663,34 @@ function renderAccess(section) {
     } catch (error) { result.textContent = error.message; result.className = 'st-result bad'; }
     e.target.disabled = false;
   } })));
-  passwordBlock.appendChild(el('div', { class: 'st-inline' },
-    el('button', { type: 'button', class: 'st-btn', text: t('access.change'), onclick: function () { changeArea.hidden = !changeArea.hidden; if (!changeArea.hidden) current.focus(); } }),
-    el('button', { type: 'button', class: 'st-btn', text: t('access.endOthers'), onclick: async function () {
-      try { var data = await api('/api/admin/sessions/end-others', {}); toast(t('access.ended', { n: data.ended })); } catch (error) { toast(error.message, true); }
-    } })));
-  passwordBlock.appendChild(changeArea);
-  passwordBlock.appendChild(el('p', { class: 'st-help', text: t('access.forgot') }));
-  section.appendChild(passwordBlock);
+  var passwordBody = el('div', { class: 'st-form' },
+    el('div', { class: 'st-inline' },
+      el('button', { type: 'button', class: 'st-btn', text: t('access.change'), onclick: function () { changeArea.hidden = !changeArea.hidden; if (!changeArea.hidden) current.focus(); } }),
+      el('button', { type: 'button', class: 'st-btn', text: t('access.endOthers'), onclick: async function () {
+        try { var data = await api('/api/admin/sessions/end-others', {}); toast(t('access.ended', { n: data.ended })); } catch (error) { toast(error.message, true); }
+      } })),
+    changeArea,
+    el('p', { class: 'st-help', text: t('access.forgot') }));
+  container.appendChild(block('access-password', t('block.access.password.title'), t('access.passwordBody'), passwordBody));
 
-  var mcp = el('div', { class: 'st-block' }, el('h3', { text: t('access.mcp') }), el('p', { class: 'st-help', text: t('access.mcpBody') }),
+  var mcpBody = el('div', { class: 'st-form' },
     el('div', { class: 'st-field' }, el('span', { class: 'st-label', text: t('access.endpoint') }),
       el('div', { class: 'st-inline' }, el('code', { class: 'st-code', text: endpoint }), copyButton(endpoint))));
-  // The admin token is the one token never made by itself: it exists only once the administrator asks for it here.
+  var tokens = el('ul', { class: 'st-list' });
+  // The admin token is the one never made by itself: it exists only once the administrator asks for it here.
   [['read', t('access.read'), t('access.readBody')], ['write', t('access.write'), t('access.writeBody')], ['admin', t('access.admin'), t('access.adminBody')]].forEach(function (row) {
     var set = Boolean(state.tokens && state.tokens[row[0]]);
-    mcp.appendChild(el('div', { class: 'st-token' },
-      el('div', null, el('div', { class: 'st-label', text: row[1] }), el('p', { class: 'st-help', text: row[2] })),
-      el('div', { class: 'st-inline' }, el('span', { class: 'st-pill' + (set ? ' set' : ''), text: set ? t('common.set') : t('common.notSet') }),
-        el('button', { type: 'button', class: 'st-btn', text: set ? t('access.generate') : t('access.generateFirst'), onclick: function () { rotate(row[0], row[1]); } }))));
+    tokens.appendChild(el('li', { class: 'st-item' },
+      el('span', { class: 'st-item-icon' }, icon('key')),
+      el('div', { class: 'st-item-text' },
+        el('p', { class: 'st-item-name' }, el('span', { class: 'st-item-title', text: row[1] }), el('span', { class: 'st-pill' + (set ? ' set' : ''), text: set ? t('common.set') : t('common.notSet') })),
+        el('p', { class: 'st-item-meta', text: row[2] })),
+      el('div', { class: 'st-item-actions' }, el('button', { type: 'button', class: 'st-btn' + (set ? '' : ' primary'), text: t('tokens.new'), onclick: function () { rotate(row[0], row[1]); } }))));
   });
-  mcp.appendChild(el('p', { class: 'st-help', text: state.channel === 'https' ? t('access.https') : t('access.loopback') }));
-  section.appendChild(mcp);
+  mcpBody.appendChild(tokens);
+  mcpBody.appendChild(el('p', { class: 'st-help', text: state.channel === 'https' ? t('access.https') : t('access.loopback') }));
+  container.appendChild(block('access-mcp', t('block.access.mcp.title'), t('access.mcpBody'), mcpBody));
+  renderBlocks(container, 'access', [{ id: 'access-options', title: 'block.access.options.title', about: 'block.access.options.about', keys: ['MCP_RATE_LIMIT_PER_MINUTE', 'TRUSTED_PROXY', 'WEB_COOKIE_SECURE'] }]);
 }
 
 function copyButton(value) {
@@ -1460,12 +1709,20 @@ async function rotate(kind, label) {
   try {
     var data = await api('/api/admin/tokens/rotate', { kind: kind });
     state = data.state;
+    var origin = location.origin;
+    // What to paste where: the address, the header, and the token, as an MCP client takes them.
+    var config = JSON.stringify({ mcpServers: { mailsift: { type: 'http', url: origin + '/mcp', headers: { Authorization: 'Bearer ' + data.token } } } }, null, 2);
     var dialog = document.getElementById('dialog');
     var form = el('form', { method: 'dialog' },
-      el('div', { class: 'st-dialog-head' }, el('h2', { text: t('access.tokenTitle', { k: label }) })),
-      el('div', { class: 'st-dialog-body' }, el('p', { class: 'st-help', text: t('access.tokenBody') }), el('code', { class: 'st-code', text: data.token }),
-        data.applied === 'scheduled' ? el('p', { class: 'st-help', text: t('access.tokenRestart') }) : null),
-      el('div', { class: 'st-dialog-foot' }, el('span', { class: 'st-spacer' }), copyButton(data.token), el('button', { type: 'submit', class: 'st-btn primary', text: t('common.close') })));
+      el('div', { class: 'st-dialog-head' },
+        el('h2', { text: t('tokens.freshTitle', { k: label }) }),
+        el('p', { class: 'st-help', text: t('tokens.freshOnce') })),
+      el('div', { class: 'st-dialog-body' },
+        el('code', { class: 'st-code', text: data.token }),
+        data.applied === 'scheduled' ? el('p', { class: 'st-help', text: t('access.tokenRestart') }) : null,
+        el('p', { class: 'st-label', text: t('tokens.use') }),
+        el('pre', { class: 'st-snippet', text: config })),
+      el('div', { class: 'st-dialog-foot' }, el('span', { class: 'st-spacer' }), copyButton(data.token), el('button', { type: 'submit', class: 'st-btn primary', text: t('tokens.done') })));
     dialog.textContent = '';
     dialog.appendChild(form);
     dialog.addEventListener('close', function once() { dialog.removeEventListener('close', once); applied(data.applied); }, { once: true });
@@ -1484,64 +1741,307 @@ function section(id, title, lede) {
     el('h2', { id: id + '-title', text: title }), lede ? el('p', { class: 'st-lede', text: lede }) : null);
 }
 
-function renderSettings() {
-  app.textContent = '';
-  forms = {};
-  var nav = el('nav', { class: 'st-nav', 'aria-label': t('nav.settings') });
-  var main = el('main', { class: 'st-main' });
-  var all = [{ id: 'mailboxes', title: t('mb.title') }].concat(BOOT.sections);
-  all.forEach(function (s) { nav.appendChild(el('a', { href: '#' + s.id, text: s.title })); });
-
-  var mb = section('mailboxes', t('mb.title'), t('mb.lede'));
-  var mbList = el('div', { 'data-mailboxes': '' });
-  mb.appendChild(mbList);
-  renderMailboxes(mbList);
-  var oauthSection = el('details', { class: 'st-more', id: 'oauth' }, el('summary', { text: BOOT.oauthTitle }),
-    el('p', { class: 'st-lede', text: t('oauth.lede') }), makeForm('oauth', fieldsOf('oauth'), {}).node);
-  oauthSection.style.marginTop = '24px';
-  mb.appendChild(oauthSection);
-  main.appendChild(mb);
-
-  BOOT.sections.forEach(function (s) {
-    var node = section(s.id, s.title, S[s.id + '.lede']);
-    if (s.id === 'access') renderAccess(node);
-    var fields = fieldsOf(s.id);
-    if (fields.length) {
-      var options = {};
-      if (s.id === 'ai') options.test = '/api/admin/test/model';
-      if (s.id === 'notifications') { options.test = '/api/admin/test/notifications'; options.testLabel = t('notifications.test'); }
-      node.appendChild(makeForm(s.id, fields, options).node);
-    }
-    main.appendChild(node);
+// ---- The shape of the pages: a home of grouped sections, and one page per section ----
+var SECTION_ORDER = ['mailboxes', 'triage', 'schedule', 'oauth', 'ai', 'decider', 'notifications', 'log', 'sending', 'privacy', 'access', 'advanced'];
+var HOME = [
+  { title: 'home.mail', items: ['mailboxes', 'triage', 'schedule', 'oauth'] },
+  { title: 'home.models', items: ['ai', 'decider'] },
+  { title: 'home.notify', items: ['notifications', 'log', 'sending'] },
+  { title: 'home.privacy', items: ['privacy', 'access'] },
+  { title: 'home.advanced', items: ['advanced'] },
+];
+// A block is one card of a section, with the fields that belong to it, in the order shown.
+var BLOCKS = {
+  ai: [
+    { id: 'ai-main', title: 'block.ai.main.title', about: 'block.ai.main.about', keys: ['LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL', 'LLM_OUTPUT_LANGUAGE'], test: '/api/admin/test/model' },
+    { id: 'ai-options', title: 'block.ai.options.title', about: 'block.ai.options.about', keys: ['LLM_BATCH_SIZE', 'LLM_BODY_CHARS', 'LLM_THREAD_CONTEXT_MESSAGES', 'LLM_TIMEOUT_SECONDS', 'LLM_JSON_MODE', 'LLM_ALERT_AFTER_FAILURES', 'AI_GATEWAY_ID'] },
+  ],
+  decider: [
+    { id: 'decider-main', title: 'block.decider.main.title', about: 'block.decider.main.about', keys: ['DECIDER_API_TOKEN', 'DECIDER_BASE_URL', 'DECIDER_MODEL', 'DECIDER_TIMEOUT_SECONDS'], test: '/api/admin/test/decider' },
+  ],
+  triage: [
+    { id: 'triage-main', title: 'block.triage.main.title', about: 'block.triage.main.about', keys: ['MAIL_CONTEXT', 'MAIL_ALWAYS_IMPORTANT', 'MAIL_NEVER_IMPORTANT', 'PUSH_MIN_IMPORTANCE', 'MAIL_KEYWORDS', 'SUPPRESS_SELF_FORWARDS', 'SPAM_RANK_BONUS'] },
+  ],
+  schedule: [
+    { id: 'schedule-check', title: 'block.schedule.check.title', about: 'block.schedule.check.about', keys: ['POLL_INTERVAL_SECONDS', 'IMAP_IDLE_ENABLED', 'IMAP_IDLE_FOLDERS', 'IMAP_IDLE_CHECK_SECONDS', 'INITIAL_LOOKBACK_DAYS', 'MAX_MESSAGES_PER_LOOKBACK', 'MAX_MESSAGES_PER_POLL', 'MAX_MESSAGES_PER_POLL_TOTAL', 'MAX_CONCURRENT_ACCOUNTS'] },
+    { id: 'schedule-digest', title: 'block.schedule.digest.title', about: 'block.schedule.digest.about', keys: ['DIGEST_ENABLED', 'DIGEST_HOUR', 'DIGEST_MIN_IMPORTANCE', 'TZ'] },
+    { id: 'schedule-alerts', title: 'block.schedule.alerts.title', about: 'block.schedule.alerts.about', keys: ['ACCOUNT_ALERT_AFTER_FAILURES', 'ACCOUNT_ALERT_COOLDOWN_SECONDS'] },
+  ],
+  privacy: [
+    { id: 'privacy-model', title: 'block.privacy.model.title', about: 'block.privacy.model.about', keys: ['LLM_SKIP_SENSITIVE', 'SENSITIVE_SECRET_MAIL', 'LLM_REDACT_PII', 'LLM_SCAN_OUTPUT'] },
+    { id: 'privacy-records', title: 'block.privacy.records.title', about: 'block.privacy.records.about', keys: ['STATE_RETENTION_DAYS', 'DONE_LIST_DAYS'] },
+    { id: 'privacy-sent', title: 'block.privacy.sent.title', about: 'block.privacy.sent.about', keys: ['SENT_MAIL_ENABLED', 'SENT_LOOKBACK_DAYS'] },
+  ],
+  sending: [
+    { id: 'sending-main', title: 'block.sending.main.title', about: 'block.sending.main.about', keys: ['SMTP_ENABLED', 'WEB_ASSISTANT_DAILY_LIMIT', 'SMTP_ATTACHMENT_MAX_BYTES'] },
+  ],
+  oauth: [
+    { id: 'oauth-main', title: 'block.oauth.main.title', about: 'block.oauth.main.about', keys: ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'OUTLOOK_CLIENT_ID', 'OUTLOOK_CLIENT_SECRET', 'OUTLOOK_TENANT'] },
+  ],
+  advanced: [
+    { id: 'advanced-mcp', title: 'block.advanced.mcp.title', about: 'block.advanced.mcp.about', keys: ['MCP_LIVE_BODY_CHARS', 'MCP_LIVE_SOURCE_BYTES', 'MCP_LIVE_LOOKBACK_DAYS', 'MCP_LIVE_SEARCH_MAX_MESSAGES', 'MCP_ATTACHMENT_MAX_BYTES', 'MCP_ATTACHMENT_SCAN_BYTES', 'MCP_SAFETY_BODY_BYTES'] },
+    { id: 'advanced-system', title: 'block.advanced.system.title', about: 'block.advanced.system.about', keys: ['LOG_LEVEL', 'MAX_MESSAGE_SOURCE_BYTES', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT', 'OTEL_METRIC_EXPORT_INTERVAL_MS'] },
+  ],
+};
+var ICONS = {
+  mailboxes: 'M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z M4 13h4.5l1 2h5l1-2H20',
+  triage: 'M4 7h16 M4 17h16 M14 4.5v5 M8 14.5v5',
+  schedule: 'M12 3.5a8.5 8.5 0 1 0 .01 0 M12 7.5V12l3 2',
+  oauth: 'M14.5 9.5a4 4 0 1 0-7.6 1.7L4 14.2V17h2.8v-2.2h2.2v-2.2h1.5a4 4 0 0 0 4-3.1z M15.8 8.2h.01',
+  ai: 'M11 4l1.7 4.3L17 10l-4.3 1.7L11 16l-1.7-4.3L5 10l4.3-1.7z M18 14.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z',
+  decider: 'M7 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0 M12 12h4 M16.5 10l2 2-2 2 M4 12H2',
+  notifications: 'M6 17v-6a6 6 0 1 1 12 0v6l1.5 1.5h-15z M10 21a2 2 0 0 0 4 0',
+  log: 'M4 6h16 M4 12h16 M4 18h9 M17 16l2.5 2.5L17 21',
+  sending: 'M20 4L4 11l6 2.5L12.5 20z M10 13.5L20 4',
+  privacy: 'M12 3.5l7 2.5v5.5c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6z M9 12l2.2 2.2 4-4.2',
+  access: 'M6 10.5h12a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5 M12 14v2.5',
+  advanced: 'M4 5h16v5H4z M4 14h16v5H4z M7 7.5h.01 M7 16.5h.01',
+  message: 'M4 5h16v11H9l-5 4z',
+  webhook: 'M8 16.5a3 3 0 1 1-1.8-5.4 M16 16.5a3 3 0 1 0 1.8-5.4 M9 6.5a3 3 0 1 1 6 0 M8 16.5h8 M12 9.5v4',
+  device: 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M11 18h2',
+  heartbeat: 'M3 12h4l2.5-6 4 12 2.5-6h5',
+  key: 'M14.5 9.5a4 4 0 1 0-7.6 1.7L4 14.2V17h2.8v-2.2h2.2v-2.2h1.5a4 4 0 0 0 4-3.1z M15.8 8.2h.01',
+  alert: 'M12 4l9 15.5H3z M12 10v4 M12 17h.01',
+  clock: 'M12 3.5a8.5 8.5 0 1 0 .01 0 M12 7.5V12l3 2',
+  check: 'M5 12.5l4.5 4.5L19 7.5'
+};
+function icon(name) {
+  var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'st-ico');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', ICONS[name] || ICONS.advanced);
+  svg.appendChild(path);
+  return svg;
+}
+function sectionTitle(id) {
+  if (id === 'mailboxes') return t('mb.title');
+  if (id === 'log') return t('log.title');
+  var found = null;
+  BOOT.sections.forEach(function (s) { if (s.id === id) found = s; });
+  return found ? found.title : id;
+}
+function sectionLede(id) {
+  if (id === 'mailboxes') return t('mb.lede');
+  if (id === 'log') return t('log.lede');
+  return S[id + '.lede'] || '';
+}
+function currentSection() {
+  var match = /^\/settings\/([a-z]+)$/.exec(location.pathname);
+  return match ? match[1] : '';
+}
+function fieldsByKeys(keys) {
+  var out = [];
+  keys.forEach(function (key) {
+    BOOT.fields.forEach(function (f) { if (f.key === key) out.push(f); });
   });
-  app.appendChild(nav);
-  app.appendChild(main);
-  watchNav(nav);
-  if (location.hash) { var target = document.getElementById(location.hash.slice(1)); if (target) target.scrollIntoView(); }
+  return out;
+}
+function block(id, title, about, content) {
+  return el('section', { class: 'st-block', id: id, 'aria-labelledby': id + '-title' },
+    el('header', { class: 'st-block-head' }, el('h2', { class: 'st-block-title', id: id + '-title', text: title }), about ? el('p', { class: 'st-block-about', text: about }) : null),
+    el('div', { class: 'st-block-body' }, content));
+}
+function timeLabel(value) {
+  var date = value ? new Date(value) : null;
+  if (!date || isNaN(date.getTime())) return '';
+  try { return new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hour12: false }).format(date); } catch (e) { return ''; }
+}
+function dayLabel(value) {
+  var date = value ? new Date(value) : null;
+  if (!date || isNaN(date.getTime())) return '';
+  if (date.toDateString() === new Date().toDateString()) return t('log.today');
+  try { return new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short' }).format(date); } catch (e) { return ''; }
+}
+function whenLabel(value) {
+  var date = value ? new Date(value) : null;
+  if (!date || isNaN(date.getTime())) return '';
+  try { return new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(date); } catch (e) { return ''; }
 }
 
-function watchNav(nav) {
-  var links = Array.prototype.slice.call(nav.querySelectorAll('a'));
-  // Jumping between sections replaces the address rather than adding to history, so "Back to mail" is one step.
-  links.forEach(function (link) {
-    link.addEventListener('click', function (event) {
-      var target = document.getElementById(link.getAttribute('href').slice(1));
-      if (!target) return;
-      event.preventDefault();
-      target.scrollIntoView();
-      history.replaceState(null, '', link.getAttribute('href'));
+function renderHome() {
+  app.textContent = '';
+  forms = {};
+  var main = el('main', { class: 'st-main st-home' }, el('h1', { class: 'st-title', text: t('nav.settings') }));
+  HOME.forEach(function (group) {
+    var list = el('ul', { class: 'st-home-list' });
+    group.items.forEach(function (id) {
+      list.appendChild(el('li', null, el('a', { class: 'st-home-item', href: '/settings/' + id },
+        el('span', { class: 'st-home-icon' }, icon(id)),
+        el('span', { class: 'st-home-text' },
+          el('span', { class: 'st-home-label', text: sectionTitle(id) }),
+          el('span', { class: 'st-home-hint', text: t('home.hint.' + id) })),
+        el('span', { class: 'st-home-go', 'aria-hidden': 'true', text: '\u203A' }))));
     });
+    main.appendChild(el('section', { class: 'st-home-group', 'aria-label': t(group.title) },
+      el('h2', { class: 'st-home-group-title', text: t(group.title) }), list));
   });
-  function mark() {
-    var current = links[0];
-    links.forEach(function (link) {
-      var target = document.getElementById(link.getAttribute('href').slice(1));
-      if (target && target.getBoundingClientRect().top < 120) current = link;
-    });
-    links.forEach(function (link) { link.classList.toggle('on', link === current); });
+  app.appendChild(main);
+}
+function sectionNav(current) {
+  var row = el('div', { class: 'st-nav-row' });
+  SECTION_ORDER.forEach(function (id) {
+    var on = id === current;
+    row.appendChild(el('a', { href: '/settings/' + id, class: 'st-nav-item' + (on ? ' on' : ''), 'aria-current': on ? 'page' : null, text: sectionTitle(id) }));
+  });
+  return el('nav', { class: 'st-nav', 'aria-label': t('nav.settings') }, row);
+}
+function renderSection(id) {
+  app.textContent = '';
+  forms = {};
+  var main = el('main', { class: 'st-main' });
+  var head = el('div', { class: 'st-pagehead' },
+    el('a', { class: 'st-back', href: '/settings', text: '\u2039 ' + t('nav.home') }),
+    el('h1', { class: 'st-title', text: sectionTitle(id) }));
+  var lede = sectionLede(id);
+  if (lede) head.appendChild(el('p', { class: 'st-lede', text: lede }));
+  main.appendChild(head);
+  var nav = sectionNav(id);
+  main.appendChild(nav);
+  var body = el('div', { class: 'st-blocks' });
+  if (id === 'mailboxes') renderMailboxesPage(body);
+  else if (id === 'notifications') renderChannels(body);
+  else if (id === 'log') renderLog(body);
+  else if (id === 'access') renderAccess(body);
+  else renderBlocks(body, id, BLOCKS[id] || [{ id: id, title: id, about: '', keys: null }]);
+  main.appendChild(body);
+  app.appendChild(main);
+  var active = nav.querySelector('[aria-current="page"]');
+  if (active) {
+    var left = active.offsetLeft, right = left + active.offsetWidth;
+    if (left < nav.scrollLeft || right > nav.scrollLeft + nav.clientWidth) {
+      nav.scrollLeft = Math.max(0, left - (nav.clientWidth - active.offsetWidth) / 2);
+    }
   }
-  window.addEventListener('scroll', mark, { passive: true });
-  mark();
+}
+function renderBlocks(container, sectionId, blocks) {
+  blocks.forEach(function (b) {
+    var fields = b.keys ? fieldsByKeys(b.keys) : fieldsOf(sectionId);
+    if (!fields.length) return;
+    var options = {};
+    if (b.test) options.test = b.test;
+    var form = makeForm(b.id, fields, options);
+    if (fields.every(function (f) { return f.advanced; })) form.node.classList.add('bare');
+    container.appendChild(block(b.id, t(b.title), b.about ? t(b.about) : '', form.node));
+  });
+}
+function renderMailboxesPage(container) {
+  var body = el('div');
+  var list = el('div', { 'data-mailboxes': '' });
+  body.appendChild(list);
+  renderMailboxes(list);
+  body.appendChild(el('a', { class: 'st-rowlink', href: '/settings/oauth' },
+    icon('oauth'), el('span', { text: BOOT.oauthTitle }), el('span', { class: 'st-home-go', 'aria-hidden': 'true', text: '\u203A' })));
+  container.appendChild(block('mailboxes', t('mb.title'), t('mb.lede'), body));
+}
+function channelRow(c) {
+  var row = el('li', { class: 'st-item' + (c.set ? '' : ' is-off') },
+    el('span', { class: 'st-item-icon' }, icon(c.icon)),
+    el('div', { class: 'st-item-text' },
+      el('p', { class: 'st-item-name' }, el('span', { class: 'st-item-title', text: c.title }), el('span', { class: 'st-pill' + (c.set ? ' set' : ''), text: c.set ? t('channels.configured') : t('channels.notSet') })),
+      c.meta ? el('p', { class: 'st-item-meta', text: c.meta }) : null));
+  var actions = el('div', { class: 'st-item-actions' });
+  if (c.set && c.test) {
+    var test = el('button', { type: 'button', class: 'st-btn', text: t('channels.test'), onclick: function () { testChannel(test); } });
+    actions.appendChild(test);
+  }
+  actions.appendChild(el('button', { type: 'button', class: c.set ? 'st-btn' : 'st-btn primary', text: c.set ? t('channels.edit') : t('channels.add'), onclick: function () { openChannel(c); } }));
+  row.appendChild(actions);
+  return row;
+}
+async function testChannel(button) {
+  var label = button.textContent;
+  button.disabled = true;
+  button.textContent = t('common.testing');
+  try {
+    var data = await api('/api/admin/test/notifications', { values: {} });
+    toast(data.message || t('common.saved'));
+  } catch (error) {
+    toast(error.message, true);
+  }
+  button.disabled = false;
+  button.textContent = label;
+}
+function openChannel(c) {
+  var dialog = document.getElementById('dialog');
+  var form = makeForm('channel-' + c.id, fieldsByKeys(c.keys), {
+    test: '/api/admin/test/notifications',
+    testLabel: t('notifications.test'),
+    after: function () { dialog.close(); },
+  });
+  var cancel = el('button', { type: 'button', class: 'st-btn', text: t('common.cancel'), onclick: function () { dialog.close(); } });
+  form.node.querySelector('.st-foot').insertBefore(cancel, form.node.querySelector('.st-foot').firstChild);
+  dialog.textContent = '';
+  dialog.appendChild(el('form', { method: 'dialog' },
+    el('div', { class: 'st-dialog-head' }, el('h2', { text: c.title }), c.about ? el('p', { class: 'st-help', text: c.about }) : null),
+    el('div', { class: 'st-dialog-body' }, form.node)));
+  dialog.addEventListener('close', function once() { dialog.removeEventListener('close', once); render(); }, { once: true });
+  dialog.showModal();
+}
+function renderChannels(container) {
+  var threshold = '';
+  var field = fieldsByKeys(['FEISHU_MIN_IMPORTANCE'])[0];
+  if (field && field.options) {
+    var value = state.values.FEISHU_MIN_IMPORTANCE || field.defaultValue || '';
+    field.options.forEach(function (option) { if (option.value === value) threshold = option.label; });
+  }
+  var list = el('ul', { class: 'st-list' });
+  list.appendChild(channelRow({
+    id: 'feishu', icon: 'message', title: t('block.notify.feishu.title'), about: t('block.notify.feishu.about'),
+    set: Boolean(state.secrets.FEISHU_WEBHOOK_URL), test: true,
+    meta: threshold, keys: ['FEISHU_WEBHOOK_URL', 'FEISHU_WEBHOOK_SECRET', 'FEISHU_MIN_IMPORTANCE'],
+  }));
+  list.appendChild(channelRow({
+    id: 'webhook', icon: 'webhook', title: t('block.notify.webhook.title'), about: t('block.notify.webhook.about'),
+    set: Boolean(state.secrets.WEBHOOK_URL), test: true, meta: '', keys: ['WEBHOOK_URL', 'WEBHOOK_TOKEN'],
+  }));
+  var devices = Number(state.devices || 0);
+  list.appendChild(el('li', { class: 'st-item' + (devices ? '' : ' is-off') },
+    el('span', { class: 'st-item-icon' }, icon('device')),
+    el('div', { class: 'st-item-text' },
+      el('p', { class: 'st-item-name' }, el('span', { class: 'st-item-title', text: t('block.notify.browser.title') }), el('span', { class: 'st-pill' + (devices ? ' set' : ''), text: devices ? (devices === 1 ? t('channels.devices1') : t('channels.devices', { n: devices })) : t('channels.notSet') })),
+      el('p', { class: 'st-item-meta', text: devices ? t('block.notify.browser.about') : t('channels.devices.none') }))));
+  list.appendChild(channelRow({
+    id: 'heartbeat', icon: 'heartbeat', title: t('block.notify.heartbeat.title'), about: t('block.notify.heartbeat.about'),
+    set: Boolean(state.secrets.HEARTBEAT_PING_URL), meta: '', keys: ['HEARTBEAT_PING_URL'],
+  }));
+  container.appendChild(block('channels', t('channels.title'), t('notifications.lede'), list));
+  renderBlocks(container, 'notifications', [{ id: 'notify-options', title: 'block.notify.options.title', about: 'block.notify.options.about', keys: ['WEB_PUSH_ENABLED', 'SINK_RETRY_ATTEMPTS', 'DRY_RUN', 'WEB_PUSH_SUBJECT', 'WEB_PUSH_ALLOWED_HOSTS'] }]);
+}
+async function renderLog(container) {
+  var list = el('ul', { class: 'st-list', 'aria-busy': 'true' }, el('li', { class: 'st-note', text: t('log.loading') }));
+  container.appendChild(block('log', t('log.title'), t('log.lede'), list));
+  var deliveries = [];
+  try {
+    var data = await api('/api/admin/deliveries');
+    deliveries = Array.isArray(data.deliveries) ? data.deliveries : [];
+  } catch (error) {
+    list.removeAttribute('aria-busy');
+    list.textContent = '';
+    list.appendChild(el('li', { class: 'st-note st-error', text: error.message || t('log.failed') }));
+    return;
+  }
+  list.removeAttribute('aria-busy');
+  list.textContent = '';
+  if (!deliveries.length) { list.appendChild(el('li', { class: 'st-note', text: t('log.empty') })); return; }
+  var day = '';
+  deliveries.forEach(function (d) {
+    var at = d.deliveredAt || d.createdAt;
+    var head = dayLabel(at);
+    if (head !== day) { day = head; list.appendChild(el('li', { class: 'st-dayhead', text: head })); }
+    var retrying = !d.deliveredAt && d.attempts > 0;
+    var status = d.deliveredAt ? t('log.delivered') : (retrying ? t('log.pending') : t('log.queued'));
+    var meta = [d.from, d.importance, timeLabel(at)].filter(Boolean);
+    if (retrying) meta.push(d.attempts === 1 ? t('log.attempts1') : t('log.attempts', { n: d.attempts }));
+    if (!d.deliveredAt && d.nextAttemptAt) meta.push(t('log.next', { when: whenLabel(d.nextAttemptAt) }));
+    list.appendChild(el('li', { class: 'st-item' },
+      el('span', { class: 'st-item-icon' }, icon(d.deliveredAt ? 'check' : (retrying ? 'alert' : 'clock'))),
+      el('div', { class: 'st-item-text' },
+        el('p', { class: 'st-item-name' }, el('span', { class: 'st-item-title', text: d.subject || t('log.noSubject') }), el('span', { class: 'st-pill' + (d.deliveredAt ? ' set' : (retrying ? ' warn' : '')), text: status })),
+        el('p', { class: 'st-item-meta', text: meta.join(' \u00b7 ') }),
+        retrying ? el('p', { class: 'st-item-error', text: d.lastError }) : null)));
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1606,7 +2106,7 @@ function renderSetup() {
     if (state.secrets.WEBHOOK_URL) notify.push('Webhook');
     var summary = el('ul', { class: 'st-summary' },
       el('li', null, el('span', { text: t('setup.sumMailboxes') }), el('span', { text: t('setup.ready', { n: ready }) + (waitingAuth ? ' · ' + t('setup.waiting', { n: waitingAuth }) : '') })),
-      el('li', null, el('span', { text: t('setup.sumModel') }), el('span', { text: state.secrets.LLM_API_KEY ? ((state.values.LLM_PROVIDER || state.values.LLM_BASE_URL || 'deepseek') + ' · ' + (state.values.LLM_MODEL || 'deepseek-flash')) : t('setup.modelNone') })),
+      el('li', null, el('span', { text: t('setup.sumModel') }), el('span', { text: state.secrets.LLM_API_KEY ? ((state.values.LLM_BASE_URL ? state.values.LLM_BASE_URL.replace(/^https?:\/\//, '') : 'DeepSeek') + ' · ' + (state.values.LLM_MODEL || 'deepseek-flash')) : t('setup.modelNone') })),
       el('li', null, el('span', { text: t('setup.sumNotify') }), el('span', { text: notify.length ? notify.join(', ') : t('setup.notifyNone') })),
       el('li', null, el('span', { text: t('setup.sumTz') }), el('span', { text: state.values.TZ || state.timeZone })));
     node.appendChild(summary);
@@ -1638,7 +2138,13 @@ function renderSetup() {
 // ---------------------------------------------------------------------------
 
 function render() {
-  if (BOOT.mode === 'setup') renderSetup(); else renderSettings();
+  if (BOOT.mode === 'setup') {
+    renderSetup();
+  } else {
+    var id = currentSection();
+    if (id) renderSection(id); else renderHome();
+  }
+  relabelHeader();
   app.setAttribute('aria-busy', 'false');
 }
 
@@ -1654,9 +2160,10 @@ function dirtyForms() {
 
 function relabelHeader() {
   var title = t(BOOT.mode === 'setup' ? 'nav.setup' : 'nav.settings');
+  var id = BOOT.mode === 'setup' ? '' : currentSection();
   document.documentElement.lang = lang;
-  document.title = title + ' · mailsift';
-  document.getElementById('crumb').textContent = title;
+  document.title = (id ? sectionTitle(id) + ' \u00b7 ' : '') + title + ' \u00b7 mailsift';
+  document.getElementById('crumb').textContent = id ? sectionTitle(id) : title;
   var back = document.getElementById('back');
   if (back) back.textContent = t('nav.back');
   document.getElementById('lang').textContent = t('lang.face');

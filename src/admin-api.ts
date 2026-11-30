@@ -29,10 +29,11 @@ import {
   checkField, crossFieldProblems, FIELD_BY_KEY, SECRET_KEYS, SETTING_FIELDS, TOKEN_KIND_KEYS, words,
   type FieldProblem, type TokenKind,
 } from './settings-catalog.js';
-import { renderClaimPage, renderSettingsPage } from './settings-page.js';
+import { renderClaimPage, renderSettingsPage, SETTINGS_PAGE_IDS } from './settings-page.js';
 import { sendTestNotification } from './services/sink.js';
 import { resolveLlmBaseUrl } from './services/triage.js';
-import { aiGatewayHeaders } from './services/decider.js';
+import { aiGatewayHeaders, askDecision, DECIDER_QUESTIONS } from './services/decider.js';
+import type { StateStore } from './services/state.js';
 import {
   bootId, restartState, requestRestart, serverMode, supervised, type RestartOutcome,
 } from './services/runtime-control.js';
@@ -67,6 +68,8 @@ export interface AdminContext {
   version: string;
   /** The signed-in administrator's session token, or '' for none. */
   admin: string;
+  /** The stored mail, for the pages that read it (the delivery log, the devices told); absent where there is none. */
+  store?: StateStore;
   /**
    * The caller presented the admin token (MCP_ADMIN_TOKEN): it may do what a
    * session may, with two differences that follow from having no session.
@@ -160,7 +163,7 @@ function safeMailbox(mailbox: MailboxSettings, authorized: ReadonlySet<string>):
   };
 }
 
-function statePayload(req: IncomingMessage, doc: SettingsDocument): Record<string, unknown> {
+function statePayload(req: IncomingMessage, doc: SettingsDocument, store?: StateStore): Record<string, unknown> {
   const authorized = authorizedUsernames();
   const values: Record<string, string> = {};
   const secrets: Record<string, boolean> = {};
@@ -187,7 +190,31 @@ function statePayload(req: IncomingMessage, doc: SettingsDocument): Record<strin
     },
     channel: requestChannel(req),
     timeZone: process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone,
+    // The devices with browser notifications on, for the channels list.
+    devices: store ? store.listPushSubscriptions().length : 0,
   };
+}
+
+/**
+ * The latest notifications and how their delivery stands, for the settings
+ * page's log. A verification code is never carried: a delivered one was struck
+ * from its row, and one still waiting is left out here.
+ */
+function deliveriesPayload(store: StateStore | undefined): Record<string, unknown>[] {
+  if (!store) return [];
+  return store.recentNotifications(100).map((row) => ({
+    key: row.notificationKey,
+    createdAt: row.createdAt,
+    deliveredAt: row.deliveredAt,
+    attempts: row.attempts,
+    lastError: row.lastError,
+    nextAttemptAt: row.nextAttemptAt,
+    subject: row.message.subject ?? '',
+    from: row.message.fromName || row.message.fromAddr || '',
+    account: row.message.accountLabel ?? row.message.account,
+    importance: row.result.importance,
+    category: row.result.category,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -422,14 +449,14 @@ export async function routeProviderRedirect(url: URL, lang: Language): Promise<W
   if (!state || (!url.searchParams.has('code') && !url.searchParams.has('error'))) return undefined;
   const pending = takePendingSignIn(state);
   if (!pending) {
-    return redirect('/settings?oauth=expired#mailboxes');
+    return redirect('/settings/mailboxes?oauth=expired');
   }
-  const back = `${pending.returnTo}/settings`;
+  const back = `${pending.returnTo}/settings/mailboxes`;
   const error = url.searchParams.get('error');
-  if (error) return redirect(`${back}?oauth=denied&mailbox=${pending.mailboxId}#mailboxes`);
+  if (error) return redirect(`${back}?oauth=denied&mailbox=${pending.mailboxId}`);
   const result = await finishSignIn(pending, url.searchParams.get('code') ?? '', lang);
-  if (!result.ok) return redirect(`${back}?oauth=failed&mailbox=${pending.mailboxId}#mailboxes`);
-  return redirect(`${back}?oauth=ok&mailbox=${pending.mailboxId}#mailboxes`);
+  if (!result.ok) return redirect(`${back}?oauth=failed&mailbox=${pending.mailboxId}`);
+  return redirect(`${back}?oauth=ok&mailbox=${pending.mailboxId}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -474,11 +501,56 @@ async function testModel(values: Record<string, string>, lang: Language): Promis
   }
 }
 
+/**
+ * One decision request, as triage sends it, to the address, key and model as
+ * typed: the answers prove that the service speaks the protocol, whichever
+ * shape it answers in. The sample is an invoice, so a working service says
+ * "warning" and the line can say so.
+ */
+async function testDecider(values: Record<string, string>, lang: Language): Promise<{ ok: boolean; message: string }> {
+  const zh = lang === 'zh-CN';
+  const token = values['DECIDER_API_TOKEN'] ?? '';
+  if (!token) return { ok: false, message: zh ? '请先填写 API Key。' : 'Enter an API key first.' };
+  if (!values['DECIDER_BASE_URL']) return { ok: false, message: zh ? '请先填写接口地址。' : 'Enter the endpoint address first.' };
+  try {
+    const { answers, ms } = await askDecision(
+      {
+        user_context: '(a test from the settings page)', subject: 'Your invoice #4821 is due in 3 days',
+        from: 'Billing <billing@example.com>', in_spam: false, is_bulk: true, to_account: 'you@example.com',
+        body: 'This is a reminder that invoice #4821 for $240.00 is due soon. Pay from the dashboard.',
+      },
+      DECIDER_QUESTIONS,
+      {
+        endpoint: values['DECIDER_BASE_URL'], token, timeoutMs: 25_000,
+        ...(values['DECIDER_MODEL'] ? { model: values['DECIDER_MODEL'] } : {}),
+        ...(values['AI_GATEWAY_ID'] ? { headers: { 'cf-aig-gateway-id': values['AI_GATEWAY_ID'] } } : {}),
+      },
+    );
+    const judged = (answers['importance'] as { choice?: string } | undefined)?.choice;
+    return {
+      ok: true,
+      message: zh
+        ? `判断模型已响应（${ms} 毫秒）${judged ? `，示例判定为 ${judged}` : ''}。`
+        : `The decision model answered in ${ms} ms${judged ? `, judging the sample ${judged}` : ''}.`,
+    };
+  } catch (error) {
+    let message = error instanceof Error ? error.message : String(error);
+    message = message.split(token).join('[key]').slice(0, 300);
+    return { ok: false, message: (zh ? '请求失败：' : 'The request failed: ') + message };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
 
 const PAGES = new Set(['/setup', '/settings']);
+
+/** `/settings/<section>`: one of the pages the settings draw beneath their home, each at an address of its own. */
+function settingsSectionOf(path: string): string | undefined {
+  const match = /^\/settings\/([a-z]+)$/.exec(path);
+  return match && SETTINGS_PAGE_IDS.includes(match[1]!) ? match[1] : undefined;
+}
 
 /** Thrown inside a settings transaction to leave the stored document as it was. */
 class NotSaved extends Error {}
@@ -489,7 +561,7 @@ class NotSaved extends Error {}
  */
 export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminContext): Promise<WebResponse | undefined> {
   const path = url.pathname;
-  const isPage = PAGES.has(path) && (req.method === 'GET' || req.method === 'HEAD');
+  const isPage = (PAGES.has(path) || settingsSectionOf(path) !== undefined) && (req.method === 'GET' || req.method === 'HEAD');
   if (!isPage && !path.startsWith('/api/admin/')) return undefined;
   const lang = ctx.lang;
   const zh = lang === 'zh-CN';
@@ -498,10 +570,10 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
     if (!adminPasswordSet()) return htmlPage(renderClaimPage(lang, ctx.nonce, ctx.version), ctx.nonce);
     if (!ctx.admin) return redirect(`/signin?next=${encodeURIComponent(path + url.search)}`);
     const doc = readSettings();
-    if (path === '/settings' && !doc.setupCompletedAt) return redirect('/setup');
+    if (path.startsWith('/settings') && !doc.setupCompletedAt) return redirect('/setup');
     if (path === '/setup' && doc.setupCompletedAt) return redirect('/settings');
     return htmlPage(renderSettingsPage(
-      lang, ctx.nonce, ctx.version, doc.setupCompletedAt ? 'settings' : 'setup', statePayload(req, doc), bootId(),
+      lang, ctx.nonce, ctx.version, doc.setupCompletedAt ? 'settings' : 'setup', statePayload(req, doc, ctx.store), bootId(),
     ), ctx.nonce);
   }
 
@@ -534,7 +606,11 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
   }
 
   if (path === '/api/admin/state' && req.method === 'GET') {
-    return ok(statePayload(req, readSettings()));
+    return ok(statePayload(req, readSettings(), ctx.store));
+  }
+
+  if (path === '/api/admin/deliveries' && req.method === 'GET') {
+    return ok({ deliveries: deliveriesPayload(ctx.store) });
   }
 
   if (req.method !== 'POST') return fail(404, 'not_found', 'not found');
@@ -558,7 +634,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
         return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors });
       }
       const applied = apply(doc, 'settings were saved');
-      return ok({ saved: true, applied, state: statePayload(req, doc) });
+      return ok({ saved: true, applied, state: statePayload(req, doc, ctx.store) });
     }
 
     case '/api/admin/mailboxes/save': {
@@ -583,7 +659,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
         return fail(400, 'invalid_mailbox', problem ?? 'invalid');
       }
       const applied = apply(doc, 'a mailbox was saved');
-      return ok({ saved: true, applied, mailbox: safeMailbox(saved!, authorizedUsernames()), state: statePayload(req, doc) });
+      return ok({ saved: true, applied, mailbox: safeMailbox(saved!, authorizedUsernames()), state: statePayload(req, doc, ctx.store) });
     }
 
     case '/api/admin/mailboxes/delete': {
@@ -600,7 +676,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
         await new TokenStore().remove(gone.username).catch(() => undefined);
       }
       const applied = apply(doc, 'a mailbox was removed');
-      return ok({ deleted: true, applied, state: statePayload(req, doc) });
+      return ok({ deleted: true, applied, state: statePayload(req, doc, ctx.store) });
     }
 
     case '/api/admin/mailboxes/test': {
@@ -704,6 +780,14 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       return result.ok ? ok({ ok: true, message: result.message }) : fail(400, 'model_failed', result.message);
     }
 
+    case '/api/admin/test/decider': {
+      if (!allowTest(ctx.client)) return fail(429, 'rate_limited', zh ? '测试太频繁，请稍后再试。' : 'Too many tests; wait a moment.');
+      const merged = mergeValues(readSettings().values, body['values'], lang);
+      if (Object.keys(merged.errors).length) return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors: merged.errors });
+      const result = await testDecider(merged.values, lang);
+      return result.ok ? ok({ ok: true, message: result.message }) : fail(400, 'decider_failed', result.message);
+    }
+
     case '/api/admin/tokens/rotate': {
       const kind = body['kind'];
       if (kind !== 'read' && kind !== 'write' && kind !== 'admin') return fail(400, 'bad_kind', 'kind must be read, write or admin');
@@ -712,7 +796,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       const doc = updateSettings((d) => { d.values[key] = token; });
       log.info(`The MCP ${kind} token was replaced ${ctx.adminByToken ? 'with the admin token' : 'from the settings page'}.`);
       const applied = apply(doc, `the MCP ${kind} token was replaced`);
-      return ok({ token, applied, state: statePayload(req, doc) });
+      return ok({ token, applied, state: statePayload(req, doc, ctx.store) });
     }
 
     case '/api/admin/password': {
@@ -743,7 +827,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       }
       const doc = updateSettings((d) => { d.setupCompletedAt ??= new Date().toISOString(); });
       const applied = requestRestart('setup was finished');
-      return ok({ finished: true, applied, state: statePayload(req, doc) });
+      return ok({ finished: true, applied, state: statePayload(req, doc, ctx.store) });
     }
 
     default:

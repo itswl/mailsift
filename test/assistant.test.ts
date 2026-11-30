@@ -98,20 +98,17 @@ describe('availability', () => {
     expect(assistantConfigured()).toBe(true);
   });
 
-  it('counts a provider it cannot resolve as not configured', async () => {
+  it('counts an endpoint that cannot be reached as configured all the same: configuring is not calling', () => {
     configure();
-    process.env.LLM_PROVIDER = 'no-such-provider';
-    expect(assistantConfigured()).toBe(false);
-    const store = new StateStore(':memory:');
-    file(store, 'k1', { summary: 'anything' });
-    expect(await codeOf(askMail(store, 'what arrived?', provider()))).toBe('unavailable');
+    process.env.LLM_BASE_URL = 'https://llm.internal.localhost:9/v1';
+    expect(assistantConfigured()).toBe(true);
   });
 });
 
 describe('the request', () => {
-  it('goes where triage goes, with the same key, gateway header and model', async () => {
+  it('goes to the address that was set, with the same key, gateway header and model', async () => {
     process.env.LLM_API_KEY = 'shared-key';
-    process.env.LLM_PROVIDER = 'openrouter';
+    process.env.LLM_BASE_URL = 'https://openrouter.ai/api/v1';
     process.env.LLM_MODEL = 'vendor/model-1';
     process.env.AI_GATEWAY_ID = 'default';
 

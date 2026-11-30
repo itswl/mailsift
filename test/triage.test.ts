@@ -501,29 +501,16 @@ describe('output language', () => {
   });
 });
 
-describe('provider presets', () => {
-  it('defaults to DeepSeek', () => {
+describe('the endpoint address', () => {
+  it('is DeepSeek when none is set, and whatever address was set otherwise', () => {
     expect(resolveLlmBaseUrl()).toBe('https://api.deepseek.com');
-  });
-
-  it.each([
-    ['xai', 'https://api.x.ai/v1'],
-    ['openrouter', 'https://openrouter.ai/api/v1'],
-    ['glm', 'https://open.bigmodel.cn/api/paas/v4'],
-  ])('%s -> %s', (provider, url) => {
-    process.env.LLM_PROVIDER = provider;
-    expect(resolveLlmBaseUrl()).toBe(url);
-  });
-
-  it('explicit base_url overrides the preset for a self-hosted gateway', () => {
-    process.env.LLM_PROVIDER = 'xai';
     process.env.LLM_BASE_URL = 'https://gateway.internal/v1';
     expect(resolveLlmBaseUrl()).toBe('https://gateway.internal/v1');
   });
 
-  it('errors on an unknown provider instead of silently using the default', () => {
+  it('ignores a provider name an older installation still carries, rather than failing on it', () => {
     process.env.LLM_PROVIDER = 'nope';
-    expect(() => resolveLlmBaseUrl()).toThrow(/Unknown LLM_PROVIDER/);
+    expect(resolveLlmBaseUrl()).toBe('https://api.deepseek.com');
   });
 });
 
