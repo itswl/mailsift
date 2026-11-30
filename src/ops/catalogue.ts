@@ -1658,7 +1658,8 @@ export function buildCatalogue(env: Env): Catalogue {
       });
       return json({
         // The page says which device is asking, and whether that browser's own session may remove one; neither is asked here.
-        canRemove: writable,
+        // Whether this caller may: what remove_push_device needs (ops/standing.ts), which is the settings grant.
+        canRemove: may(principal, 'settings'),
         devices,
       });
     },
