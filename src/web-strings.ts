@@ -734,6 +734,10 @@ const en = {
   'network.busy': 'This device asked mailsift too often just now. This is what was here when the page last loaded.',
   'status.busy': 'Asked too often · showing what was here at {time}',
   'compose.sendOffline': 'This device is offline, so the message was not sent. Your draft is kept.',
+  // The two surfaces the page has over one list of judgements, and the menu a phone's header keeps its utilities in.
+  'tab.all': 'All mail',
+  'menu.app': 'More',
+  'keys.tabs': 'Needs you, All mail',
 };
 
 /** Every key the English table has; the other languages must carry the same ones. */
@@ -1415,6 +1419,9 @@ const zhCN: Record<StringKey, string> = {
   'network.busy': '这台设备刚才请求 mailsift 太频繁了，这里是上次加载时的内容。',
   'status.busy': '请求过多 · 显示 {time} 时的内容',
   'compose.sendOffline': '这台设备处于离线状态，邮件没有发出，草稿还在。',
+  'tab.all': '全部邮件',
+  'menu.app': '更多',
+  'keys.tabs': '待处理、全部邮件',
 };
 
 export const STRINGS: Record<Language, Record<StringKey, string>> = { en, 'zh-CN': zhCN };

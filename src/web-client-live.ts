@@ -594,7 +594,7 @@ const macKeys = /Mac|iPhone|iPad/.test(navigator.platform || '');
 // The keys that work while the reader is open as a sheet: the message's own, and moving to the next.
 const READER_KEYS = ['j', 'k', 'e', 'r', 'a', 'f', 'y', 's', '#', 'b'];
 const KEY_LIST = [
-  ['j k', 'keys.move'], ['⏎', 'keys.open'], ['e', 'keys.done'], ['r a', 'keys.reply'], ['f', 'keys.forward'], ['y', 'keys.archive'],
+  ['1 2', 'keys.tabs'], ['j k', 'keys.move'], ['⏎', 'keys.open'], ['e', 'keys.done'], ['r a', 'keys.reply'], ['f', 'keys.forward'], ['y', 'keys.archive'],
   ['s', 'keys.star'], ['#', 'keys.trash'], ['b', 'keys.snooze'], ['x', 'keys.pick'], ['g', 'keys.folders'], ['n', 'keys.compose'], ['c', 'keys.code'], ['/', 'keys.search'],
   [macKeys ? '⌘K' : 'Ctrl K', 'keys.palette'], ['.', 'keys.check'], ['esc', 'keys.close'], ['?', 'keys.help'],
 ];
@@ -656,6 +656,10 @@ function pageKeydown(e) {
   } else if (e.key === '/') {
     e.preventDefault();
     showSearch();
+  } else if (e.key === '1' || e.key === '2') {
+    // The two surfaces (see setSurface); Needs you as the palette's own entry does it, focus and all.
+    e.preventDefault();
+    if (e.key === '1') showQueue(); else setSurface('all');
   } else if (e.key === '?') {
     e.preventDefault();
     openKeys();
@@ -778,6 +782,8 @@ setInterval(() => {
 setInterval(renderStatus, 30000);
 
 readUrl();
+// Which surface the address asks for: All mail by name, or by a filter, a view or a folder it carries; otherwise the queue.
+setSurface(filtersActive() || filters.view.value !== 'mail' || bootParams.get('tab') === 'all' ? 'all' : 'queue', true);
 markSegs();
 applyTheme(readTheme());
 if (connectionProblem) setNetworkIssue(true);

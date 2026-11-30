@@ -73,6 +73,15 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 #bell{position:relative}#bell.on{color:var(--text)}
 .icon-btn:disabled{opacity:.3;cursor:default}.icon-btn.small{min-width:32px;min-height:32px;margin:-6px -6px -6px 0}.icon-btn.small svg,.icon-btn.small .icon{width:16px;height:16px}
 #refresh:disabled{cursor:wait;color:var(--accent);opacity:1}#refresh.running .refresh-icon{animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+/* A phone keeps in its header what is used many times a day: the bell, compose, and a menu for the rest (see the app menu). */
+#app-menu-open{display:none}
+@media(max-width:899px){#refresh,.header-settings,#lang,#theme,#folders-open{display:none}#app-menu-open{display:grid}}
+/* The two surfaces, as a segmented control beside the brand on a desk; a phone has the bar at the foot instead. */
+.view-nav{display:none;align-items:center;gap:2px;margin-left:10px;padding:3px;border-radius:10px;background:var(--fill)}
+.vn-tab{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 12px;border:0;border-radius:8px;background:none;color:var(--muted);font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+.vn-tab .icon{width:16px;height:16px}
+.vn-tab.on{background:var(--seg-on);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.vn-tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* ---- Page ---- */
 .app-main{width:min(1200px,100%);margin:0 auto;padding:8px 0 24px}
@@ -88,10 +97,13 @@ footer.version{text-align:center;padding:8px 14px 20px}.login .version{text-alig
 .banner{display:flex;align-items:center;gap:8px;margin:8px 16px 0;padding:6px 4px 6px 12px;border-left:2px solid var(--critical-text);font-size:13px;color:var(--text)}
 .banner.offline{border-left-color:var(--warning-text)}
 .banner span{flex:1;min-width:0}
-.title{padding:16px 16px 4px}
-.lede{margin:0;font-size:22px;line-height:1.25;font-weight:600;letter-spacing:-.02em;min-height:1.25em;font-variant-numeric:tabular-nums;transition:opacity .24s}
+.title{padding:14px 16px 2px}
+/* Needs you: the sentence is the headline. All mail: the window's count is, on a phone, the sentence having been said on the other surface; a desk keeps both. */
+.lede{margin:0;font-size:24px;line-height:1.22;font-weight:600;letter-spacing:-.02em;min-height:1.22em;font-variant-numeric:tabular-nums;transition:opacity .24s}
 .lede.pending{color:var(--muted);font-weight:500}
-.tally{margin:4px 0 0;min-height:1.45em;font-size:15px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.tally{margin:4px 0 0;min-height:1.45em;font-size:15px;line-height:1.4;color:var(--text-2);font-variant-numeric:tabular-nums}
+body.view-queue .tally{display:none}
+@media(max-width:899px){body.view-all .lede{display:none}body.view-all .tally{margin:0;min-height:1.3em;font-size:20px;line-height:1.3;font-weight:600;letter-spacing:-.01em;color:var(--text)}}
 .glue{white-space:nowrap}
 .num{appearance:none;border:0;padding:0;margin:0;background:none;color:inherit;font:inherit;cursor:pointer;border-radius:4px;
 text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.16em;text-decoration-color:var(--line-strong);transition:color .12s,text-decoration-color .12s}
@@ -105,6 +117,8 @@ color:var(--warning-text);font:inherit;font-size:13px;font-weight:500;text-align
 .health-line .icon{width:14px;height:14px}
 
 /* ---- Controls ---- */
+/* Needs you, with a queue on show: nothing of the window's to filter, so the window, the search and the filters step aside (a selection brings its bar back). */
+body.view-queue.has-queue .controls{display:none}
 .controls{margin:6px 0 0}
 .control-line{display:flex;align-items:center;gap:2px;padding:0 6px 0 8px;min-height:44px}
 .window{display:flex;gap:0;flex:1;min-width:0;margin:0;padding:0;border:0}
@@ -135,7 +149,7 @@ input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none}
 .live-where{display:inline-flex;align-items:center;gap:4px;min-width:0;min-height:44px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--text);font:inherit;font-size:15px;font-weight:600;cursor:pointer}
 .live-where span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .live-where .icon{flex:none;width:14px;height:14px;color:var(--muted)}
-body.live-mode .window,body.live-mode #filters-open,body.live-mode #folders-open,body.live-mode #tally{display:none}
+body.live-mode .window,body.live-mode #filters-open,body.live-mode #folders-open,body.live-mode #tally,body.live-mode .lede{display:none}
 .live-note{padding:0 16px 4px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 .live-note p{margin:0}
 .live-mark{font-weight:500}
@@ -182,7 +196,7 @@ body.live-mode .window,body.live-mode #filters-open,body.live-mode #folders-open
 .pick-actions .bar-btn.icon-only{min-width:36px}
 .pick-actions .bar-btn:disabled{opacity:.4;cursor:default}
 /* While anything is picked, the bar takes the controls' line and stays at the top as the list scrolls. */
-body.picking .controls{position:sticky;top:calc(52px + env(safe-area-inset-top));z-index:4;background:var(--bg)}
+body.picking .controls{display:block!important;position:sticky;top:calc(52px + env(safe-area-inset-top));z-index:4;background:var(--bg)}
 /* Where the rows' boxes sit in a gutter left of the column (a desk, a narrow window with a mouse), the bar covers
    that gutter too: the boxes of rows scrolled under it neither show beside it nor take a click meant for the page. */
 body.picking .controls::before{content:"";position:absolute;top:0;bottom:0;right:100%;width:24px;background:var(--bg)}
@@ -292,14 +306,15 @@ dialog.sheet:focus{outline:none}
 
 /* ---- The fresh-code lane ---- */
 .lane{margin:8px 16px 4px}
-.lane-copy{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px;width:100%;margin:0;padding:14px 16px;border:0;border-radius:12px;background:var(--fill);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+/* A strip, not a card: the digits large, the rest small, so the queue starts a line sooner. */
+.lane-copy{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px;width:100%;margin:0;padding:10px 14px 12px;border:0;border-radius:12px;background:var(--fill);color:var(--text);font:inherit;text-align:left;cursor:pointer}
 .lane-copy:active{background:var(--fill-2)}
-.lane-wait{display:flex;align-items:center;min-height:64px;padding:14px 16px;border-radius:12px;background:var(--fill)}
+.lane-wait{display:flex;align-items:center;min-height:56px;padding:12px 14px;border-radius:12px;background:var(--fill)}
 .lane-wait .eyebrow{font-size:13px;color:var(--muted);display:inline-flex;align-items:center;gap:8px}
 .lane-wait .eyebrow::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);animation:breathe 1.8s ease-in-out infinite}
 @keyframes breathe{50%{opacity:.25}}
-.lane-copy .eyebrow{grid-column:1/-1;font-size:13px;color:var(--muted)}
-.digits{font:600 28px/1 ` + MONO + `;letter-spacing:.14em;font-variant-numeric:tabular-nums slashed-zero;user-select:all;-webkit-user-select:all;white-space:nowrap}
+.lane-copy .eyebrow{grid-column:1/-1;font-size:12px;color:var(--muted)}
+.digits{font:600 26px/1 ` + MONO + `;letter-spacing:.14em;font-variant-numeric:tabular-nums slashed-zero;user-select:all;-webkit-user-select:all;white-space:nowrap}
 .digits span+span{margin-left:.35em}
 .verb{display:inline-flex;align-items:center;gap:4px;font-size:15px;font-weight:600;color:var(--accent);white-space:nowrap}
 .verb .icon{width:14px;height:14px;stroke-dasharray:24;stroke-dashoffset:24;animation:draw .16s ease-out forwards}
@@ -310,7 +325,7 @@ dialog.sheet:focus{outline:none}
 .day{position:sticky;top:calc(52px + env(safe-area-inset-top));z-index:3;display:flex;justify-content:space-between;align-items:baseline;margin:0;padding:14px 16px 4px;background:var(--bg);font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.02em}
 .day .count{font-weight:500;font-variant-numeric:tabular-nums}
 .group{list-style:none;margin:0;padding:0}
-.row{position:relative;display:grid;grid-template-columns:24px minmax(0,1fr) auto;grid-template-areas:"mark who when" "mark sum sum" "mark meta meta" "mark why why";row-gap:2px;padding:12px 16px;min-height:60px;border-top:1px solid var(--line);scroll-margin-top:calc(92px + env(safe-area-inset-top))}
+.row{position:relative;display:grid;grid-template-columns:24px minmax(0,1fr) auto;grid-template-areas:"mark who when" "mark sum sum" "mark meta meta" "mark why why";row-gap:3px;padding:12px 16px 13px;min-height:64px;border-top:1px solid var(--line);scroll-margin-top:calc(92px + env(safe-area-inset-top))}
 .group .row:first-child{border-top:0}
 .row:active{background:var(--fill-2)}
 @media(hover:hover){
@@ -343,17 +358,17 @@ dialog.sheet:focus{outline:none}
 .row:not(.critical) .why{display:none}
 mark{background:var(--accent-tint);color:inherit;border-radius:3px;padding:0 1px}
 /* The ring: a row's importance, and the control that completes it. */
-.ring{grid-area:mark;position:relative;z-index:1;width:20px;height:20px;margin:1px 0 0 -2px;padding:0;border:1.75px solid var(--critical);border-radius:50%;background:none;color:transparent;cursor:pointer;display:grid;place-items:center;transition:background .16s,border-color .16s,color .16s}
+.ring{grid-area:mark;position:relative;z-index:1;width:22px;height:22px;margin:0 0 0 -3px;padding:0;border:2px solid var(--critical);border-radius:50%;background:none;color:transparent;cursor:pointer;display:grid;place-items:center;transition:background .16s,border-color .16s,color .16s}
 .ring.warning{border-color:var(--warning)}.ring.info{border-color:var(--line-strong)}
 .ring::after{content:"";position:absolute;inset:-12px}
 .ring .icon{width:12px;height:12px;stroke-width:2.6}
-.mark.done{width:20px;height:20px;margin:1px 0 0 -2px;border-radius:0;background:none;box-shadow:none;color:var(--ok);display:grid;place-items:center}
+.mark.done{width:22px;height:22px;margin:0 0 0 -3px;border-radius:0;background:none;box-shadow:none;color:var(--ok);display:grid;place-items:center}
 .mark.done .icon{width:13px;height:13px;stroke-width:2.4}
 /* The check is a button: pressing it puts the message back. */
 button.mark.done{appearance:none;position:relative;z-index:1;grid-area:mark;border:0;padding:0;font:inherit;cursor:pointer;transition:color .16s}
 button.mark.done::after{content:"";position:absolute;inset:-12px}
 /* A message put off: a clock where its ring was, which opens the times again. */
-.mark.later{width:20px;height:20px;margin:1px 0 0 -2px;border-radius:0;background:none;box-shadow:none;color:var(--muted);display:grid;place-items:center}
+.mark.later{width:22px;height:22px;margin:0 0 0 -3px;border-radius:0;background:none;box-shadow:none;color:var(--muted);display:grid;place-items:center}
 .mark.later .icon{width:15px;height:15px}
 button.mark.later{appearance:none;position:relative;z-index:1;grid-area:mark;border:0;padding:0;font:inherit;cursor:pointer;transition:color .16s}
 button.mark.later::after{content:"";position:absolute;inset:-12px}
@@ -662,7 +677,8 @@ a.primary-action{display:inline-flex;align-items:center;justify-content:center;t
 /* ---- Desktop: the list on the left, the message beside it ---- */
 .pane{display:none}
 @media(min-width:900px){
-  .app-header{padding-left:24px;padding-right:20px}.header-inner{width:min(1440px,100%);min-height:56px}
+  .app-header{padding-left:24px;padding-right:20px}.header-inner{width:min(1440px,100%);min-height:56px;justify-content:flex-start}
+  .header-actions{margin-left:auto}.view-nav{display:inline-flex}
   .install-line{display:none}
   .app-main{display:grid;grid-template-columns:minmax(340px,440px) minmax(0,1fr);gap:28px;width:min(1440px,100%);padding:12px 24px 40px;align-items:start}
   .title,.day,.row,.lane,.digest,.since{padding-left:12px;padding-right:12px}
@@ -679,7 +695,7 @@ a.primary-action{display:inline-flex;align-items:center;justify-content:center;t
   .group{overflow-x:visible}
   /* Over the gutter too (see body.picking .controls::before), where the rows' boxes would otherwise show beside it. */
   body.picking .controls{top:calc(56px + env(safe-area-inset-top))}
-  .fresh-pill{left:calc(max(24px,(100vw - 1440px)/2 + 24px) + 220px)}
+  .fresh-pill{top:calc(66px + env(safe-area-inset-top));left:calc(max(24px,(100vw - 1440px)/2 + 24px) + 220px)}
   .pane{display:flex;flex-direction:column;position:sticky;top:calc(68px + env(safe-area-inset-top));height:calc(100vh - 84px - env(safe-area-inset-top));overflow:hidden;border-radius:16px;background:var(--surface);box-shadow:0 0 0 1px var(--line)}
   .pane-bar{display:flex;flex:none;align-items:center;gap:2px;min-height:52px;padding:6px 10px;border-bottom:1px solid var(--line)}
   .pane-bar .bar-btn{min-height:36px;border-radius:8px;font-size:13px}
@@ -729,6 +745,33 @@ a.primary-action{display:inline-flex;align-items:center;justify-content:center;t
 /* On the sign-in form the switch is a quiet word under the button, not a second button. */
 .login .lang{width:auto;margin:20px auto 0;padding:8px;border:0;background:none;color:var(--muted);font-size:13px;cursor:pointer}
 @media(max-height:700px){.login{margin-top:12vh}}
+
+/* ---- The surfaces: Needs you, All mail, and a folder listed live ---- */
+/* Needs you, with a queue on show: the window's feed, its digest and any answer step aside; so does the queue's own heading, the sentence above it having said it. */
+body.view-queue.has-queue #list,body.view-queue.has-queue #digest,body.view-queue.has-queue #answer{display:none}
+body.view-queue #queue>.day{display:none}
+/* A folder listed live is neither: its line names it, and the queue's rows and the digest are not in it. */
+body.live-mode .controls{display:block!important}
+body.live-mode #queue,body.live-mode #digest,body.live-mode #answer{display:none}
+/* The views as a row of pills under the header on a phone: filters over one list rather than places, within reach and out of the list's way. The desk has its control in the header; both carry the queue's count. */
+.vc-badge{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--critical);color:#fff;font-size:11px;font-weight:600;line-height:18px;text-align:center;font-variant-numeric:tabular-nums}
+.view-chips{display:none}
+@media(max-width:899px){
+  .view-chips{position:sticky;top:calc(52px + env(safe-area-inset-top));z-index:4;display:flex;gap:6px;padding:6px 12px 8px;background:var(--bg);overflow-x:auto;scrollbar-width:none}
+  .view-chips::-webkit-scrollbar{display:none}
+  .view-chip{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 12px 0 10px;border:0;border-radius:999px;background:var(--fill);color:var(--text-2);font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .view-chip .icon{flex:none;width:16px;height:16px}
+  .view-chip.on{background:var(--accent-tint);color:var(--accent)}
+  .view-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  /* What sticks below the header now sticks below the pills too. */
+  .day{top:calc(100px + env(safe-area-inset-top))}
+  .row{scroll-margin-top:calc(140px + env(safe-area-inset-top))}
+  body.picking .controls{top:calc(100px + env(safe-area-inset-top))}
+  .fresh-pill{top:calc(110px + env(safe-area-inset-top))}
+}
+/* The menu a phone's header opens: the desk's header controls, as rows. */
+.app-menu .sheet-body{padding:0 16px calc(16px + env(safe-area-inset-bottom))}
+.app-menu .menu-item:first-child{border-top:0}
 
 /* ---- Motion off ---- */
 @media(prefers-reduced-motion:reduce){

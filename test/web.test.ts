@@ -571,6 +571,31 @@ describe('installable app', () => {
     expect(page).not.toContain('decodeURIComponent(location.hash');
   });
 
+  it('has two surfaces over one list, switched by a row of pills under the header on a phone and in the header on a desk, with the address saying which', async () => {
+    const page = String((await routeWeb(request(), url('/'), '', seeded())).body);
+    // The pills sit right under the header, never at the foot: Needs you with its count, All mail, Folders. The desk's control has the first two, with the same count.
+    expect(page).toMatch(/<\/header>\s*<nav class="view-chips"/);
+    expect(page).not.toContain('tabbar');
+    for (const tab of ['queue', 'all', 'folders']) expect(page).toContain('class="view-chip" data-tab="' + tab + '"');
+    expect(page).toContain('class="vc-badge" hidden');
+    expect(page).toContain('.view-chip.on{background:var(--accent-tint)');
+    expect(page).toContain('<nav class="view-nav"');
+    expect(page).toContain('class="vn-tab" data-tab="queue"');
+    expect(page).toContain('class="vn-tab" data-tab="all"');
+    // What a phone's header keeps in its menu, each doing what the desk's own header control does.
+    expect(page).toMatch(/<dialog id="app-menu" class="sheet bare app-menu" aria-labelledby="app-menu-title" tabindex="-1">/);
+    for (const item of ['refresh', 'lang', 'theme', 'signout']) expect(page).toContain('data-menu="' + item + '"');
+    expect(page).toContain('aria-controls="app-menu" aria-expanded="false"');
+    // The address names the surface that is not the page's own, and the script sets it before anything is drawn.
+    expect(page).toContain("p.set('tab', 'all')");
+    expect(page).toContain('function setSurface');
+    expect(page).toContain("'view-queue'");
+    expect(page).toContain("['1 2', 'keys.tabs']");
+    for (const lang of ['en', 'zh-CN'] as const) {
+      for (const key of ['tab.all', 'menu.app', 'keys.tabs']) expect(STRINGS[lang][key as StringKey]).toBeTruthy();
+    }
+  });
+
   it('sends real PNG bytes, not a placeholder', async () => {
     const store = seeded();
     const answer = await routeWeb(request({ url: '/icon-512.png' }), url('/icon-512.png'), '', store);
@@ -2295,7 +2320,7 @@ describe('the rest of the mailbox in the page', () => {
     // The offer to search the mailbox is drawn at the end of the list, so typing never moves it in.
     expect(page).not.toContain('id="mailbox-search"');
     expect(script).toContain('const offer = mailboxOffer();');
-    expect(script).toContain("openPopover(folderSheet, anchor, { width: 340, align: 'start', history: !isWide() });");
+    expect(script).toContain("openPopover(folderSheet, anchor, Object.assign({ width: 340, align: 'start', history: !isWide() }, options || {}));");
     expect(script).toContain("['g', 'keys.folders']");
     expect(script).toContain("fetch((view.mode === 'search' ? '/api/search?' : '/api/folder?') + p.toString(), abort ? { signal: abort.signal } : {})");
   });
@@ -2511,7 +2536,7 @@ describe('what a review of the whole-mailbox stage found, in the page', () => {
       location, history, liveView: null, triagedQuery: '', liveAbort: null, liveRows: new Map(), filters: { q: { value: '' } },
       document: { body: { classList: { add: noop } } }, selectedKey: null, openKey: null, clearSelection: noop, URLSearchParams,
       syncUrl: () => calls.push('sync'), renderLiveHead: noop, renderTokens: noop, updateAsk: noop, wordPlaceholders: noop, renderList: noop,
-      liveLoad: noop, loadFolders: noop, window: { scrollTo: noop },
+      liveLoad: noop, loadFolders: noop, window: { scrollTo: noop }, syncTabs: noop,
     };
     const open = lifted<(view: Record<string, unknown>, how: string) => void>(['liveState', 'openLive'], 'openLive', context);
     open({ mode: 'folder', account: 'me@qq.com', folder: 'Archive' }, 'boot');
@@ -2640,7 +2665,7 @@ describe('what a review of the whole-mailbox stage found, in the page', () => {
       location, history, liveView: null, triagedQuery: '', liveAbort: null, liveRows: new Map(), filters: { q: { value: '' } },
       document: { body: { classList: { add: noop } } }, selectedKey: null, openKey: null, clearSelection: noop, URLSearchParams,
       syncUrl: noop, renderLiveHead: noop, renderTokens: noop, updateAsk: noop, wordPlaceholders: noop, renderList: noop,
-      liveLoad: noop, loadFolders: noop, window: { scrollTo: noop },
+      liveLoad: noop, loadFolders: noop, window: { scrollTo: noop }, syncTabs: noop,
     };
     const open = lifted<(view: Record<string, unknown>, how: string) => void>(['liveState', 'sameLive', 'openLive'], 'openLive', context);
     open(view, 'boot');
@@ -3243,6 +3268,7 @@ describe('what a QA pass found in the queue and the mailbox, in the page', () =>
       flagsByKey: new Map(), openSnooze: (key: string, anchor: unknown) => did.push(`later ${key} ${JSON.stringify(anchor)}`),
       showSearch: () => did.push('search'), openKeys: () => did.push('keys'), copyNewestCode: () => did.push('code'),
       startCompose: () => did.push('compose'), refreshButton: null, pollNow: () => undefined, openFolders: () => did.push('folders'),
+      showQueue: () => did.push('queue'), setSurface: (next: string) => did.push('surface ' + next),
       clearSelection: () => did.push('cleared'), exitLive: () => undefined, togglePick: () => undefined, clearPicks: () => undefined,
       folderRoleOf: (_account: string, folder: string) => ({ '[Gmail]/All Mail': 'all', '[Gmail]/Trash': 'trash', Archive: 'archive' } as Record<string, string>)[folder] ?? null,
       liveIn: () => false, withFolderRoles: (_account: string, run: () => void) => run(),
@@ -3313,14 +3339,26 @@ describe('what a QA pass found in the queue and the mailbox, in the page', () =>
     expect(binned.did).toEqual([]);
   });
 
-  it('shows the queue at once when a filter hid it, rather than after the list is read again', () => {
+  it('switches between Needs you and All mail with 1 and 2, and keeps its keys under another dialog as every key does', () => {
+    const page = keyboard({ wide: true, rows: [row('mia')] });
+    page.key('2');
+    page.key('1');
+    expect(page.did).toEqual(['surface all', 'queue']);
+    const covered = keyboard({ wide: true, otherDialog: true, rows: [row('mia')] });
+    covered.key('2');
+    expect(covered.did).toEqual([]);
+  });
+
+  it('shows the queue at once when a filter hid it, rather than after the list has been read again', () => {
     const did: string[] = [];
     let drawn = false;
     const ring = { focus: () => did.push('focused') };
     const context: Record<string, unknown> = {
       filtersActive: () => true, filters: { view: { value: 'mail' } }, clearFilters: () => did.push('cleared'), setFilters: () => undefined,
+      setSurface: () => undefined,
       renderList: () => { drawn = true; did.push('drawn'); },
-      queue: { querySelector: () => (drawn ? ring : null), scrollIntoView: () => did.push('scrolled') },
+      queue: { querySelector: () => (drawn ? ring : null) },
+      window: { scrollTo: () => did.push('scrolled') },
     };
     lifted<() => void>(['showQueue'], 'showQueue', context)();
     expect(did).toEqual(['cleared', 'drawn', 'scrolled', 'focused']);

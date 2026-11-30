@@ -54,12 +54,14 @@ export function clientScript(): string {
 function corePart(): string {
   return `
 const $ = (s) => document.querySelector(s);
+// Which surface is on show, read from the address before anything is drawn (see setSurface): the queue, unless it names All mail.
+document.body.classList.add(/(^|[?&])tab=all(&|$)/.test(location.search) ? 'view-all' : 'view-queue');
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const list = $('#list'), filters = $('#filters'), lane = $('#lane'), header = $('.app-header');
 const sheet = $('#sheet'), pane = $('#pane'), filterSheet = $('#filter-sheet'), installHelp = $('#install-help');
 const healthSheet = $('#health-sheet'), healthLine = $('#health');
 const notifySheet = $('#notify-sheet'), keysSheet = $('#keys-sheet'), menuSheet = $('#menu-sheet'), composeSheet = $('#compose');
-const snoozeSheet = $('#snooze-sheet'), folderSheet = $('#folder-sheet'), bulkSheet = $('#bulk-sheet');
+const snoozeSheet = $('#snooze-sheet'), folderSheet = $('#folder-sheet'), bulkSheet = $('#bulk-sheet'), appMenu = $('#app-menu');
 const queue = $('#queue'), answerBox = $('#answer');
 // The separators every line of supporting text is joined with.
 const DOT = ' \u00b7 ', NB = '\u00a0';
@@ -186,6 +188,8 @@ function syncUrl() {
   for (const name in pendingPicks) if (!p.has(name)) p.set(name, pendingPicks[name]);
   // A folder or a search of the mailbox on show: which, and where.
   writeLiveUrl(p);
+  // And which surface: the queue is the page's own, so only the other is named. Read from the page, which is set before anything is drawn.
+  if (document.body.classList.contains('view-all') && !document.body.classList.contains('live-mode')) p.set('tab', 'all'); else p.delete('tab');
   const search = p.toString() ? '?' + p.toString() : '';
   if (location.search !== search) history.replaceState(history.state, '', location.pathname + search + location.hash);
 }
@@ -200,6 +204,47 @@ function readUrl() {
     else setField(f, value);
   }
   readLiveUrl(p);
+}
+
+// ---- Surfaces: Needs you, or All mail ----
+// Two faces over one list of judgements. Needs you is the queue alone, with
+// nothing above it but the sentence, the status and a fresh code; All mail is
+// everything in the window, by day, with the window, the search, the filters
+// and the digest. A phone switches with the bar at the foot, a desk with the
+// control in the header; the address says which (tab=all), so a reload or a
+// shared link comes back to it. A folder listed live is a third place, the
+// Folders tab's, and the tabs say so from the live mode itself.
+let surface = 'queue';
+const liveOn = () => document.body.classList.contains('live-mode');
+const tabs = Array.from(document.querySelectorAll('[data-tab]'));
+const tabBadges = Array.from(document.querySelectorAll('.vc-badge'));
+function syncTabs() {
+  for (const tab of tabs) {
+    const on = liveOn() ? tab.dataset.tab === 'folders' : tab.dataset.tab === surface;
+    tab.classList.toggle('on', on);
+    if (on) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
+  }
+}
+function setSurface(next, quiet) {
+  // Leaving a folder listed live for one of the triaged views.
+  if (next !== 'folders' && liveOn()) exitLive(false);
+  const changed = surface !== next;
+  surface = next;
+  document.body.classList.toggle('view-queue', next === 'queue');
+  document.body.classList.toggle('view-all', next === 'all');
+  syncTabs();
+  syncUrl();
+  // Each surface draws the list differently (the queue's rows are the feed's, on All mail), and a new one starts at its top.
+  if (!quiet && (lastMail || lastThreads)) renderList();
+  if (changed && !quiet) window.scrollTo(0, 0);
+}
+for (const tab of tabs) {
+  tab.onclick = () => {
+    const name = tab.dataset.tab;
+    if (name === 'folders') openFolders(tab, { fixed: true, flip: true });
+    else if (name === 'queue') showQueue();
+    else setSurface('all');
+  };
 }
 // Radios are set by checking the matching one: assigning RadioNodeList.value
 // does not select a radio whose value is empty in every engine, which left the
@@ -278,6 +323,8 @@ function renderTokens() {
 // ---- Search: an icon on a phone, a field on a desk. ----
 const searchLine = $('#search-line'), controlLine = $('#control-line'), searchInput = filters.q;
 function showSearch() {
+  // The search is All mail's; a folder listed live has its own, searched in place.
+  if (!liveOn()) setSurface('all');
   searchLine.hidden = false;
   if (!isWide()) controlLine.hidden = true;
   renderTokens();
@@ -442,7 +489,7 @@ function enableDrag(dialog) {
   head.addEventListener('pointerup', end);
   head.addEventListener('pointercancel', end);
 }
-for (const dialog of [sheet, filterSheet, installHelp, healthSheet, notifySheet, keysSheet, menuSheet, composeSheet, snoozeSheet, folderSheet, bulkSheet]) {
+for (const dialog of [sheet, filterSheet, installHelp, healthSheet, notifySheet, keysSheet, menuSheet, appMenu, composeSheet, snoozeSheet, folderSheet, bulkSheet]) {
   dialog.addEventListener('cancel', (e) => {
     e.preventDefault();
     // Escape on the composer's list of addresses shuts the list, not the letter.
@@ -468,6 +515,30 @@ $('#snooze-done').onclick = () => closePopover(snoozeSheet, false);
 $('#bulk-done').onclick = () => closePopover(bulkSheet, false);
 $('#keys-done').onclick = () => closeSheet(keysSheet, false);
 $('#menu-done').onclick = () => closeSheet(menuSheet, false);
+// ---- The menu a phone's header opens: what its header has no room for ----
+// Each item does what the desk's own header control does, so the two never drift apart.
+function renderAppMenu() {
+  const poll = appMenu.querySelector('[data-menu="refresh"]');
+  if (poll) poll.hidden = !$('#refresh');
+  const out = appMenu.querySelector('[data-menu="signout"]');
+  if (out) out.hidden = !session.auth;
+}
+$('#app-menu-open').onclick = () => openSheet(appMenu, {});
+$('#app-menu-done').onclick = () => closeSheet(appMenu, false);
+appMenu.querySelector('.sheet-body').addEventListener('click', (event) => {
+  const item = event.target.closest('[data-menu]');
+  if (!item || item.hidden) return;
+  const what = item.dataset.menu;
+  if (what === 'refresh') { closeSheet(appMenu, false); if ($('#refresh')) pollNow(); }
+  else if (what === 'lang') { closeSheet(appMenu, false); $('#lang').click(); }
+  else if (what === 'theme') {
+    closeSheet(appMenu, false);
+    const next = readTheme() === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem('theme', next); } catch (e) {}
+    applyTheme(next);
+    themeChanged();
+  } else if (what === 'signout') { closeSheet(appMenu, false); signOut(); }
+});
 function historyMoved() {
   // Close whatever is open above the entry we came back to.
   const depth = history.state && history.state.sheet ? history.state.depth || 1 : 0;
@@ -646,6 +717,8 @@ window.addEventListener('resize', () => { for (const dialog of popovers.keys()) 
 // ---- The filter sheet: a sheet on a phone, a popover on a desk. ----
 const filtersOpen = $('#filters-open');
 function openFilters() {
+  // The filters are All mail's (a folder listed live hides their control, and keeps its own search).
+  if (!liveOn()) setSurface('all');
   if (isWide()) openPopover(filterSheet, filtersOpen, { width: 320 });
   else {
     filterSheet.classList.remove('popover');
@@ -896,10 +969,13 @@ function showQueue() {
   const filtered = filtersActive() || filters.view.value !== 'mail';
   clearFilters();
   if (filters.view.value !== 'mail') setFilters({ view: 'mail' });
+  setSurface('queue');
   // The queue is drawn from what the page has: on show now, not once the list has been read again.
   if (filtered) renderList();
+  // The top of the surface, where the sentence and the queue are (never the queue alone under the header); a second tap on the tab is the usual way back to the top.
+  window.scrollTo(0, 0);
   const first = queue.querySelector('.ring, .who');
-  if (first) { queue.scrollIntoView({ block: 'start' }); first.focus({ preventScroll: true }); }
+  if (first) first.focus({ preventScroll: true });
 }
 function renderLede() {
   const node = $('#lede');
@@ -916,6 +992,11 @@ function renderLede() {
     fresh.appendChild(textNode(t('lede.end')));
   }
   node.classList.toggle('clear', known && !attentionCount);
+  // The tab's badge is the same count, as the installed app's icon badge is.
+  for (const badge of tabBadges) {
+    badge.textContent = attentionCount > 0 ? String(attentionCount) : '';
+    badge.hidden = !(attentionCount > 0);
+  }
   const focused = Array.from(node.querySelectorAll('.num')).indexOf(document.activeElement);
   node.replaceChildren(...fresh.childNodes);
   if (focused >= 0) {
@@ -975,6 +1056,7 @@ function renderStatus() {
   node.classList.toggle('live', on);
   node.title = on ? t('status.liveHint') : '';
   renderHealthLine();
+  renderAppMenu();
 }
 
 // ---- Mailboxes the poller cannot read ----

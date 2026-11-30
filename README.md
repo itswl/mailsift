@@ -2,7 +2,7 @@
 
 mailsift watches all your IMAP mailboxes, spam folders included. It judges each new message with your own rules and an LLM, pushes the ones that matter to Feishu or a webhook, and gathers the rest into a daily digest. Its web view is a mail client built on that judgement: it opens on what needs you, and you read, file and answer it there.
 
-![The mailsift web view on a desktop: what needs you and the day's mail on the left, the selected message as it was sent on the right](docs/images/web-desktop.png)
+![The mailsift web view on a desktop: what needs you on the left, the selected message as it was sent on the right](docs/images/web-desktop.png)
 
 > mailsift reads your mail. Signed in with the administrator password, the web view can also file, bin and answer it, and so can an MCP client you give the write token; every such action is audited. Classification can be wrong, so keep your provider's mailbox as the source of truth.
 
@@ -50,6 +50,7 @@ Everything else is in Settings (the gear in the web view): mailboxes, the AI mod
 Open the page and sign in with the administrator password.
 
 - **What needs you** comes first: mail judged important that you have not dealt with. Tick it off, swipe it away, put it off until later (it comes back when you said, with a notification), or open it.
+- **Two surfaces.** Needs you is the queue alone; All mail is the window's mail by day, with its search and filters. On a phone a row of pills under the header switches between them and opens Folders; a desk has both in the header, and so do `1` and `2`.
 - **Read** a message as it was sent. Remote images wait until you ask, tracking pixels are dropped, a link that goes somewhere other than it says is marked, and your provider's verdict on the sender is shown.
 - **The whole conversation** under each message, your own replies included, read from your Sent folder. A message you answered from another mail app leaves what needs you, and the people you write to are suggested as you type.
 - **Act**: done, archive, bin, star, not spam. Reply, forward or write a new message, with Cc and Bcc, attachments (pasted pictures too), a signature for each mailbox, a first draft from the model if you want one and five seconds to undo a send.
@@ -58,7 +59,7 @@ Open the page and sign in with the administrator password.
 - **Notifications** on your phone or desktop for codes and important mail, and a list that updates as mail is judged.
 - `⌘K` opens a command palette, and `?` lists the keys.
 
-<img src="docs/images/web-mobile.png" alt="The same view on a phone: what needs you, each with a ring to tick it off, above the day's mail" width="340">
+<img src="docs/images/web-mobile.png" alt="The same view on a phone: what needs you, each with a ring to tick it off, under a row of pills that switches views" width="340">
 
 Notifications and installing to a home screen need HTTPS (or the page opened at localhost). More in [docs/web-view.md](docs/web-view.md).
 

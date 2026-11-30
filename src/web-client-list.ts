@@ -815,6 +815,8 @@ function footToggle(id, label, open, toggle) {
   });
 }
 function renderQueue(items, done, later, now, arriving) {
+  // Said to the page: with a queue on show, Needs you is the queue alone (see the stylesheet's surface rules).
+  document.body.classList.toggle('has-queue', items.length > 0);
   queue.hidden = !items.length && !done.length && !later.length;
   if (queue.hidden) { queue.replaceChildren(); return; }
   const desired = [];
@@ -886,9 +888,10 @@ function buildList() {
     return;
   }
   const laneKey = renderLane(items, now);
-  const queued = queueItems(now);
-  const done = doneItems();
-  const later = laterItems();
+  // Needs you shows the queue and leaves the rest of the window out of sight; All mail shows the window, the queue's rows in it among the others, marked as they are.
+  const queued = surface === 'queue' ? queueItems(now) : [];
+  const done = surface === 'queue' ? doneItems() : [];
+  const later = surface === 'queue' ? laterItems() : [];
   renderQueue(queued, done, later, now, arriving);
   const elsewhere = new Set(queued.map(rowKey));
   // Opened, the list of what was done or put off shows these rows; they are not drawn twice.
@@ -1002,9 +1005,11 @@ function updateBadge() {
 
 // ---- Loading ----
 let timer;
-function onFiltersChanged() {
+function onFiltersChanged(event) {
   // In a live view the field is the mailbox's search, asked on Enter (see runLiveQuery).
   if (liveView) { syncUrl(); updateAsk(); return; }
+  // Changed by hand: the filters are All mail's, so that is where what they ask for shows.
+  if (event && event.type === 'input') setSurface('all');
   announceNextList = true;
   markSegs();
   renderTokens();

@@ -808,6 +808,12 @@ const ICONS: Record<string, string> = {
   clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
   back: '<path d="M15 6l-6 6 6 6"/>',
   folder: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4.2l1.8 2H19a1.5 1.5 0 0 1 1.5 1.5v7.5A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17z"/>',
+  // The surfaces and the menu: the queue's own ring, a globe, the half-filled disc, a way out, and the poll.
+  ring: '<circle cx="12" cy="12" r="8.5"/>',
+  lang: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.7 2.6 14.3 0 17M12 3.5c-2.6 2.7-2.6 14.3 0 17"/>',
+  theme: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/>',
+  logout: '<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 8l4 4-4 4M19 12H9"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/>',
 };
 
 function iconSymbols(): string {
@@ -856,16 +862,26 @@ export function renderApp(lang: Language, canRefresh = false, nonce = '', settin
     <header class="app-header">
       <div class="header-inner">
         <div class="brand"><img class="brand-mark" src="/icon-192.png?v=3" alt="" aria-hidden="true"><strong>mailsift</strong></div>
+        <nav class="view-nav" aria-label="${s('overview.title')}">
+          <button type="button" class="vn-tab" data-tab="queue">${icon('ring')}<span data-i18n="queue.title">${s('queue.title')}</span><span class="vc-badge" hidden></span></button>
+          <button type="button" class="vn-tab" data-tab="all">${icon('inbox')}<span data-i18n="tab.all">${s('tab.all')}</span></button>
+        </nav>
         <div class="header-actions">
           ${refresh}
-          ${settingsLink ? `<a href="/settings?back=1" class="icon-btn" aria-label="${s('settings.title')}" title="${s('settings.title')}" data-i18n-label="settings.title" data-i18n-title="settings.title">${icon('settings')}</a>` : ''}
-          ${iconButton('compose-open', 'compose', 'compose.new', 'aria-haspopup="dialog" aria-controls="compose"')}
+          ${settingsLink ? `<a href="/settings?back=1" class="icon-btn header-settings" aria-label="${s('settings.title')}" title="${s('settings.title')}" data-i18n-label="settings.title" data-i18n-title="settings.title">${icon('settings')}</a>` : ''}
           ${iconButton('bell', 'bell', 'notify.title', 'aria-haspopup="dialog" aria-controls="notify-sheet" aria-expanded="false"')}
+          ${iconButton('compose-open', 'compose', 'compose.new', 'aria-haspopup="dialog" aria-controls="compose"')}
+          ${iconButton('app-menu-open', 'more', 'menu.app', 'aria-haspopup="dialog" aria-controls="app-menu" aria-expanded="false"')}
           <button id="lang" type="button" class="word-btn" aria-label="${s('lang.label')}">${s('lang.face')}</button>
           <button id="theme" type="button" class="icon-btn" aria-label="${s('theme.title')}"><svg class="theme-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/></svg></button>
         </div>
       </div>
     </header>
+    <nav class="view-chips" aria-label="${s('overview.title')}">
+      <button type="button" class="view-chip" data-tab="queue">${icon('ring')}<span data-i18n="queue.title">${s('queue.title')}</span><span class="vc-badge" hidden></span></button>
+      <button type="button" class="view-chip" data-tab="all">${icon('inbox')}<span data-i18n="tab.all">${s('tab.all')}</span></button>
+      <button type="button" class="view-chip" data-tab="folders">${icon('folder')}<span data-i18n="folders.title">${s('folders.title')}</span></button>
+    </nav>
     <main class="app-main">
       <div class="feed">
         <div id="network" class="banner" hidden><span id="network-text"></span><button id="network-retry" type="button" class="text-btn" data-i18n="network.retry">${s('network.retry')}</button></div>
@@ -947,6 +963,16 @@ export function renderApp(lang: Language, canRefresh = false, nonce = '', settin
     <dialog id="menu-sheet" class="sheet" aria-labelledby="menu-title" tabindex="-1">
       ${sheetHead('menu-title', 'menu.title', 'menu-done')}
       <div class="sheet-body"></div>
+    </dialog>
+    <dialog id="app-menu" class="sheet bare app-menu" aria-labelledby="app-menu-title" tabindex="-1">
+      ${sheetHead('app-menu-title', 'menu.app', 'app-menu-done')}
+      <div class="sheet-body">
+        <button type="button" class="menu-item" data-menu="refresh">${icon('refresh')}<span data-i18n="refresh.label">${s('refresh.label')}</span></button>
+        ${settingsLink ? `<a class="menu-item" href="/settings?back=1">${icon('settings')}<span data-i18n="settings.title">${s('settings.title')}</span></a>` : ''}
+        <button type="button" class="menu-item" data-menu="lang">${icon('lang')}<span data-i18n="lang.label">${s('lang.label')}</span></button>
+        <button type="button" class="menu-item" data-menu="theme">${icon('theme')}<span data-i18n="theme.title">${s('theme.title')}</span></button>
+        <button type="button" class="menu-item" data-menu="signout" hidden>${icon('logout')}<span data-i18n="session.signout">${s('session.signout')}</span></button>
+      </div>
     </dialog>
     <dialog id="compose" class="sheet compose" aria-labelledby="compose-title">
       <div class="sheet-head"><span class="handle"></span><button id="compose-cancel" type="button" class="text-btn quiet" data-i18n="search.cancel">${s('search.cancel')}</button><h2 id="compose-title"></h2><button id="compose-send" type="button" class="text-btn strong">${icon('send')}${worded('span', 'compose.send')}</button></div>

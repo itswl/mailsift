@@ -52,6 +52,8 @@ A read or write token session's cookie holds the token itself and lasts six mont
 
 The page opens on a queue: the mail that was judged to matter (critical, or pushed) and that nobody has dealt with yet, most pressing first. A deadline that has passed or falls within three days comes first, then a reminder that came back in the last day (see [Later](#later)), then what was judged critical, then other deadlines this week, then the rest, newest first. The first sentence of the page counts it, and the number is also the badge on the installed app's icon.
 
+The page has two surfaces over the same judgements. **Needs you** is the queue alone: the sentence, a fresh code if there is one, the rows, and under them Later and Done. **All mail** is everything that arrived in the window, by day, with the window, the search, the filters and the digest; the queue's rows are in it too, with their rings. On a phone a row of pills under the header, Needs you with its count, All mail and Folders, switches between the two and opens Folders; on a desk the header carries Needs you and All mail, and so do `1` and `2`. The address says which is on show (`?tab=all`), so a reload or a shared link comes back to it. When nothing needs you, the feed shows under the sentence; the first filter touched takes you to All mail.
+
 Each row has a ring. Pressing it, swiping the row to the right on a phone, or `e` on a desk marks the message done: it leaves the queue at once, and a toast offers Undo. With a write session the message is also marked read in its mailbox, so "done" here is done there. Archiving, binning, answering and forwarding a message count as dealing with it too.
 
 Answering a message from your phone's mail app, or any other client, counts as well. The poll reads each mailbox's Sent folder (see [The conversation, and your own mail](#the-conversation-and-your-own-mail)), and a reply found there takes the message it answers off the queue: the message it names in In-Reply-To (else the last of its References), in the same mailbox, that is in the queue or put off. A reply that went only to your own addresses does not count, as a forward to your own mailboxes does not. Your own decisions come first: a message you put back, put off, or whose reminder you moved or took away is taken off only by a reply written after that, never by one from before (decisions made before this version are read from the audit). A message judged warning or critical that arrives already answered (the reply was sent before mailsift saw the message) is stored as done and never notified, by any output or on any device; one that would have been notified is not listed in the digest either. So is a message answered while it waits for a verdict after an LLM outage or for a notification that could not be delivered yet, and so is one you mark done while its notification waits. Such a message reads "dealt with before notified" in the list and "not notified: you had already answered it or marked it done" under the message, and its judgement is asked about as a notified one's is. It is listed under Done like anything else, so it can be put back, and comes back to the queue when it is, as a notified message would; the mail-action audit says `handled` by `sent-folder` when a reply did it. A notification delivered late, on a retry, marks the message notified as one delivered at once does. Each reply is held against the queue once: a message you put back is not taken off again by the same reply.
@@ -80,7 +82,7 @@ Putting off is the queue's own note, like Done: nothing changes in the mailbox. 
 
 ## The list
 
-Under the queue is everything that arrived, grouped by day: sender, the model's one-line summary, level and category, the deadline when there is one, and for critical mail the reason it was judged so. A status line says where the mail came from and when the mailboxes were last checked.
+All mail is everything that arrived in the window, grouped by day: sender, the model's one-line summary, level and category, the deadline when there is one, and for critical mail the reason it was judged so. A status line says where the mail came from and when the mailboxes were last checked.
 
 Filters (window, level, category, mailbox, spam only, notified only, codes only, messages or threads) and the search live in one form and are mirrored to the URL, so a reload or a shared link restores the view. The codes-only filter also lists verification emails whose code could not be extracted.
 
@@ -230,6 +232,7 @@ The bell turns on Web Push for the device you are holding: a verification code o
 
 | Key | Does |
 |---|---|
+| `1` `2` | Needs you, All mail |
 | `j` `k` | next, previous message |
 | `Enter` | open |
 | `e` | done |
@@ -256,7 +259,7 @@ Tapping the line lists every mailbox with its last good check and failure count,
 
 ## Refreshing
 
-The header's refresh button, or `.`, runs a poll immediately instead of waiting for the next interval. It scans the same folders the scheduled poll does, spam included. The status line narrates it ("Checking 2 mailboxes…", then "Checked just now · 3 new"). A press during a running poll joins it rather than opening a second set of IMAP connections, and manual presses are rate-limited per client.
+The refresh button (in the header on a desk, in the menu behind ··· on a phone), or `.`, runs a poll immediately instead of waiting for the next interval. It scans the same folders the scheduled poll does, spam included. The status line narrates it ("Checking 2 mailboxes…", then "Checked just now · 3 new"). A press during a running poll joins it rather than opening a second set of IMAP connections, and manual presses are rate-limited per client.
 
 The page has no pull-to-refresh of its own: in the installed app, scrolling back to the top set it off too easily.
 

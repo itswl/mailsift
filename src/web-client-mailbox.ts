@@ -108,6 +108,7 @@ function openLive(view, how) {
   liveRows.clear();
   filters.q.value = liveView.mode === 'search' ? liveView.q : '';
   document.body.classList.add('live-mode');
+  syncTabs();
   if (selectedKey || openKey) clearSelection();
   if (how === 'push') history.pushState({ live: liveState() }, '', location.pathname + location.search);
   else if (how === 'replace') history.replaceState(Object.assign({}, history.state, { live: liveState() }), '', location.pathname + location.search);
@@ -129,6 +130,7 @@ function exitLive(viaHistory) {
   liveView = null;
   liveRows.clear();
   document.body.classList.remove('live-mode');
+  syncTabs();
   if (selectedKey || openKey) clearSelection();
   if (!viaHistory && history.state && history.state.live) oweBack();
   const query = triagedQuery;
@@ -402,7 +404,8 @@ function liveIn(row, role) {
 
 // ---- The folders of a mailbox, under the control that asked for them ----
 let folderPick = { account: null, filter: '' };
-function openFolders(anchor) {
+// options: where the panel goes, for a control that is not the one in the list's toolbar (the Folders tab at the foot of a phone, which it opens above).
+function openFolders(anchor, options) {
   if (folderSheet.open) { closePopover(folderSheet, false); return; }
   const accounts = summaryAccounts();
   if (!accounts.length || !anchor) return;
@@ -410,7 +413,7 @@ function openFolders(anchor) {
   folderPick = { account: accounts.some((a) => a.address === asked) ? asked : accounts[0].address, filter: '' };
   if (folderSheet.parentNode !== document.body) document.body.appendChild(folderSheet);
   drawFolders();
-  openPopover(folderSheet, anchor, { width: 340, align: 'start', history: !isWide() });
+  openPopover(folderSheet, anchor, Object.assign({ width: 340, align: 'start', history: !isWide() }, options || {}));
   loadFolders(folderPick.account);
   const filter = folderSheet.querySelector('.folder-filter');
   if (filter && isWide()) filter.focus({ preventScroll: true });
