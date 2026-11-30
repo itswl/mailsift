@@ -103,6 +103,29 @@ CREATE TABLE IF NOT EXISTS sent_cursors (
   backfill_below INTEGER NOT NULL DEFAULT 0, backfill_left INTEGER NOT NULL DEFAULT 0, backfill_since TEXT,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agents (
+  name TEXT PRIMARY KEY, token_hash TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  grants TEXT NOT NULL DEFAULT '{}', wake_url TEXT NOT NULL DEFAULT '', wake_token TEXT,
+  created_at TEXT NOT NULL, rotated_at TEXT, revoked_at TEXT, last_seen_at TEXT,
+  last_wake_at TEXT, last_wake_ok INTEGER, last_wake_error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_token ON agents (token_hash) WHERE token_hash != '';
+CREATE TABLE IF NOT EXISTS ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, op TEXT NOT NULL,
+  outcome TEXT NOT NULL, dedup_key TEXT, account TEXT, target TEXT, detail TEXT, reason TEXT,
+  proposal_id INTEGER, via TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_at ON ledger (at);
+CREATE INDEX IF NOT EXISTS idx_ledger_key ON ledger (dedup_key, id) WHERE dedup_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ledger_actor ON ledger (actor, id);
+CREATE TABLE IF NOT EXISTS proposals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, agent TEXT NOT NULL, op TEXT NOT NULL,
+  args TEXT NOT NULL, dedup_key TEXT, account TEXT, title TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending', decided_at TEXT, decided_by TEXT, decision_note TEXT,
+  result TEXT, expires_at TEXT NOT NULL, told_agent INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals (status, id);
+CREATE INDEX IF NOT EXISTS idx_proposals_key ON proposals (dedup_key, id) WHERE dedup_key IS NOT NULL;
 `;
 
 export interface MailRecord {
@@ -166,11 +189,33 @@ export interface MailRow {
    * judged. Null when no reminder was asked for, or it was cancelled.
    */
   snoozedUntil: string | null;
+  /**
+   * When the owner is to be told of it, while that is still to come: the end
+   * of the hold in which an agent has the first look, or of the time an agent
+   * that took it may keep it. Null when nobody is waiting to be told.
+   */
+  notifyAt: string | null;
+  /** The agent that has it (`agent:<name>`), and until when; null when nobody does. */
+  takenBy: string | null;
+  takenUntil: string | null;
+  /** Set when an agent handed it to the owner: when, which agent, and why. */
+  handedAt: string | null;
+  handedBy: string | null;
+  handedReason: string | null;
+  /** Who settled it (`owner`, `agent:<name>` or `mailsift`), and what they said of it. */
+  handledBy: string | null;
+  handledNote: string | null;
   snippet?: string | null;
   /** Extracted one-time code, kept locally so the web view can show it. */
   verificationCode?: string;
   attachmentManifest?: AttachmentManifest | null;
 }
+
+/** The fields of a row nobody has, was told of late, handed over or settled: for a row made up outside the store. */
+export const NOBODYS = {
+  notifyAt: null, takenBy: null, takenUntil: null, handedAt: null, handedBy: null, handedReason: null,
+  handledBy: null, handledNote: null,
+} as const;
 
 export interface QueryOptions {
   sinceHours?: number;
@@ -437,7 +482,13 @@ export const SNOOZE_CHECKED_KEY = 'snooze_checked_at';
  * that time rather than failing. One parameter, the clock. COALESCE, because a
  * comparison with a row that is not there is NULL, and NOT NULL excludes too.
  */
-const HELD_FOR_SNOOZE = 'COALESCE(s.snoozed_until > ? AND s.handled_at IS NULL, 0)';
+const HELD_FOR_SNOOZE = 'COALESCE(s.snoozed_until > ?1 AND s.handled_at IS NULL, 0)';
+/**
+ * Or held for an agent: inside the hold in which agents have the first look,
+ * or while one that took the message still has it. Either way it waits for a
+ * time, not for an output that failed, and is no delivery problem.
+ */
+const HELD_FOR_LATER = 'COALESCE((s.snoozed_until > ?1 OR s.notify_at > ?1) AND s.handled_at IS NULL, 0)';
 /** A mark no older than this says a dispatcher is keeping the time: it looks once a minute. */
 const FRESH_WAKE_MARK_MS = 3 * 60_000;
 /** Nobody may be reading the list (notifications off); it must not grow without end. */
@@ -603,6 +654,7 @@ const ROW_COLUMNS = [
   'dedup_key', 'message_id', 'thread_key', 'account', 'account_label', 'subject', 'sender', 'sender_name',
   'folder', 'in_spam', 'importance', 'category', 'summary', 'reason', 'deadline',
   'decided_by', 'pushed', 'withheld', 'mail_date', 'attachments_json', 'verification_code', 'handled_at', 'snoozed_until', 'created_at',
+  'notify_at', 'taken_by', 'taken_until', 'handed_at', 'handed_by', 'handed_reason', 'handled_by', 'handled_note',
 ] as const;
 
 function parseAttachmentManifest(value: unknown): AttachmentManifest | null {
@@ -661,6 +713,14 @@ function toRow(raw: Record<string, unknown>): MailRow {
     createdAt: String(raw['created_at'] ?? ''),
     handledAt: (raw['handled_at'] as string) ?? null,
     snoozedUntil: (raw['snoozed_until'] as string) ?? null,
+    notifyAt: (raw['notify_at'] as string) ?? null,
+    takenBy: (raw['taken_by'] as string) ?? null,
+    takenUntil: (raw['taken_until'] as string) ?? null,
+    handedAt: (raw['handed_at'] as string) ?? null,
+    handedBy: (raw['handed_by'] as string) ?? null,
+    handedReason: (raw['handed_reason'] as string) ?? null,
+    handledBy: (raw['handled_by'] as string) ?? null,
+    handledNote: (raw['handled_note'] as string) ?? null,
     ...(raw['snippet'] !== undefined ? { snippet: raw['snippet'] as string } : {}),
     ...(raw['verification_code'] ? { verificationCode: String(raw['verification_code']) } : {}),
     attachmentManifest: parseAttachmentManifest(raw['attachments_json']),
@@ -714,6 +774,10 @@ export class StateStore {
       ['attachments_json', 'TEXT'], ['thread_key', 'TEXT'], ['verification_code', 'TEXT'], ['handled_at', 'TEXT'],
       ['uid', 'INTEGER'], ['uid_validity', 'TEXT'], ['snoozed_until', 'TEXT'],
       ['kept_at', 'TEXT'], ['withheld', 'INTEGER NOT NULL DEFAULT 0'], ['done_by_spam', 'INTEGER NOT NULL DEFAULT 0'],
+      // Run by agents: when the owner is to be told, who has the message, who handed it over, who settled it.
+      ['notify_at', 'TEXT'], ['taken_by', 'TEXT'], ['taken_until', 'TEXT'],
+      ['handed_at', 'TEXT'], ['handed_by', 'TEXT'], ['handed_reason', 'TEXT'],
+      ['handled_by', 'TEXT'], ['handled_note', 'TEXT'],
     ] as const) {
       if (seenColumns.some((column) => column['name'] === name)) continue;
       try {
@@ -758,6 +822,11 @@ export class StateStore {
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_feedback_label ON feedback (label, dedup_key)');
     // A message listed live is matched to the record stored at its very place.
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_place ON seen (account, folder, uid, uid_validity)');
+    // The few rows somebody is waiting to be told of, an agent has, or an agent handed over: what the
+    // clock looks for every few seconds, and what the queue adds to mail that was notified.
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_notify ON seen (notify_at) WHERE notify_at IS NOT NULL');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_taken ON seen (taken_until) WHERE taken_by IS NOT NULL');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_handed ON seen (handed_at) WHERE handed_at IS NOT NULL');
     // Before 0.1.98, code mail mailsift handled itself was labelled
     // 'fallback', which reads as a failed model and made it a candidate for
     // re-triage after an LLM outage, where its stored code was lost. It was
@@ -789,6 +858,20 @@ export class StateStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /**
+   * The database itself, for the modules that keep tables of their own in
+   * this file beside the mail: the agents, the ledger and the proposals
+   * (src/agents). Everything about mail stays behind the methods below.
+   */
+  get sql(): DatabaseSync {
+    return this.db;
+  }
+
+  /** Tell open pages that what they show changed, for a change made beside the mail (see sql). */
+  touch(): void {
+    this.bumpMailRevision();
   }
 
   // ---- UID cursors ----
@@ -984,6 +1067,9 @@ export class StateStore {
     const mcpAudit = Number(this.db.prepare('DELETE FROM mcp_audit WHERE created_at < ?').run(cutoff).changes);
     this.db.prepare('DELETE FROM owner_filed WHERE created_at < ?').run(cutoff);
     const mailActions = Number(this.db.prepare('DELETE FROM mail_actions WHERE created_at < ?').run(cutoff).changes);
+    // What agents did and asked goes with the mail it was about. A proposal still waiting is kept until it is decided.
+    this.db.prepare('DELETE FROM ledger WHERE at < ?').run(cutoff);
+    this.db.prepare(`DELETE FROM proposals WHERE created_at < ? AND status != 'pending'`).run(cutoff);
     const digests = Number(this.db.prepare('DELETE FROM digest_log WHERE sent_at < ?').run(cutoff).changes);
     // The owner's own mail goes with the same retention, counted from the day
     // it was sent (a first look back stores a month of it at once), or from
@@ -1176,7 +1262,7 @@ export class StateStore {
   notificationOutboxPending(): number {
     const row = this.db.prepare(
       `SELECT COUNT(*) AS n FROM notification_outbox n LEFT JOIN seen s ON s.dedup_key = n.notification_key
-       WHERE n.delivered_at IS NULL AND NOT ${HELD_FOR_SNOOZE}`,
+       WHERE n.delivered_at IS NULL AND NOT ${HELD_FOR_LATER}`,
     ).get(now()) as Record<string, unknown>;
     return Number(row['n'] ?? 0);
   }
@@ -1190,12 +1276,22 @@ export class StateStore {
     return Number(row['n'] ?? 0);
   }
 
+  /** Notifications waiting out the hold, or for an agent that took their message: the owner is told when its time ends. */
+  notificationOutboxWithAgents(): number {
+    const row = this.db.prepare(
+      `SELECT COUNT(*) AS n FROM notification_outbox n JOIN seen s ON s.dedup_key = n.notification_key
+       WHERE n.delivered_at IS NULL AND s.notify_at > ?1 AND s.handled_at IS NULL
+         AND NOT COALESCE(s.snoozed_until > ?1, 0)`,
+    ).get(now()) as Record<string, unknown>;
+    return Number(row['n'] ?? 0);
+  }
+
   notificationOutboxDelayed(): number {
     const at = now();
     const row = this.db.prepare(
       `SELECT COUNT(*) AS n FROM notification_outbox n LEFT JOIN seen s ON s.dedup_key = n.notification_key
-       WHERE n.delivered_at IS NULL AND n.next_attempt_at > ? AND NOT ${HELD_FOR_SNOOZE}`,
-    ).get(at, at) as Record<string, unknown>;
+       WHERE n.delivered_at IS NULL AND n.next_attempt_at > ?1 AND NOT ${HELD_FOR_LATER}`,
+    ).get(at) as Record<string, unknown>;
     return Number(row['n'] ?? 0);
   }
 
@@ -1509,15 +1605,27 @@ export class StateStore {
    * it is taken out again (see undoSpamDone). Any other change to whether it
    * is done, or to its reminder, is the owner's own, and Not spam leaves it.
    */
-  setHandled(idOrKey: string, handled: boolean, bySpam = false): MailRow | undefined {
+  setHandled(
+    idOrKey: string, handled: boolean, bySpam = false, by: { actor?: string | undefined; note?: string | undefined } = {},
+  ): MailRow | undefined {
     const key = this.keyOf(idOrKey);
     if (key === undefined) return undefined;
     // Putting a message back is the owner's decision that it is still to deal
     // with, and is remembered (kept_at), so that a reply found in Sent later,
     // one written before that decision, does not take it away again.
+    // Settled is settled whoever had it: an agent that took it has it no
+    // longer, and nobody is waiting to be told of it. Who settled it, and what
+    // they said of it, stay on the row for the owner to read.
     const result = handled
-      ? this.db.prepare('UPDATE seen SET handled_at = ?, done_by_spam = ? WHERE dedup_key = ? AND handled_at IS NULL').run(now(), bySpam ? 1 : 0, key)
-      : this.db.prepare('UPDATE seen SET handled_at = NULL, kept_at = ?, done_by_spam = 0 WHERE dedup_key = ? AND handled_at IS NOT NULL').run(now(), key);
+      ? this.db.prepare(
+        `UPDATE seen SET handled_at = ?, done_by_spam = ?, handled_by = ?, handled_note = ?,
+           taken_by = NULL, taken_until = NULL, notify_at = NULL
+         WHERE dedup_key = ? AND handled_at IS NULL`,
+      ).run(now(), bySpam ? 1 : 0, by.actor ?? null, by.note ? by.note.slice(0, 500) : null, key)
+      : this.db.prepare(
+        `UPDATE seen SET handled_at = NULL, kept_at = ?, done_by_spam = 0, handled_by = NULL, handled_note = NULL
+         WHERE dedup_key = ? AND handled_at IS NOT NULL`,
+      ).run(now(), key);
     if (Number(result.changes) > 0) this.bumpMailRevision();
     return this.getMail(key);
   }
@@ -1571,10 +1679,18 @@ export class StateStore {
    * sent because the owner had already answered the message from another
    * client (see handleAnswered), so that putting it back returns it here.
    *
-   * The two cases are written as two halves of an OR, each bounded by a
-   * column of its own, rather than as one CASE: SQLite then reads the first
-   * half through the created_at index and the second through the index of
-   * reminders, where a CASE would make it read every row kept.
+   * Owed a notification that waits (notify_at still to come) counts too: the
+   * hold in which an agent has the first look, or the time an agent that took
+   * the message may keep it, is not a reason to hide from the owner mail that
+   * is about to be theirs. And a message an agent handed over is in, whatever
+   * it was judged, from the moment it was handed over: the agent said it
+   * needs the owner.
+   *
+   * The cases are written as halves of an OR, each bounded by a column of its
+   * own, rather than as one CASE: SQLite then reads the first half through the
+   * created_at index, the second through the index of reminders and the third
+   * through the index of what was handed over, where a CASE would make it read
+   * every row kept.
    */
   private queueRule(): { clause: string; params: string[] } {
     const at = now();
@@ -1583,13 +1699,14 @@ export class StateStore {
       clause:
         `((snoozed_until IS NULL
            AND importance IS NOT NULL
-           AND (pushed = 1 OR withheld = 1 OR importance = 'critical')
+           AND (pushed = 1 OR withheld = 1 OR importance = 'critical' OR notify_at > ?)
            AND (verification_code IS NULL OR verification_code = '')
            AND (summary IS NULL OR (summary NOT LIKE ? AND summary NOT LIKE ?))
            AND (decided_by IS NULL OR decided_by NOT IN ('health', 'digest'))
            AND created_at >= ?)
-         OR (snoozed_until <= ? AND snoozed_until >= ?))`,
-      params: [`${VERIFICATION_SUMMARY_PREFIX}%`, `${SIGN_IN_LINK_SUMMARY_PREFIX}%`, start, at, start],
+         OR (snoozed_until <= ? AND snoozed_until >= ?)
+         OR (handed_at >= ? AND snoozed_until IS NULL))`,
+      params: [at, `${VERIFICATION_SUMMARY_PREFIX}%`, `${SIGN_IN_LINK_SUMMARY_PREFIX}%`, start, at, start, start],
     };
   }
 
@@ -1637,7 +1754,7 @@ export class StateStore {
     return (
       this.db.prepare(
         `SELECT ${ROW_COLUMNS.join(', ')} FROM seen WHERE ${clause}
-         ORDER BY COALESCE(snoozed_until, created_at) DESC, dedup_key DESC LIMIT ?`,
+         ORDER BY COALESCE(snoozed_until, handed_at, created_at) DESC, dedup_key DESC LIMIT ?`,
       ).all(...params, Math.max(1, Math.min(Math.floor(limit), 200))) as Array<Record<string, unknown>>
     ).map(toRow);
   }
@@ -1777,6 +1894,195 @@ export class StateStore {
     ).map(toRow);
     if (rows.length) this.bumpMailRevision();
     return rows;
+  }
+
+  // ---- Run by agents: the first look, taking, handing over ----
+
+  /**
+   * The owner is owed a notification for this message, and is to be told at
+   * `until`: the end of the hold in which an agent has the first look. The
+   * notification waiting in the outbox waits until then too. With null nobody
+   * is waiting any more (it was delivered, or no output takes it).
+   */
+  holdNotification(dedupKey: string, until: string | null): void {
+    const result = this.db.prepare('UPDATE seen SET notify_at = ? WHERE dedup_key = ? AND notify_at IS NOT ?')
+      .run(until, dedupKey, until);
+    if (until) this.deferNotification(dedupKey, until);
+    if (Number(result.changes) > 0) this.bumpMailRevision();
+  }
+
+  /** Whether a notification for this message still waits to go out. */
+  notificationOwed(dedupKey: string): boolean {
+    return this.db.prepare('SELECT 1 FROM notification_outbox WHERE notification_key = ? AND delivered_at IS NULL')
+      .get(dedupKey) !== undefined;
+  }
+
+  /**
+   * An agent takes a message: it is the agent's until `until`, and whoever was
+   * waiting to be told of it waits that long too. Returns the row as it now
+   * is, or why not: `gone` (no such record), `settled`, `handed` (it waits for
+   * the owner, and no agent takes it back) or `taken` (another agent has it).
+   *
+   * Taking again by the agent that has it moves the time. A taking whose time
+   * has passed counts for nothing, whoever it was.
+   */
+  takeMail(idOrKey: string, actor: string, until: string): { row: MailRow } | { refused: 'gone' | 'settled' | 'handed' | 'taken'; row?: MailRow } {
+    const key = this.keyOf(idOrKey);
+    const before = key === undefined ? undefined : this.getMail(key);
+    if (!key || !before) return { refused: 'gone' };
+    if (before.handledAt) return { refused: 'settled', row: before };
+    if (before.handedAt) return { refused: 'handed', row: before };
+    const at = now();
+    if (before.takenBy && before.takenBy !== actor && before.takenUntil && before.takenUntil > at) return { refused: 'taken', row: before };
+    // Whoever was to be told is told when the agent's time is up, unless it settles the message or hands it over first.
+    const owed = (before.notifyAt !== null && before.notifyAt > at) || this.notificationOwed(key);
+    this.db.prepare(
+      `UPDATE seen SET taken_by = ?, taken_until = ?, notify_at = CASE WHEN ? THEN ? ELSE notify_at END WHERE dedup_key = ?`,
+    ).run(actor, until, owed ? 1 : 0, until, key);
+    if (owed) this.deferNotification(key, until);
+    this.bumpMailRevision();
+    return { row: this.getMail(key)! };
+  }
+
+  /**
+   * The agent that had a message has it no longer: it let go, its time ran
+   * out, or the owner took its token or its grant away. Whoever was waiting
+   * to be told of the message is told now. Returns the row, or undefined when
+   * nobody had it.
+   */
+  releaseMail(idOrKey: string, onlyFrom?: string): MailRow | undefined {
+    const key = this.keyOf(idOrKey);
+    const before = key === undefined ? undefined : this.getMail(key);
+    if (!key || !before?.takenBy) return undefined;
+    if (onlyFrom !== undefined && before.takenBy !== onlyFrom) return undefined;
+    const at = now();
+    const waiting = before.notifyAt !== null && before.notifyAt > at;
+    this.db.prepare(
+      'UPDATE seen SET taken_by = NULL, taken_until = NULL, notify_at = CASE WHEN ? THEN ? ELSE notify_at END WHERE dedup_key = ?',
+    ).run(waiting ? 1 : 0, at, key);
+    if (waiting) this.deferNotification(key, at);
+    this.bumpMailRevision();
+    return this.getMail(key);
+  }
+
+  /** What agents have and should have given back by `at`: the takings whose time has passed. */
+  overdueTakes(at: string = now()): MailRow[] {
+    return (
+      this.db.prepare(
+        `SELECT ${ROW_COLUMNS.join(', ')} FROM seen WHERE taken_by IS NOT NULL AND taken_until <= ? ORDER BY taken_until LIMIT 200`,
+      ).all(at) as Array<Record<string, unknown>>
+    ).map(toRow);
+  }
+
+  /** What one agent has now, soonest to give back first; without an actor, what any agent has. */
+  takenMail(actor?: string): MailRow[] {
+    const at = now();
+    return (
+      (actor
+        ? this.db.prepare(
+          `SELECT ${ROW_COLUMNS.join(', ')} FROM seen
+           WHERE taken_by = ? AND taken_until > ? AND handled_at IS NULL ORDER BY taken_until, dedup_key LIMIT 200`,
+        ).all(actor, at)
+        : this.db.prepare(
+          `SELECT ${ROW_COLUMNS.join(', ')} FROM seen
+           WHERE taken_by IS NOT NULL AND taken_until > ? AND handled_at IS NULL ORDER BY taken_until, dedup_key LIMIT 200`,
+        ).all(at)) as Array<Record<string, unknown>>
+    ).map(toRow);
+  }
+
+  /**
+   * An agent hands a message to the owner: it needs a person. It is in the
+   * queue from now on whatever it was judged, no agent has it, a reminder it
+   * was put off until is dropped (the agent says it needs the owner now), and
+   * one marked done is open again. With `tell` the owner is told at once;
+   * without, it waits in the queue for the owner's next look.
+   *
+   * It is a decision about the message made now (kept_at), like the owner's
+   * own putting back: a reply found in Sent that was written before it does
+   * not take the message out of the queue again.
+   */
+  handOver(idOrKey: string, actor: string, reason: string, tell: boolean): MailRow | undefined {
+    const key = this.keyOf(idOrKey);
+    if (key === undefined) return undefined;
+    const at = now();
+    this.db.prepare(
+      `UPDATE seen SET handed_at = ?, handed_by = ?, handed_reason = ?, taken_by = NULL, taken_until = NULL,
+         snoozed_until = NULL, handled_at = NULL, handled_by = NULL, handled_note = NULL, done_by_spam = 0,
+         kept_at = ?, notify_at = CASE WHEN ? THEN ? ELSE NULL END
+       WHERE dedup_key = ?`,
+    ).run(at, actor, reason.slice(0, 500), at, tell ? 1 : 0, at, key);
+    if (!tell) this.db.prepare('DELETE FROM notification_outbox WHERE notification_key = ? AND delivered_at IS NULL').run(key);
+    this.bumpMailRevision();
+    return this.getMail(key);
+  }
+
+  /** The owner took back what an agent handed over or has: theirs to deal with, and marked as nobody's. */
+  ownerTouched(idOrKey: string): void {
+    const key = this.keyOf(idOrKey);
+    if (key === undefined) return;
+    const result = this.db.prepare('UPDATE seen SET taken_by = NULL, taken_until = NULL WHERE dedup_key = ? AND taken_by IS NOT NULL').run(key);
+    if (Number(result.changes) > 0) this.bumpMailRevision();
+  }
+
+  /**
+   * Put a notification in the outbox to go out now, replacing whatever was
+   * there for the message: what an agent's handing over tells the owner, on
+   * the outputs that are told of mail. A message already announced is
+   * announced again, on purpose: the agent says it needs the owner.
+   */
+  rearmNotification(notificationKey: string, message: MailMessage, result: TriageResult): void {
+    const at = now();
+    this.db.prepare(
+      `INSERT INTO notification_outbox (notification_key, payload, next_attempt_at, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(notification_key) DO UPDATE SET payload = excluded.payload, attempts = 0, last_error = NULL,
+         next_attempt_at = excluded.next_attempt_at, delivered_at = NULL`,
+    ).run(notificationKey, JSON.stringify({ message, result }), at, at);
+  }
+
+  /**
+   * The mail inside its hold: the owner is about to be told of it, nobody has
+   * it and nobody has settled it. This is the first look an agent is given,
+   * soonest to be told first.
+   */
+  firstLooks(limit = 50): MailRow[] {
+    return (
+      this.db.prepare(
+        `SELECT ${ROW_COLUMNS.join(', ')} FROM seen
+         WHERE notify_at > ? AND handled_at IS NULL AND taken_by IS NULL AND handed_at IS NULL
+           AND (snoozed_until IS NULL OR snoozed_until <= ?)
+         ORDER BY notify_at, dedup_key LIMIT ?`,
+      ).all(now(), now(), Math.max(1, Math.min(Math.floor(limit), 200))) as Array<Record<string, unknown>>
+    ).map(toRow);
+  }
+
+  /**
+   * The rows whose time to tell the owner came after `after` and no later
+   * than `upTo`: the hold ended with nobody having taken the message, an agent
+   * gave it back, or one handed it over. Like wakeSnoozed, nothing is written
+   * to a row; open pages are told that the queue changed.
+   */
+  notifyDue(after: string, upTo: string): MailRow[] {
+    const rows = (
+      this.db.prepare(
+        `SELECT ${ROW_COLUMNS.join(', ')} FROM seen
+         WHERE notify_at > ? AND notify_at <= ? AND handled_at IS NULL ORDER BY notify_at, dedup_key LIMIT 200`,
+      ).all(after, upTo) as Array<Record<string, unknown>>
+    ).map(toRow);
+    if (rows.length) this.bumpMailRevision();
+    return rows;
+  }
+
+  /** How many messages the owner is about to be told of, and how many agents have: the page's quiet line. */
+  agentCounts(): { held: number; taken: number; handed: number } {
+    const at = now();
+    const one = (sql: string, ...params: string[]): number =>
+      Number((this.db.prepare(sql).get(...params) as Record<string, unknown> | undefined)?.['n'] ?? 0);
+    const queue = this.attentionWhere();
+    return {
+      held: one('SELECT COUNT(*) AS n FROM seen WHERE notify_at > ? AND handled_at IS NULL AND taken_by IS NULL AND handed_at IS NULL', at),
+      taken: one('SELECT COUNT(*) AS n FROM seen WHERE taken_by IS NOT NULL AND taken_until > ? AND handled_at IS NULL', at),
+      handed: one(`SELECT COUNT(*) AS n FROM seen WHERE handed_at IS NOT NULL AND ${queue.clause}`, ...queue.params),
+    };
   }
 
   /** Where a message lives now, after an action moved it at the provider. */

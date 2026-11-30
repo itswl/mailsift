@@ -97,7 +97,7 @@ export interface TriageResult {
   category: string;
   actionRequired: boolean;
   /** 'local' is mail handled on purpose without the model (codes, sign-in links); 'fallback' is the keyword stand-in for a model that failed. */
-  decidedBy: 'rule' | 'llm' | 'fallback' | 'local' | 'health' | 'digest';
+  decidedBy: 'rule' | 'llm' | 'fallback' | 'local' | 'health' | 'digest' | 'agent';
   /** A sign-in link nobody plainly asked for (bulk mail, a spam folder): outputs warn instead of inviting. */
   sensitiveUnasked?: boolean;
   /** A locally detected authentication email; raw content stays out of summaries and snippets. */

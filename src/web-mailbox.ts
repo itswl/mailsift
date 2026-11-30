@@ -19,7 +19,7 @@ import { MailboxUnreachableError } from './imap/connection.js';
 import {
   firstKey, SearchCancelled, SearchTimedOut, LIVE_PAGE_MAX, useHandleKey, type FirstAsked, type FirstOf, type LiveItem,
 } from './imap/mailbox.js';
-import type { MailRow, StateStore } from './services/state.js';
+import { NOBODYS, type MailRow, type StateStore } from './services/state.js';
 import { getLogger } from './logger.js';
 import {
   configuredAccounts, fileBeforeMoving, keepBooks, mailAudit, mailboxFailure, newlyMuted, quietly, readOnly, record, recordOf, resolveTarget,
@@ -78,6 +78,7 @@ export function withStored(
       dedupKey: item.handle, messageId: item.messageId, account, threadKey: null, accountLabel: null, subject: null, sender: null,
       senderName: null, folder: item.folder, inSpam: false, importance: null, category: null, summary: null, reason: null,
       deadline: null, decidedBy: null, pushed: false, withheld: false, mailDate: null, createdAt: '', handledAt: null, snoozedUntil: null,
+      ...NOBODYS,
     });
     return {
       handle: item.handle, folder: item.folder, uid: item.uid, messageId: item.messageId,

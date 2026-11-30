@@ -45,7 +45,7 @@ import {
   askMail, AssistantError, assistantConfigured, draftReply, type AskAnswer, type DraftInput,
 } from './services/assistant.js';
 import { sendTestPush, vapidKeys } from './services/push-dispatcher.js';
-import { StateStore, type MailRow } from './services/state.js';
+import { NOBODYS, StateStore, type MailRow } from './services/state.js';
 import { isPushEndpoint, type PushSendResult } from './services/webpush.js';
 import {
   addressed, attachmentCharset, attachmentContentType, attachmentFilename, attachmentLimitBytes, describeBytes,
@@ -422,7 +422,7 @@ function handleRow(handle: LiveHandle, ref: string, account: Account): MailRow {
     dedupKey: ref, messageId: handle.messageId || null, threadKey: null, account: account.username, accountLabel: account.name,
     subject: null, sender: null, senderName: null, folder: handle.folder, inSpam: false, importance: null, category: null,
     summary: null, reason: null, deadline: null, decidedBy: null, pushed: false, withheld: false, mailDate: null,
-    createdAt: '', handledAt: null, snoozedUntil: null,
+    createdAt: '', handledAt: null, snoozedUntil: null, ...NOBODYS,
   };
 }
 

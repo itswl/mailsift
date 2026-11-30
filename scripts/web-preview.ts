@@ -414,7 +414,7 @@ async function pretendPoll(): Promise<PollStats> {
   });
   // A real poll ends by writing the heartbeat; the status line reads it.
   store.setMeta(HEARTBEAT_KEY, new Date().toISOString());
-  return { accountsOk: 2, accountsFailed: 0, fetched: 1, fresh: 1, pushed: 1, queued: 0, spamRescued: 0, failures: [] };
+  return { accountsOk: 2, accountsFailed: 0, fetched: 1, fresh: 1, pushed: 1, queued: 0, spamRescued: 0, held: 0, failures: [] };
 }
 
 // ---- Stand-ins for the mailbox, the mail server and the model ----

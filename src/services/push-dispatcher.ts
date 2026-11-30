@@ -41,6 +41,8 @@ const log = getLogger('push');
 
 /** Where the dispatcher has read up to, as JSON `{ createdAt, dedupKey }`. */
 export const PUSH_CURSOR_KEY = 'web_push_cursor';
+/** Up to when the dispatcher has looked for mail whose time to tell the owner came (a hold ended, an agent gave it back or handed it over). */
+export const NOTIFY_CHECKED_KEY = 'notify_checked_at';
 /** Up to when reminders have been looked for, as an ISO 8601 time; the store reads it too. */
 export { SNOOZE_CHECKED_KEY };
 const VAPID_META_KEY = 'web_push_vapid';
@@ -70,7 +72,7 @@ const PAYLOAD_BUDGET = Math.min(MAX_PAYLOAD_BYTES, 3_000);
 
 /** What the service worker receives and turns into a notification. */
 export interface PushNotice {
-  kind: 'code' | 'mail' | 'reminder' | 'more' | 'test';
+  kind: 'code' | 'mail' | 'reminder' | 'handed' | 'more' | 'test';
   title: string;
   body: string;
   /** Notifications with the same tag replace one another on the device. */
@@ -84,7 +86,7 @@ export interface PushNotice {
 }
 
 type Words = Record<
-  'code' | 'codeUnread' | 'critical' | 'reminder' | 'unknown' | 'more' | 'more1' | 'test', string
+  'code' | 'codeUnread' | 'critical' | 'reminder' | 'handed' | 'unknown' | 'more' | 'more1' | 'test', string
 >;
 
 // The dispatcher's own few words. The page's table is the browser's; these
@@ -95,6 +97,7 @@ const WORDS: Record<'en' | 'zh', Words> = {
     codeUnread: 'Verification email · open it for the code',
     critical: 'Critical · {sender}',
     reminder: 'Reminder: {sender}',
+    handed: '{agent} · needs you · {sender}',
     unknown: 'unknown sender',
     more: '{count} more messages need you',
     more1: '1 more message needs you',
@@ -105,6 +108,7 @@ const WORDS: Record<'en' | 'zh', Words> = {
     codeUnread: '验证码邮件 · 打开查看验证码',
     critical: '紧急 · {sender}',
     reminder: '提醒：{sender}',
+    handed: '{agent} · 需要你 · {sender}',
     unknown: '未知发件人',
     more: '还有 {count} 封邮件待你处理',
     more1: '还有 1 封邮件待你处理',
@@ -188,6 +192,13 @@ function isCodeRow(row: MailRow): boolean {
   return Boolean(row.verificationCode) || Boolean(row.summary?.startsWith(VERIFICATION_SUMMARY_PREFIX));
 }
 
+/** Handed to the owner by an agent just now, to be told of: still open, and its telling came due. */
+function isHanded(row: MailRow, now: number): boolean {
+  if (!row.handedAt || row.handledAt || !row.notifyAt) return false;
+  const told = Date.parse(row.notifyAt);
+  return told <= now && Math.abs(told - Date.parse(row.handedAt)) < 2_000;
+}
+
 /** How far behind its filing a message's own Date may be before it counts as old mail arriving late. */
 const CODE_MAX_LAG_MS = 60 * 60_000;
 
@@ -225,6 +236,9 @@ function stillNews(row: MailRow, now: number, window: number, maxLag: number): b
 export function wants(sub: PushSubscriptionRow, row: MailRow, now = Date.now()): boolean {
   if (row.handledAt || !row.importance) return false;
   if (row.snoozedUntil && Date.parse(row.snoozedUntil) > now) return false;
+  // Inside its hold, or with an agent that took it: the device is told when
+  // that time comes (see due), if the message still needs anyone by then.
+  if (row.notifyAt && Date.parse(row.notifyAt) > now && !isCodeRow(row)) return false;
   if (isCodeRow(row)) return sub.codes && stillNews(row, now, CODE_FRESH_MS, CODE_MAX_LAG_MS);
   if (row.decidedBy === 'digest') return false;
   const level = row.importance;
@@ -291,6 +305,25 @@ export function reminderFor(row: MailRow, lang: string): PushNotice {
     kind: 'reminder',
     title: words.reminder.replace('{sender}', sender),
     body: cut(row.summary || row.subject || '', BODY_CHARS),
+    tag: tagFor(row.dedupKey),
+    url: `/#m=${encodeURIComponent(row.dedupKey)}`,
+    key: row.dedupKey,
+  };
+}
+
+/**
+ * A message an agent handed to the owner, worded for one device: who handed
+ * it over and for whom it is from, and the agent's reason where other mail
+ * has its summary. It is the one notification an agent causes on purpose.
+ */
+export function handedFor(row: MailRow, lang: string): PushNotice {
+  const words = wordsFor(lang);
+  const sender = cut(row.senderName || row.sender || words.unknown, TITLE_CHARS);
+  const agent = cut((row.handedBy ?? '').replace(/^agent:/, '') || 'agent', 32);
+  return {
+    kind: 'handed',
+    title: words.handed.replace('{agent}', agent).replace('{sender}', sender),
+    body: cut(row.handedReason || row.summary || row.subject || '', BODY_CHARS),
     tag: tagFor(row.dedupKey),
     url: `/#m=${encodeURIComponent(row.dedupKey)}`,
     key: row.dedupKey,
@@ -406,10 +439,12 @@ export class PushDispatcher {
       const minute = Math.floor(Date.now() / (this.options.wakeEveryMs ?? WAKE_EVERY_MS));
       const reminders = minute !== this.wokeIn ? this.wake(store) : [];
       this.wokeIn = minute;
+      // The end of a hold comes with the clock too, and to the second: looked for on every pass.
+      const due = this.due(store);
       const notify = this.options.notify ?? true;
       const version = store.dataVersion();
       const changed = force || this.version === undefined || version !== this.version;
-      if (!changed && !reminders.length) return 0;
+      if (!changed && !reminders.length && !due.length) return 0;
       let rows: MailRow[] = [];
       if (changed && notify) {
         this.version = version;
@@ -422,6 +457,9 @@ export class PushDispatcher {
       // there the rows and the reminders are claimed, so that the run after
       // it does not announce them.
       if (!notify || (process.env.DRY_RUN ?? '').trim().toLowerCase() === 'true') return 0;
+      // What came due is told like any other row: a device hears of it if it asked for mail of its level.
+      const known = new Set(rows.map((row) => row.dedupKey));
+      for (const row of due) if (!known.has(row.dedupKey)) rows.push(row);
       return rows.length || reminders.length ? await this.deliver(store, rows, reminders) : 0;
     } catch (error) {
       log.warn(`Push pass failed: ${String(error).slice(0, 200)}`);
@@ -511,6 +549,24 @@ export class PushDispatcher {
     return store.wakeSnoozed(last, at).filter((row) => !row.handledAt);
   }
 
+  /**
+   * Take the mail whose time to tell the owner came since the last look,
+   * moving the mark first, as for reminders: only the swap that went in
+   * returns the rows, and a mark that does not exist yet starts now.
+   */
+  private due(store: StateStore): MailRow[] {
+    const raw = store.getMeta(NOTIFY_CHECKED_KEY);
+    const at = new Date().toISOString();
+    const last = raw && Number.isFinite(Date.parse(raw)) ? new Date(Date.parse(raw)).toISOString() : undefined;
+    if (!last) {
+      store.casMeta(NOTIFY_CHECKED_KEY, raw, at);
+      return [];
+    }
+    if (at <= last) return [];
+    if (!store.casMeta(NOTIFY_CHECKED_KEY, raw, at)) return [];
+    return store.notifyDue(last, at);
+  }
+
   /** Take the list of re-judged rows, leaving it empty for whoever looks next. */
   private claimRejudged(store: StateStore): MailRow[] {
     const raw = store.getMeta(REJUDGED_KEY);
@@ -550,12 +606,17 @@ export class PushDispatcher {
       // minutes, and reminders all set for the same choice ("tomorrow
       // morning" is 09:00 for every one) would otherwise fill the pass and
       // fold the code into "1 more message needs you" while it could still be typed.
-      const news = rows.filter((row) => !reminded.has(row.dedupKey) && wants(sub, row, now)).sort(byUrgency);
-      const wanted = [...news.filter(isCodeRow), ...due, ...news.filter((row) => !isCodeRow(row))];
+      // What an agent handed over goes whatever the device chose to hear, like a reminder: it was
+      // handed over because it needs the owner.
+      const handed = rows.filter((row) => isHanded(row, now) && !reminded.has(row.dedupKey));
+      const handedKeys = new Set(handed.map((row) => row.dedupKey));
+      const news = rows.filter((row) => !reminded.has(row.dedupKey) && !handedKeys.has(row.dedupKey) && wants(sub, row, now)).sort(byUrgency);
+      const wanted = [...news.filter(isCodeRow), ...handed, ...due, ...news.filter((row) => !isCodeRow(row))];
       if (wanted.length === 0) return 0;
       const words = wordsFor(sub.lang);
       const notices: Array<{ notice: PushNotice; ttl: number }> = wanted.slice(0, MAX_NOTICES_PER_TICK).map((row) => {
-        const notice = reminded.has(row.dedupKey) ? reminderFor(row, sub.lang) : noticeFor(row, sub.lang);
+        const notice = reminded.has(row.dedupKey) ? reminderFor(row, sub.lang)
+          : handedKeys.has(row.dedupKey) ? handedFor(row, sub.lang) : noticeFor(row, sub.lang);
         return { notice, ttl: notice.kind === 'code' ? CODE_TTL_SECONDS : MAIL_TTL_SECONDS };
       });
       const rest = wanted.length - notices.length;
