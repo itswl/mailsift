@@ -1,33 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup.js';
-import type { IncomingMessage } from 'node:http';
 import { EventEmitter } from 'node:events';
-import { Readable } from 'node:stream';
 import { LiveMailError, MailActionError, type LiveMessage, type MessageHint } from '../src/imap/client.js';
 import { liveHandle, SearchCancelled, type LiveItem, type LivePage, type SearchPage } from '../src/imap/mailbox.js';
 import type { ReadableMessage } from '../src/imap/readable.js';
 import { StateStore } from '../src/services/state.js';
 import { forgetLive, forgetSends, type WebBackend } from '../src/web-actions.js';
 import { forgetBulk, waitForBatches } from '../src/web-mailbox.js';
-import { routeWeb, SESSION_COOKIE, type WebResponse } from '../src/web.js';
+import type { WebResponse } from '../src/web-http.js';
+import { asOwner, callAction, makeRequest, refusalOf, type ActionCall } from './helpers.js';
 
 /**
- * The page's routes for the rest of the mailbox: folders, a folder's
+ * The action layer for the rest of the mailbox: folders, a folder's
  * messages, a search, and everything a message listed there can be read and
- * acted on with. The mailbox is stood in for here; test/mailbox.test.ts runs
- * the IMAP side against a fake server.
+ * acted on with. Its handlers are called by the paths they answer to; what
+ * only reads a message is asked of read_message through the gate, as the
+ * owner. The mailbox is stood in for here; test/mailbox.test.ts runs the IMAP
+ * side against a fake server.
  */
-const READ = 'read-token';
-const WRITE = 'write-token';
-
-function request(options: { method?: string; url?: string; body?: unknown; as?: 'read' | 'write' } = {}): IncomingMessage {
-  const payload = options.body === undefined ? '' : JSON.stringify(options.body);
-  const stream = Readable.from(payload ? [Buffer.from(payload)] : []);
-  return Object.assign(stream, {
-    method: options.method ?? 'GET', url: options.url ?? '/',
-    headers: { cookie: `${SESSION_COOKIE}=${options.as === 'read' ? READ : WRITE}` },
-  }) as unknown as IncomingMessage;
-}
 
 function seeded(): StateStore {
   const state = new StateStore(':memory:');
@@ -101,21 +91,19 @@ function fake(overrides: Partial<WebBackend> = {}): { calls: Calls; backend: Par
   };
 }
 
-const url = (path: string): URL => new URL(path, 'http://127.0.0.1:8410');
-let seq = 0;
-async function call(
-  store: StateStore, path: string, options: Parameters<typeof request>[0] = {}, mailbox = fake(),
+type CallOptions = Omit<ActionCall, 'backend'>;
+
+function call(
+  store: StateStore, path: string, options: CallOptions = {}, mailbox = fake(),
 ): Promise<{ answer: WebResponse; json: Record<string, unknown> }> {
-  seq += 1;
-  const late = (): StateStore => Object.create(store, { close: { value: () => undefined } }) as StateStore;
-  const answer = await routeWeb(request({ ...options, url: path }), url(path), READ, store, `client-${seq}`,
-    { writeToken: WRITE, backend: { openStore: late, ...mailbox.backend } });
-  let json: Record<string, unknown> = {};
-  try { json = JSON.parse(String(answer.body)) as Record<string, unknown>; } catch { /* not JSON */ }
-  return { answer, json };
+  return callAction(store, path, { ...options, backend: mailbox.backend });
 }
 const post = (store: StateStore, path: string, body: unknown, mailbox = fake(), as: 'read' | 'write' = 'write') =>
   call(store, path, { method: 'POST', body, as }, mailbox);
+
+/** One message read live, as the owner's reader asks for it, by a key or by the handle a folder listed it under. */
+const read = (store: StateStore, messageId: string, mailbox = fake()): Promise<Record<string, unknown>> =>
+  asOwner(store, 'read_message', { messageId, html: true }, { backend: mailbox.backend });
 
 beforeEach(() => {
   forgetLive();
@@ -196,17 +184,17 @@ describe('listing the rest of the mailbox', () => {
       }),
     });
     const client = 'one-page';
-    const ask = (q: string) => routeWeb(request({ url: `/api/search?account=me%40qq.com&q=${q}` }), url(`/api/search?account=me%40qq.com&q=${q}`), READ, store, client, { writeToken: WRITE, backend: slow.backend });
+    const ask = (q: string) => call(store, `/api/search?account=me%40qq.com&q=${q}`, { client }, slow);
     const first = ask('a');
     await new Promise((resolve) => setTimeout(resolve, 5));
     const second = ask('ab');
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(firstStopped).toBe(true);
     release();
-    expect((await second).status).toBe(200);
+    expect((await second).answer.status).toBe(200);
     const stopped = await first;
-    expect(stopped.status).toBe(409);
-    expect(JSON.parse(String(stopped.body))).toMatchObject({ code: 'superseded' });
+    expect(stopped.answer.status).toBe(409);
+    expect(stopped.json).toMatchObject({ code: 'superseded' });
   });
 
   it('stops a search only for a newer one from the same tab, not from another tab on the same address', async () => {
@@ -219,10 +207,8 @@ describe('listing the rest of the mailbox', () => {
         waiting.push(() => resolve({ account: 'me@qq.com', query: options.query, folders: [], items: [], total: 0, next: null }));
       }),
     });
-    const ask = (q: string, tab: string) => {
-      const path = `/api/search?account=me%40qq.com&q=${q}&tab=${tab}`;
-      return routeWeb(request({ url: path }), url(path), READ, store, '203.0.113.9', { writeToken: WRITE, backend: slow.backend });
-    };
+    const ask = (q: string, tab: string) =>
+      call(store, `/api/search?account=me%40qq.com&q=${q}&tab=${tab}`, { client: '203.0.113.9' }, slow);
     const left = ask('invoice', 'tab-left-1');
     await new Promise((resolve) => setTimeout(resolve, 5));
     const right = ask('receipt', 'tab-right-2');
@@ -232,9 +218,9 @@ describe('listing the rest of the mailbox', () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(stopped).toEqual(['invoice']);
     for (const go of waiting) go();
-    expect((await left).status).toBe(409);
-    expect((await right).status).toBe(200);
-    expect((await leftAgain).status).toBe(200);
+    expect((await left).answer.status).toBe(409);
+    expect((await right).answer.status).toBe(200);
+    expect((await leftAgain).answer.status).toBe(200);
   });
 
   it('gives up a search the page stops waiting for', async () => {
@@ -247,8 +233,8 @@ describe('listing the rest of the mailbox', () => {
     });
     const path = '/api/search?account=me%40qq.com&q=invoice';
     const socket = new EventEmitter();
-    const req = Object.assign(request({ url: path }), { socket });
-    const asked = routeWeb(req, url(path), READ, store, 'page', { writeToken: WRITE, backend: slow.backend });
+    const request = Object.assign(makeRequest({ url: path }), { socket });
+    const asked = call(store, path, { request, client: 'page' }, slow);
     await new Promise((resolve) => setTimeout(resolve, 5));
     socket.emit('close');
     await asked;
@@ -260,27 +246,35 @@ describe('a message named by its handle', () => {
   it('is read exactly where the folder listed it, and described by what the mailbox says when nothing was stored', async () => {
     const store = seeded();
     const mailbox = fake();
-    const { answer, json } = await call(store, `/api/message?id=${encodeURIComponent(OLD)}`, { as: 'read' }, mailbox);
-    expect(answer.status).toBe(200);
-    expect(json).toMatchObject({ handle: OLD, stored: false, subject: 'Old news', sender: 'ann@example.com', text: 'Hello', liveFolder: 'Archive' });
+    const message = await read(store, OLD, mailbox);
+    expect(message).toMatchObject({
+      handle: OLD, stored: false, subject: 'Old news', from: { name: 'Ann', address: 'ann@example.com' }, text: 'Hello', folder: 'Archive',
+    });
+    // Nothing was stored about it: it has no key and no record.
+    expect(message).not.toHaveProperty('key');
+    expect(message).not.toHaveProperty('record');
     expect(mailbox.calls.read).toEqual([{ messageId: '<old@x>', hint: { folder: 'Archive', uid: 9, uidValidity: '5', exact: true } }]);
   });
 
   it('is the stored record when the mailbox has one with its Message-ID', async () => {
     const store = seeded();
-    const { json } = await call(store, `/api/message?id=${encodeURIComponent(ONE)}&live=true`);
-    expect(json).toMatchObject({ dedupKey: 'k1', importance: 'critical', handle: ONE, stored: true });
+    expect(await read(store, ONE)).toMatchObject({
+      key: 'k1', importance: 'critical', handle: ONE, stored: true, record: { dedupKey: 'k1', summary: 'summary of k1' },
+    });
   });
 
   it('is refused when forged, when it is also a stored message\'s Message-ID, and for a mailbox not configured', async () => {
     const store = seeded();
-    expect((await call(store, '/api/message?id=live%3Anonsense')).json).toMatchObject({ code: 'badHandle' });
+    expect(await refusalOf(read(store, 'live:nonsense'))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect((await post(store, '/api/action', { key: 'live:nonsense', action: 'star' })).json).toMatchObject({ code: 'badHandle' });
     // A sender can write a Message-ID that spells a handle: neither is guessed.
     store.markSeen('k9', 'me@qq.com', 'look-alike');
     store.recordOutcome('k9', 'info', false, { messageId: OLD, folder: 'INBOX' });
-    expect((await call(store, `/api/message?id=${encodeURIComponent(OLD)}`)).json).toMatchObject({ code: 'ambiguousHandle' });
+    expect(await refusalOf(read(store, OLD))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('ambiguousHandle') });
+    expect((await post(store, '/api/action', { key: OLD, action: 'star' })).json).toMatchObject({ code: 'ambiguousHandle' });
     const elsewhere = liveHandle({ account: 'other@x.com', folder: 'INBOX', uidValidity: '1', uid: 1, messageId: '<a@x>' });
-    expect((await call(store, `/api/message?id=${encodeURIComponent(elsewhere)}`)).json).toMatchObject({ code: 'unconfigured' });
+    expect(await refusalOf(read(store, elsewhere))).toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+    expect((await post(store, '/api/action', { key: elsewhere, action: 'star' })).json).toMatchObject({ code: 'unconfigured' });
   });
 
   it('is refused once the message is no longer where the folder listed it', async () => {
@@ -289,9 +283,13 @@ describe('a message named by its handle', () => {
       read: async () => { throw new LiveMailError('moved', 'gone'); },
       act: async () => { throw new LiveMailError('stale', 'rebuilt'); },
     });
-    const read = await call(store, `/api/message?id=${encodeURIComponent(OLD)}`, {}, moved);
-    expect(read.answer.status).toBe(409);
-    expect(read.json).toMatchObject({ code: 'liveStale', reason: 'moved' });
+    expect(await refusalOf(read(store, OLD, moved))).toMatchObject({
+      code: 'NOT_FOUND', message: expect.stringContaining('no longer where it was listed'),
+    });
+    // The composer, which reads the same message through the action layer, is told in the layer's own code.
+    const draft = await call(store, `/api/reply?key=${encodeURIComponent(OLD)}`, {}, moved);
+    expect(draft.answer.status).toBe(409);
+    expect(draft.json).toMatchObject({ code: 'liveStale', reason: 'moved' });
     const acted = await post(store, '/api/action', { key: OLD, action: 'star' }, moved);
     expect(acted.json).toMatchObject({ code: 'liveStale', reason: 'stale' });
     // Refused, and on record as refused.
@@ -362,12 +360,12 @@ describe('a message named by its handle', () => {
     expect(sent.json).toMatchObject({ sent: true });
   });
 
-  it('has its attachments listed where it is, and no conversation when nothing was stored', async () => {
+  it('has no conversation when nothing was stored about it', async () => {
+    // Its attachments are listed where the handle says it is by list_attachments, which reads the mailbox itself:
+    // test/ops-reads.test.ts holds it to that place.
     const store = seeded();
-    const listed = await call(store, `/api/attachments?id=${encodeURIComponent(OLD)}`);
-    expect(listed.json).toMatchObject({ folder: 'Archive', attachments: [] });
-    const conversation = await call(store, `/api/conversation?key=${encodeURIComponent(OLD)}`);
-    expect(conversation.json).toMatchObject({ count: 0, messages: [] });
+    const conversation = await asOwner(store, 'get_conversation', { messageId: OLD });
+    expect(conversation).toMatchObject({ key: OLD, count: 0, messages: [] });
   });
 });
 
