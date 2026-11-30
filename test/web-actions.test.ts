@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup.js';
-import type { IncomingMessage } from 'node:http';
-import { Readable } from 'node:stream';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { AttachmentTooLargeError, MailActionError, type LiveMessage } from '../src/imap/client.js';
@@ -11,27 +9,21 @@ import { AssistantError } from '../src/services/assistant.js';
 import { StateStore } from '../src/services/state.js';
 import { SendError, type OutgoingMail, type SentMail } from '../src/smtp.js';
 import { forgetLive, forgetSends, resetAssistantBudget, type WebBackend } from '../src/web-actions.js';
-import { credentialMark, localHost, secretEquals, tokenMatches } from '../src/web-http.js';
-import { liveHub } from '../src/web-live.js';
-import { routeWeb, SESSION_COOKIE, type WebResponse } from '../src/web.js';
-import { STRINGS } from '../src/web-strings.js';
+import { credentialMark, secretEquals, tokenMatches, type WebResponse } from '../src/web-http.js';
+import {
+  agentEnv, asOwner, callAction, READ_CREDENTIAL as READ, refusalOf, WRITE_CREDENTIAL as WRITE, type ActionCall,
+} from './helpers.js';
+import { invoke } from '../src/ops/gate.js';
 
-const READ = 'read-token';
-const WRITE = 'write-token';
-
-function request(options: {
-  method?: string; url?: string; headers?: Record<string, string>; body?: unknown; as?: 'read' | 'write' | 'none';
-} = {}): IncomingMessage {
-  const payload = options.body === undefined ? '' : typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
-  const stream = Readable.from(payload ? [Buffer.from(payload)] : []);
-  const as = options.as ?? 'write';
-  const cookie = as === 'none' ? {} : { cookie: `${SESSION_COOKIE}=${as === 'write' ? WRITE : READ}` };
-  return Object.assign(stream, {
-    method: options.method ?? 'GET',
-    url: options.url ?? '/',
-    headers: { ...cookie, ...(options.headers ?? {}) },
-  }) as unknown as IncomingMessage;
-}
+/**
+ * The action layer: what marks, files, sends and reads behind the operations
+ * (web-actions.ts). It answers in the shape of an HTTP response, and is
+ * called here by the path each handler answers to, with a context that says
+ * what the caller's session may do. Who the caller is, and what it is
+ * granted, is settled before this layer runs: test/site.test.ts and
+ * test/ops-gate.test.ts are where that is gone through. What only reads is
+ * asked through the gate as the owner, by the operation that reads it now.
+ */
 
 function seeded(): StateStore {
   const state = new StateStore(':memory:');
@@ -130,27 +122,28 @@ function backend(overrides: Partial<WebBackend> = {}): { calls: Calls; backend: 
   };
 }
 
-const url = (path: string): URL => new URL(path, 'http://127.0.0.1:8410');
+type CallOptions = Omit<ActionCall, 'backend' | 'client'>;
 
-let clientSeq = 0;
-/** Each call gets its own client name, so one test's rate budget never reaches another. */
+/** One call of the action layer. Each gets its own client name, so one test's rate budget never reaches another. */
 async function call(
-  store: StateStore, path: string, options: Parameters<typeof request>[0] = {}, fake = backend(), client?: string,
+  store: StateStore, path: string, options: CallOptions = {}, fake = backend(), client?: string,
 ): Promise<{ answer: WebResponse; json: Record<string, unknown> }> {
-  clientSeq += 1;
-  // Work that outlasts a request opens a handle of its own. Here that is the
-  // same in-memory database, behind a view whose close() closes nothing.
-  const late = (): StateStore => Object.create(store, { close: { value: () => undefined } }) as StateStore;
-  const answer = await routeWeb(
-    request({ ...options, url: path }), url(path), READ, store, client ?? `client-${clientSeq}`,
-    { writeToken: WRITE, backend: { openStore: late, ...fake.backend } },
-  );
-  let json: Record<string, unknown> = {};
-  try { json = JSON.parse(String(answer.body)) as Record<string, unknown>; } catch { /* not JSON */ }
-  return { answer, json };
+  const as = options.as ?? 'write';
+  return callAction(store, path, {
+    // A device's notifications are tied to a mark of the credential its session held.
+    credential: credentialMark(as === 'write' ? WRITE : READ), ...options, as, backend: fake.backend, ...(client ? { client } : {}),
+  });
 }
-const post = (store: StateStore, path: string, body: unknown, options: Parameters<typeof request>[0] = {}, fake = backend(), client?: string) =>
+const post = (store: StateStore, path: string, body: unknown, options: CallOptions = {}, fake = backend(), client?: string) =>
   call(store, path, { method: 'POST', body, ...options }, fake, client);
+
+/** The queue as the owner is given it: what is open, what was dealt with lately, what is put off. */
+const queue = (store: StateStore): Promise<Record<string, unknown>> =>
+  asOwner(store, 'needs_you', { limit: 50, includeDone: true, includeSnoozed: true });
+
+/** One message read live from its mailbox, as the owner's reader asks for it. */
+const read = (store: StateStore, messageId: string, fake = backend(), fresh = false): Promise<Record<string, unknown>> =>
+  asOwner(store, 'read_message', { messageId, html: true, fresh }, { backend: fake.backend });
 
 beforeEach(() => {
   forgetLive();
@@ -163,37 +156,7 @@ beforeEach(() => {
 });
 
 describe('what a session may do', () => {
-  it('lets either token sign in, and tells the page which kind of session it got', async () => {
-    const store = seeded();
-    for (const [token, writable] of [[READ, false], [WRITE, true]] as const) {
-      const signIn = await routeWeb(
-        request({ method: 'POST', url: '/auth', body: `token=${token}`, as: 'none' }), url('/auth'), READ, store, `signin-${token}`,
-        { writeToken: WRITE },
-      );
-      expect(signIn.status).toBe(303);
-      expect(signIn.cookie).toContain(`${SESSION_COOKIE}=${token}`);
-      const summary = await call(store, '/api/summary', { as: writable ? 'write' : 'read' });
-      expect(summary.json['session']).toMatchObject({ writable, writeConfigured: true, auth: true });
-    }
-    const refused = await routeWeb(
-      request({ method: 'POST', url: '/auth', body: 'token=neither', as: 'none' }), url('/auth'), READ, store, 'signin-wrong',
-      { writeToken: WRITE },
-    );
-    expect(refused.status).toBe(401);
-  });
-
-  it('never treats an empty write token as a credential', async () => {
-    // With no write token configured nothing may write, whatever is presented.
-    const store = seeded();
-    const answer = await routeWeb(
-      request({ method: 'POST', url: '/api/action', body: { key: 'k1', action: 'archive' }, headers: { cookie: `${SESSION_COOKIE}=${READ}` } }),
-      url('/api/action'), READ, store, 'no-write', { backend: backend().backend },
-    );
-    expect(answer.status).toBe(403);
-    expect(JSON.parse(String(answer.body))).toMatchObject({ code: 'readOnly' });
-  });
-
-  it('keeps the read token away from everything that changes a mailbox, sends mail or teaches triage', async () => {
+  it('keeps a read session away from everything that changes a mailbox, sends mail or teaches triage', async () => {
     const store = seeded();
     const fake = backend();
     for (const [path, body] of [
@@ -212,30 +175,6 @@ describe('what a session may do', () => {
     expect(store.feedbackSummary()).toEqual({});
   });
 
-  it('refuses a POST another site started, whatever cookie came with it', async () => {
-    const store = seeded();
-    const fake = backend();
-    const crossSite = await post(store, '/api/handled', { key: 'k1' }, { headers: { 'sec-fetch-site': 'cross-site' } }, fake);
-    expect(crossSite.answer.status).toBe(403);
-    expect(crossSite.json['code']).toBe('crossSite');
-    const foreignOrigin = await post(store, '/api/handled', { key: 'k1' }, { headers: { origin: 'https://evil.example', host: 'mail.example' } }, fake);
-    expect(foreignOrigin.answer.status).toBe(403);
-    expect(store.getMail('k1')?.handledAt).toBeNull();
-    const sameOrigin = await post(store, '/api/handled', { key: 'k1' }, { headers: { 'sec-fetch-site': 'same-origin' } }, fake);
-    expect(sameOrigin.answer.status).toBe(200);
-  });
-
-  it('does not sign a browser in from another site’s form', async () => {
-    // Otherwise a page elsewhere could swap a write session for a read one.
-    const store = seeded();
-    const answer = await routeWeb(
-      request({ method: 'POST', url: '/auth', body: `token=${READ}`, as: 'none', headers: { 'sec-fetch-site': 'cross-site' } }),
-      url('/auth'), READ, store, 'signin-cross', { writeToken: WRITE },
-    );
-    expect(answer.status).toBe(403);
-    expect(answer.cookie).toBeUndefined();
-  });
-
   it('compares tokens without ever throwing, whatever bytes are presented', () => {
     // Same length as a string, different length as bytes: this used to throw.
     expect(tokenMatches('abcd', 'ab\u00e9d')).toBe(false);
@@ -246,69 +185,12 @@ describe('what a session may do', () => {
     expect(tokenMatches('token', '')).toBe(false);
     expect(secretEquals('', '')).toBe(true);
   });
-
-  it('answers only to this machine’s names while no token is set', async () => {
-    const store = seeded();
-    const open = (host: string | undefined, path = '/api/summary'): Promise<WebResponse> => routeWeb(
-      request({ url: path, as: 'none', ...(host ? { headers: { host } } : {}) }), url(path), '', store, 'rebind', { backend: backend().backend },
-    );
-    for (const host of ['localhost:8410', '127.0.0.1:8410', '127.0.0.1', '[::1]:8410', 'mail.localhost', undefined]) {
-      expect((await open(host)).status, String(host)).toBe(200);
-    }
-    // A page on another site that pointed its own name at 127.0.0.1.
-    for (const host of ['evil.example', 'evil.example:8410', '127.0.0.1.evil.example', 'localhost.evil.example', '192.168.1.5:8410']) {
-      const answer = await open(host);
-      expect(answer.status, host).toBe(421);
-      expect(String(answer.body), host).not.toContain('subject');
-      expect((await open(host, '/')).status, host).toBe(421);
-    }
-    process.env.MCP_ALLOWED_HOSTS = 'mail.example.org, other.example';
-    expect((await open('mail.example.org')).status).toBe(200);
-    expect((await open('Mail.Example.org:443')).status).toBe(200);
-    expect((await open('evil.example')).status).toBe(421);
-    expect(localHost('evil.example', '')).toBe(false);
-    // With a token the name does not matter: the credential is what is checked.
-    const withToken = await call(store, '/api/summary', { as: 'read', headers: { host: 'mail.example.org' } });
-    expect(withToken.answer.status).toBe(200);
-  });
-
-  it('is not an image, a stylesheet or a frame for any document, a message included', async () => {
-    // A message shown with its remote images can name this server as one.
-    const store = seeded();
-    for (const dest of ['image', 'style', 'script', 'iframe', 'audio', 'font']) {
-      for (const path of ['/api/events', '/api/message?live=true&id=k1', '/api/summary', '/api/push/key']) {
-        const { answer, json } = await call(store, path, { headers: { 'sec-fetch-dest': dest } });
-        expect(answer.status, `${dest} ${path}`).toBe(403);
-        expect(json['code']).toBe('embedded');
-      }
-    }
-    expect(liveHub.size).toBe(0);
-    // What the page itself does: a fetch, or a link to an attachment.
-    expect((await call(store, '/api/summary', { headers: { 'sec-fetch-dest': 'empty' } })).answer.status).toBe(200);
-    expect((await call(store, '/api/summary', { headers: { 'sec-fetch-dest': 'document' } })).answer.status).toBe(200);
-    // The frame a message is drawn in is a frame, and is not under /api.
-    expect((await call(store, '/mail-frame', { headers: { 'sec-fetch-dest': 'iframe' } })).answer.status).toBe(200);
-  });
-
-  it('signs out by ending the cookie', async () => {
-    const { answer } = await post(seeded(), '/auth/signout', {});
-    expect(answer.status).toBe(200);
-    expect(answer.cookie).toContain(`${SESSION_COOKIE}=;`);
-    expect(answer.cookie).toContain('Max-Age=0');
-  });
-
-  it('offers the sign-in form on its own address, for moving from reading to acting', async () => {
-    const { answer } = await call(seeded(), '/signin', { as: 'read' });
-    expect(answer.status).toBe(200);
-    expect(String(answer.body)).toContain('action="/auth"');
-    expect(String(answer.body)).toContain('administrator password');
-  });
 });
 
 describe('what needs the reader', () => {
   it('lists what was judged to matter and has not been dealt with', async () => {
     const store = seeded();
-    const { json } = await call(store, '/api/attention', { as: 'read' });
+    const json = await queue(store);
     expect(json['count']).toBe(2);
     expect((json['mail'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey).sort()).toEqual(['k1', 'k3']);
     expect((json['mail'] as Array<Record<string, unknown>>)[0]).toHaveProperty('link');
@@ -316,24 +198,24 @@ describe('what needs the reader', () => {
 
   it('keeps the way back: what was dealt with lately is listed with the queue, and returns to it', async () => {
     const store = seeded();
-    expect((await call(store, '/api/attention', { as: 'read' })).json['done']).toEqual([]);
+    expect((await queue(store))['recentlyDone']).toEqual([]);
     await post(store, '/api/handled', { key: 'k1' });
     // k2 was never in the queue (not notified, not critical): filed away, it would not come back to it.
     await post(store, '/api/action', { key: 'k2', action: 'archive' });
 
-    const { json } = await call(store, '/api/attention', { as: 'read' });
+    const json = await queue(store);
     expect(json['count']).toBe(1);
     expect((json['mail'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey)).toEqual(['k3']);
-    const done = json['done'] as Array<Record<string, unknown>>;
+    const done = json['recentlyDone'] as Array<Record<string, unknown>>;
     expect(done.map((m) => m['dedupKey']).sort()).toEqual(['k1', 'k2']);
     expect(done.find((m) => m['dedupKey'] === 'k1')).toMatchObject({ queued: true, handledAt: expect.any(String) });
     expect(done.find((m) => m['dedupKey'] === 'k2')).toMatchObject({ queued: false, folder: 'Archive' });
     expect(done[0]).toHaveProperty('link');
 
     await post(store, '/api/handled', { key: 'k1', handled: false });
-    const after = (await call(store, '/api/attention', { as: 'read' })).json;
+    const after = await queue(store);
     expect((after['mail'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey).sort()).toEqual(['k1', 'k3']);
-    expect((after['done'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey)).toEqual(['k2']);
+    expect((after['recentlyDone'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey)).toEqual(['k2']);
   });
 
   it('records "not important" against the message pressed, whatever its Message-ID spells', async () => {
@@ -359,30 +241,23 @@ describe('what needs the reader', () => {
     expect(store.listMcpAudit(10).map((event) => event.action)).toEqual(expect.arrayContaining(['web:handled', 'web:unhandled']));
   });
 
-  it('keeps that from the read token once a write token exists', async () => {
+  it('keeps that from a read session that may not mark', async () => {
     // The queue is shared: what one reader ticks off is gone for everyone.
     const store = seeded();
     const refused = await post(store, '/api/handled', { key: 'k1' }, { as: 'read' });
     expect(refused.answer.status).toBe(403);
     expect(refused.json['code']).toBe('readOnly');
     expect(store.getMail('k1')?.handledAt).toBeNull();
-    expect((await call(store, '/api/summary', { as: 'read' })).json['session']).toMatchObject({ canMark: false });
-    expect((await call(store, '/api/summary', { as: 'write' })).json['session']).toMatchObject({ canMark: true });
   });
 
-  it('lets the only credential keep the page’s books where no write token is set, without touching the mailbox', async () => {
+  it('lets a read session that may mark keep the queue’s books, without touching the mailbox', async () => {
     const store = seeded();
     const fake = backend();
-    const single = (path: string, options: Parameters<typeof request>[0]): Promise<WebResponse> => routeWeb(
-      request({ ...options, url: path, headers: { cookie: `${SESSION_COOKIE}=${READ}` } }), url(path), READ, store, 'single', { backend: fake.backend },
-    );
-    const done = await single('/api/handled', { method: 'POST', body: { key: 'k1' } });
-    expect(done.status).toBe(200);
+    const done = await post(store, '/api/handled', { key: 'k1' }, { as: 'read', mayMark: true }, fake, 'single');
+    expect(done.answer.status).toBe(200);
     expect(store.getMail('k1')?.handledAt).toBeTruthy();
     await new Promise((resolve) => setImmediate(resolve));
     expect(fake.calls.act).toHaveLength(0);
-    const summary = JSON.parse(String((await single('/api/summary', {})).body)) as { session: Record<string, unknown> };
-    expect(summary.session).toMatchObject({ canMark: true, writable: false, writeConfigured: false });
   });
 
   it('puts a message off until a time, lists it with the queue soonest first, and brings it back', async () => {
@@ -398,10 +273,10 @@ describe('what needs the reader', () => {
     expect(put.json['row']).toHaveProperty('link');
     expect((await post(store, '/api/snooze', { key: 'k3', until: offset }, {}, fake)).json).toMatchObject({ snoozedUntil: sooner.toISOString() });
 
-    const queue = (await call(store, '/api/attention', { as: 'read' })).json;
-    expect(queue['count']).toBe(0);
-    expect(queue['mail']).toEqual([]);
-    const later = queue['snoozed'] as Array<Record<string, unknown>>;
+    const waiting = await queue(store);
+    expect(waiting['count']).toBe(0);
+    expect(waiting['mail']).toEqual([]);
+    const later = waiting['snoozed'] as Array<Record<string, unknown>>;
     expect(later.map((m) => [m['dedupKey'], m['snoozedUntil']])).toEqual([['k3', sooner.toISOString()], ['k1', tomorrow.toISOString()]]);
     expect(later[0]).toHaveProperty('link');
 
@@ -437,12 +312,9 @@ describe('what needs the reader', () => {
     expect(refused.answer.status).toBe(403);
     expect(refused.json['code']).toBe('readOnly');
     expect(store.getMail('k1')?.snoozedUntil).toBeNull();
-    // Where no write token is set, the one credential keeps the queue's books, this included.
-    const single = await routeWeb(
-      request({ method: 'POST', url: '/api/snooze', body: { key: 'k1', until }, headers: { cookie: `${SESSION_COOKIE}=${READ}` } }),
-      url('/api/snooze'), READ, store, 'single', { backend: backend().backend },
-    );
-    expect(single.status).toBe(200);
+    // A read session that may mark keeps the queue's books, this included.
+    const single = await post(store, '/api/snooze', { key: 'k1', until }, { as: 'read', mayMark: true });
+    expect(single.answer.status).toBe(200);
     expect(store.getMail('k1')?.snoozedUntil).toBe(until);
   });
 
@@ -456,9 +328,9 @@ describe('what needs the reader', () => {
     expect(back.answer.status).toBe(200);
     expect(back.json).toMatchObject({ key: 'k2', inQueue: true, handledAt: null });
     expect(Date.parse(String(back.json['snoozedUntil']))).toBeLessThanOrEqual(Date.now());
-    const queue = (await call(store, '/api/attention', { as: 'read' })).json;
-    expect((queue['mail'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey)).toContain('k2');
-    expect(queue['snoozed']).toEqual([]);
+    const now = await queue(store);
+    expect((now['mail'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey)).toContain('k2');
+    expect(now['snoozed']).toEqual([]);
     expect(store.listMcpAudit(10).map((event) => event.action)).toEqual(expect.arrayContaining(['web:snooze', 'web:wake']));
     // Taking the reminder away is still there for the message that never had one: k2 is then only in the list.
     expect((await post(store, '/api/snooze', { key: 'k2', until: null }, {}, fake)).json).toMatchObject({ inQueue: false });
@@ -474,7 +346,7 @@ describe('what needs the reader', () => {
     (store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db
       .prepare('UPDATE seen SET snoozed_until = ? WHERE dedup_key = ?').run(new Date(Date.now() - 20 * 60_000).toISOString(), 'k2');
     const queued = async (): Promise<string[]> =>
-      ((await call(store, '/api/attention', { as: 'read' })).json['mail'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey);
+      ((await queue(store))['mail'] as Array<{ dedupKey: string }>).map((m) => m.dedupKey);
     expect(await queued()).toContain('k2');
     // Remind me, Later today; then Undo, which for a time that has come sends "now", as the page does.
     await post(store, '/api/snooze', { key: 'k2', until: new Date(Date.now() + 3 * 3_600_000).toISOString() }, {}, fake);
@@ -507,16 +379,18 @@ describe('remembering where a message is in its mailbox', () => {
   it('learns the place the first time a message is read, and passes it to every lookup after', async () => {
     const store = seeded();
     const fake = backend({ read: async (_account, _id, hint) => { fake.calls.readHints.push(hint); return live({ uid: 17, uidValidity: '9' }); } });
-    const first = await call(store, '/api/message?live=true&id=k1', {}, fake);
-    expect(first.answer.status).toBe(200);
+    const first = await read(store, 'k1', fake);
+    expect(first).toMatchObject({ key: 'k1', stored: true, folder: 'INBOX' });
     // Nothing was known, so only the folder could be said, and whose message it is.
     expect(fake.calls.readHints).toEqual([{ folder: 'INBOX', sender: 'billing@vendor.com' }]);
     expect(store.placeOf('k1')).toEqual({ uid: 17, uidValidity: '9' });
-    // Where the message sits is the server's business: the page is not sent it.
-    expect(first.json).not.toHaveProperty('uid');
-    expect(first.json).not.toHaveProperty('uidValidity');
+    // Where the message sits is the server's business: no caller is sent it, with the message or with its record.
+    for (const said of [first, first['record'] as Record<string, unknown>]) {
+      expect(said).not.toHaveProperty('uid');
+      expect(said).not.toHaveProperty('uidValidity');
+    }
 
-    await call(store, '/api/message?live=true&fresh=true&id=k1', {}, fake);
+    await read(store, 'k1', fake, true);
     expect(fake.calls.readHints[1]).toEqual({ folder: 'INBOX', uid: 17, uidValidity: '9', sender: 'billing@vendor.com' });
     await post(store, '/api/action', { key: 'k1', action: 'star' }, {}, fake);
     expect(fake.calls.actHints).toEqual([{ folder: 'INBOX', uid: 17, uidValidity: '9', sender: 'billing@vendor.com' }]);
@@ -525,7 +399,7 @@ describe('remembering where a message is in its mailbox', () => {
   it('does not note a place in a folder the record does not say the message is in', async () => {
     const store = seeded();
     const fake = backend({ read: async () => live({ folder: 'Archive', uid: 3, uidValidity: '2' }) });
-    await call(store, '/api/message?live=true&id=k1', {}, fake);
+    await read(store, 'k1', fake);
     expect(store.placeOf('k1')).toBeUndefined();
   });
 
@@ -710,33 +584,44 @@ describe('reading a message as it was written', () => {
   it('reads the mailbox once and answers again from memory', async () => {
     const store = seeded();
     const fake = backend();
-    const first = await call(store, '/api/message?live=true&id=k1', {}, fake);
-    expect(first.answer.status).toBe(200);
-    expect(first.answer.cacheControl).toBe('no-store');
-    expect(first.json).toMatchObject({
-      html: '<p>Hello</p>', text: 'Hello', body: 'Hello', auth: { result: 'pass', signedBy: 'vendor.com' },
-      flags: { seen: false }, liveFolder: 'INBOX',
+    const first = await read(store, 'k1', fake);
+    expect(first).toMatchObject({
+      html: '<p>Hello</p>', text: 'Hello', senderAuthentication: { result: 'pass', signedBy: 'vendor.com' },
+      flags: { seen: false }, folder: 'INBOX',
     });
-    await call(store, '/api/message?live=true&id=k1', {}, fake);
+    await read(store, 'k1', fake);
     expect(fake.calls.read).toHaveLength(1);
     // A retry asks the mailbox again.
-    await call(store, '/api/message?live=true&fresh=true&id=k1', {}, fake);
+    await read(store, 'k1', fake, true);
     expect(fake.calls.read).toHaveLength(2);
+  });
+
+  it('gives the sender’s markup only to a caller that asks for it', async () => {
+    const store = seeded();
+    const fake = backend();
+    const plain = await asOwner(store, 'read_message', { messageId: 'k1' }, { backend: fake.backend });
+    expect(plain).toMatchObject({ text: 'Hello', hasHtml: true });
+    expect(plain).not.toHaveProperty('html');
+    expect(await read(store, 'k1', fake)).toMatchObject({ html: '<p>Hello</p>', htmlOmitted: false, inlineImages: 0 });
   });
 
   it('says a provider is not answering in words of its own, not as a fault in the message', async () => {
     const store = seeded();
     const down = backend({ read: async () => { throw new MailboxUnreachableError('the mail server did not complete the sign-in in time | ETIMEDOUT'); } });
-    const read = await call(store, '/api/message?live=true&id=k1', {}, down);
-    expect(read.answer.status).toBe(503);
-    expect(read.json).toEqual({ error: 'the mail provider is not answering right now', code: 'mailboxUnreachable' });
-    expect(read.answer.headers?.['retry-after']).toBe('15');
+    // The action layer's own words, where the composer reads a message it is about to answer.
+    const reply = await call(store, '/api/reply?key=k1', {}, down);
+    expect(reply.answer.status).toBe(503);
+    expect(reply.json).toEqual({ error: 'the mail provider is not answering right now', code: 'mailboxUnreachable' });
+    expect(reply.answer.headers?.['retry-after']).toBe('15');
     // Nothing about sockets or timeouts reaches the reader.
-    expect(JSON.stringify(read.json)).not.toMatch(/ETIMEDOUT|sign-in/);
-    expect((await call(store, '/api/reply?key=k1', {}, down)).json['code']).toBe('mailboxUnreachable');
+    expect(JSON.stringify(reply.json)).not.toMatch(/ETIMEDOUT|sign-in/);
+    // The reader is told by a code that says the mailbox, not the message, is what failed.
+    forgetLive();
+    expect(await refusalOf(read(store, 'k1', down))).toMatchObject({ code: 'MAILBOX_UNAVAILABLE' });
     // Any other failure keeps its own code and says what happened.
+    forgetLive();
     const broken = backend({ read: async () => { throw new Error('Mailbox is locked'); } });
-    const other = await call(store, '/api/message?live=true&fresh=true&id=k1', {}, broken);
+    const other = await call(store, '/api/reply?key=k1', {}, broken);
     expect(other.answer.status).toBe(502);
     expect(other.json).toMatchObject({ code: 'readFailed', detail: expect.stringContaining('Mailbox is locked') });
   });
@@ -757,9 +642,6 @@ describe('reading a message as it was written', () => {
     const results = batch.json['results'] as Array<{ code: string; error: string }>;
     expect(results.map((result) => result.code)).toEqual(['mailboxUnreachable', 'mailboxUnreachable']);
     expect(JSON.stringify(results)).not.toMatch(/ECONNREFUSED/);
-    // The page has words for it in each language.
-    expect(STRINGS.en['error.mailboxUnreachable']).toBeTruthy();
-    expect(STRINGS['zh-CN']['error.mailboxUnreachable']).toBeTruthy();
   });
 
   it('does not queue a fresh read behind one that hung', async () => {
@@ -768,11 +650,11 @@ describe('reading a message as it was written', () => {
     const live: LiveMessage = { readable: readable(), folder: 'INBOX', flags: { seen: false, flagged: false, answered: false } };
     // The first read never comes back; the mailbox is fine after that.
     const fake = backend({ read: () => { reads += 1; return reads === 1 ? new Promise<LiveMessage>(() => undefined) : Promise.resolve(live); } });
-    void call(store, '/api/message?live=true&id=k1', {}, fake);
+    void read(store, 'k1', fake);
     await new Promise((resolve) => setImmediate(resolve));
     expect(reads).toBe(1);
-    const retried = await call(store, '/api/message?live=true&fresh=true&id=k1', {}, fake);
-    expect(retried.answer.status).toBe(200);
+    const retried = await read(store, 'k1', fake, true);
+    expect(retried).toMatchObject({ text: 'Hello' });
     expect(reads).toBe(2);
     // And what the retry fetched is kept, so the reply that follows does not read again.
     expect((await call(store, '/api/reply?key=k1', {}, fake)).answer.status).toBe(200);
@@ -782,32 +664,17 @@ describe('reading a message as it was written', () => {
   it('forgets its copy once the message has been changed', async () => {
     const store = seeded();
     const fake = backend();
-    await call(store, '/api/message?live=true&id=k1', {}, fake);
+    await read(store, 'k1', fake);
     await post(store, '/api/action', { key: 'k1', action: 'star' }, {}, fake);
-    await call(store, '/api/message?live=true&id=k1', {}, fake);
+    await read(store, 'k1', fake);
     expect(fake.calls.read).toHaveLength(2);
   });
 
   it('says so when the message is no longer where it was filed', async () => {
-    const { answer, json } = await call(seeded(), '/api/message?live=true&id=k1', {}, backend({ read: async () => undefined }));
-    expect(answer.status).toBe(404);
-    expect(json['code']).toBe('notInMailbox');
-  });
-
-  it('serves the frame a message is shown in under a policy in which nothing runs', async () => {
-    const store = seeded();
-    const plain = await call(store, '/mail-frame');
-    const policy = plain.answer.headers?.['content-security-policy'] ?? '';
-    expect(policy).toContain("default-src 'none'");
-    expect(policy).toContain('sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox');
-    expect(policy).not.toContain('allow-scripts');
-    expect(policy).not.toContain('allow-forms');
-    expect(policy).toContain('img-src data:;');
-    expect(String(plain.answer.body)).not.toContain('<script');
-    // Remote images load only in the frame the reader asked them for.
-    const withImages = await call(store, '/mail-frame?images=1');
-    expect(withImages.answer.headers?.['content-security-policy']).toContain('img-src data: https: http:;');
-    expect((await call(store, '/mail-frame', { as: 'none' })).answer.status).toBe(401);
+    const refused = await refusalOf(read(seeded(), 'k1', backend({ read: async () => undefined })));
+    expect(refused).toMatchObject({ code: 'NOT_FOUND', message: 'the message is no longer where it was filed' });
+    // What was stored about it is still there to read.
+    expect(refused.hint).toContain('get_mail');
   });
 });
 
@@ -1015,11 +882,12 @@ describe('signatures', () => {
     expect(store.listMcpAudit(5).find((row) => row.action === 'web:signature')).toMatchObject({ success: true, target: 'me@qq.com' });
     expect(JSON.stringify(store.listMcpAudit(10))).not.toContain('Alex');
 
-    const write = await call(store, '/api/summary');
-    expect(write.json['accounts']).toEqual([expect.objectContaining({ address: 'me@qq.com', signature: 'Alex Lin\nMailsift Ltd' })]);
-    expect(write.json['limits']).toEqual({ attachmentBytes: 20 * 1024 * 1024, attachmentFiles: 20, signatureChars: 2000 });
-    const read = await call(store, '/api/summary', { as: 'read' });
-    expect((read.json['accounts'] as Array<Record<string, unknown>>)[0]).not.toHaveProperty('signature');
+    const mine = await asOwner(store, 'overview');
+    expect(mine['accounts']).toEqual([expect.objectContaining({ address: 'me@qq.com', signature: 'Alex Lin\nMailsift Ltd' })]);
+    expect(mine['limits']).toEqual({ attachmentBytes: 20 * 1024 * 1024, attachmentFiles: 20, signatureChars: 2000 });
+    // A caller whose sending does not stand is not shown what goes under a letter.
+    const theirs = await invoke(agentEnv(store, 'reader', {}), 'overview', {}) as Record<string, unknown>;
+    expect((theirs['accounts'] as Array<Record<string, unknown>>)[0]).not.toHaveProperty('signature');
 
     // An answer carries the signature of the mailbox it leaves from, to the session that may send it.
     expect((await call(store, '/api/reply?key=k1')).json['signature']).toBe('Alex Lin\nMailsift Ltd');
@@ -1028,7 +896,7 @@ describe('signatures', () => {
     // Empty text removes it.
     expect((await post(store, '/api/signature', { account: 'me@qq.com', text: ' \n\t' })).json).toEqual({ account: 'me@qq.com', signature: '' });
     expect(store.getMeta('signature:me@qq.com')).toBeUndefined();
-    expect((await call(store, '/api/summary')).json['accounts']).toEqual([expect.objectContaining({ signature: '' })]);
+    expect((await asOwner(store, 'overview'))['accounts']).toEqual([expect.objectContaining({ signature: '' })]);
   });
 
   it('refuses a read session, an unknown mailbox, and a signature longer than a signature', async () => {
@@ -1455,13 +1323,6 @@ describe('forwarding', () => {
     } finally {
       vi.useRealTimers();
     }
-    // The page words each for what it is, and asks nobody to remove a file it cannot name.
-    for (const lang of ['en', 'zh-CN'] as const) {
-      expect(STRINGS[lang]['error.forward_original_gone']).toBeTruthy();
-      expect(STRINGS[lang]['error.forward_original_unavailable']).toBeTruthy();
-    }
-    expect(STRINGS.en['error.forward_original_gone']).not.toMatch(/remove it|try again/i);
-    expect(STRINGS.en['error.forward_original_unavailable']).not.toMatch(/remove it/i);
   });
 
   it('counts only an image its body shows as a picture of the body: a PDF or a photo sent inline, as Apple Mail sends them, is a file', async () => {
@@ -1523,7 +1384,6 @@ describe('forwarding', () => {
     expect(refused.json).toMatchObject({ code: 'forward_attachment_container', file: 'Quarterly.pdf' });
     expect(fake.calls.fetched.map((entry) => entry.partId)).not.toContain('2');
     expect(fake.calls.sent).toEqual([]);
-    expect(STRINGS['zh-CN']['error.forward_attachment_container']).toContain('{file}');
   });
 
   it('does not count a forward to nobody but the owner\'s own mailboxes as dealing with the original', async () => {
@@ -1627,8 +1487,6 @@ describe('what the assistant costs', () => {
       expect(empty.answer.status).toBe(400);
       expect(empty.json['code']).toBe('draftNeedsLine');
     }
-    expect(STRINGS.en['error.draftNeedsLine']).toMatch(/line/);
-    expect(STRINGS['zh-CN']['error.draftNeedsLine']).toBeTruthy();
     // None of that was a model call: the one the day allows is still there.
     expect((await post(store, '/api/draft', { instruction: 'say yes', subject: 'Lunch' }, { as: 'write' }, fake, 'drafter')).answer.status).toBe(200);
     expect(fake.calls.drafted).toHaveLength(1);
@@ -1775,93 +1633,7 @@ describe('notifications to a device', () => {
     process.env.WEB_PUSH_ENABLED = 'false';
     const store = seeded();
     expect((await call(store, '/api/push/key')).answer.status).toBe(404);
-    expect((await call(store, '/api/summary')).json['session']).toMatchObject({ push: false });
-  });
-});
-
-describe('the live line', () => {
-  it('answers with a stream that greets its listener', async () => {
-    const { answer } = await call(seeded(), '/api/events', { as: 'read' });
-    expect(answer.status).toBe(200);
-    expect(answer.contentType).toContain('text/event-stream');
-    expect(answer.cacheControl).toContain('no-store');
-    expect(answer.headers?.['x-accel-buffering']).toBe('no');
-    const written: string[] = [];
-    let close: () => void = () => undefined;
-    process.env.STATE_DB_PATH = ':memory:';
-    answer.stream?.({ write: (chunk) => { written.push(chunk); }, onClose: (listener) => { close = listener; }, close: () => undefined });
-    expect(written.join('')).toContain('event: hello');
-    close();
-    expect((await call(seeded(), '/api/events', { as: 'none' })).answer.status).toBe(401);
-  });
-
-  it('refuses outright when there is no room, rather than holding a silent request open', async () => {
-    process.env.STATE_DB_PATH = ':memory:';
-    const store = seeded();
-    const closers: Array<() => void> = [];
-    const open = async (client: string): Promise<WebResponse> => {
-      const { answer } = await call(store, '/api/events', { as: 'read' }, backend(), client);
-      answer.stream?.({ write: () => undefined, onClose: (listener) => { closers.push(listener); }, close: () => undefined });
-      return answer;
-    };
-    try {
-      // One browser may hold a dozen; the thirteenth is told no, with a status a page can act on.
-      for (let n = 0; n < 12; n += 1) expect((await open('one-browser')).status).toBe(200);
-      const over = await call(store, '/api/events', { as: 'read' }, backend(), 'one-browser');
-      expect(over.answer.status).toBe(503);
-      expect(over.answer.stream).toBeUndefined();
-      expect(over.answer.headers?.['retry-after']).toBe('120');
-      // Somebody else is not shut out by it.
-      expect((await open('another-browser')).status).toBe(200);
-    } finally {
-      for (const close of closers) close();
-    }
-    expect(liveHub.size).toBe(0);
-  });
-});
-
-describe('the page’s own protection', () => {
-  it('runs only the script that carries this response’s nonce, and loads nothing from elsewhere', async () => {
-    const { answer } = await call(seeded(), '/');
-    const policy = answer.headers?.['content-security-policy'] ?? '';
-    const nonce = /script-src 'nonce-([^']+)'/.exec(policy)?.[1];
-    expect(nonce).toBeTruthy();
-    const page = String(answer.body);
-    // Every script tag however it is cased: one written <SCRIPT> runs just the same,
-    // and has to be held to the same nonce.
-    const scripts = page.match(/<script[^>]*>/gi) ?? [];
-    expect(scripts.length).toBeGreaterThan(0);
-    for (const tag of scripts) expect(tag).toBe(`<script nonce="${nonce}">`);
-    expect(policy).toContain("default-src 'none'");
-    expect(policy).toContain("frame-ancestors 'none'");
-    expect(policy).toContain("connect-src 'self'");
-    expect(policy).not.toContain('unsafe-eval');
-    expect(answer.headers?.['x-frame-options']).toBe('DENY');
-    // A different nonce every time.
-    const again = await call(seeded(), '/');
-    expect(again.answer.headers?.['content-security-policy']).not.toBe(policy);
-  });
-
-  it('never lets a browser guess a content type, on any response', async () => {
-    const store = seeded();
-    for (const path of ['/', '/api/mail', '/sw.js', '/mail-frame', '/api/nothing']) {
-      expect((await call(store, path)).answer.headers?.['x-content-type-options'], path).toBe('nosniff');
-    }
-  });
-
-  it('keeps mail out of every cache', async () => {
-    const store = seeded();
-    for (const path of ['/api/mail', '/api/summary', '/api/attention', '/api/digest', '/api/message?id=k1']) {
-      expect((await call(store, path)).answer.cacheControl, path).toBe('no-store');
-    }
-  });
-
-  it('puts no backtick and no interpolation mark in the page script', async () => {
-    // The script is assembled from template literals; either would end one early.
-    const page = String((await call(seeded(), '/')).answer.body);
-    const script = page.slice(page.lastIndexOf('<script'), page.lastIndexOf('</script>'));
-    expect(script).not.toContain('`');
-    expect(script).not.toContain('${');
+    expect((await asOwner(store, 'overview'))['can']).toMatchObject({ push: false });
   });
 });
 
@@ -1907,10 +1679,8 @@ describe('the conversation and the owner\'s own mail', () => {
     expect(store.answerFromSent(['me@qq.com'])).toEqual([]);
     expect(store.getMail('t1')!.handledAt).toBeNull();
 
-    const conversation = await call(store, '/api/conversation?key=t1', { as: 'read' });
-    expect(conversation.answer.status).toBe(200);
-    expect(conversation.answer.cacheControl).toBe('no-store');
-    const messages = conversation.json['messages'] as Array<Record<string, unknown>>;
+    const conversation = await asOwner(store, 'get_conversation', { messageId: 't1' });
+    const messages = conversation['messages'] as Array<Record<string, unknown>>;
     expect(messages.map((m) => m['direction'])).toEqual(['in', 'out']);
     expect(messages[0]).toMatchObject({ dedupKey: 't1', current: true, summary: 'Ann asks about lunch.' });
     expect(messages[1]).toMatchObject({ excerpt: 'Thursday works.', text: 'Thursday works.', bcc: [{ address: 'boss@qq.com' }] });
@@ -1924,17 +1694,17 @@ describe('the conversation and the owner\'s own mail', () => {
     expect(store.sentCount()).toBe(0);
   });
 
-  it('serves the conversation to any session that may read, and nothing to one that may not', async () => {
+  it('gives the conversation to any caller that may read, an agent granted nothing included', async () => {
     const store = threaded();
-    expect((await call(store, '/api/conversation?key=t1', { as: 'none' })).answer.status).toBe(401);
-    expect((await call(store, '/api/conversation?key=t1', { as: 'write' })).answer.status).toBe(200);
-    expect((await call(store, '/api/conversation', { as: 'read' })).answer.status).toBe(400);
-    expect((await call(store, '/api/conversation?key=nothing-here', { as: 'read' })).json).toMatchObject({ code: 'notFound' });
-    const alone = await call(store, '/api/conversation?key=k1', { as: 'read' });
-    expect(alone.json).toMatchObject({ count: 1, omitted: 0 });
+    const reader = (args: Record<string, unknown>): Promise<unknown> => invoke(agentEnv(store, 'reader', {}), 'get_conversation', args);
+    expect(await reader({ messageId: 't1' })).toMatchObject({ key: 't1', count: 1 });
+    expect(await refusalOf(reader({}))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await refusalOf(reader({ messageId: 'nothing-here' }))).toMatchObject({ code: 'NOT_FOUND' });
+    const alone = await asOwner(store, 'get_conversation', { messageId: 'k1' });
+    expect(alone).toMatchObject({ count: 1, omitted: 0 });
   });
 
-  it('suggests addresses to a session that may read, bounded, and nothing for nothing typed', async () => {
+  it('suggests addresses to a caller that may read, bounded, and nothing for nothing typed', async () => {
     const store = threaded();
     for (let n = 0; n < 25; n += 1) {
       store.recordSent({
@@ -1943,10 +1713,12 @@ describe('the conversation and the owner\'s own mail', () => {
         attachmentCount: 0, attachmentNames: [], source: 'poll',
       });
     }
-    expect((await call(store, '/api/contacts?q=team', { as: 'none' })).answer.status).toBe(401);
-    expect(((await call(store, '/api/contacts?q=team', { as: 'read' })).json['contacts'] as unknown[])).toHaveLength(8);
-    expect(((await call(store, '/api/contacts?q=team&limit=100', { as: 'read' })).json['contacts'] as unknown[])).toHaveLength(20);
-    expect((await call(store, '/api/contacts?q=%20%20', { as: 'read' })).json).toEqual({ contacts: [] });
-    expect((await call(store, '/api/contacts', { as: 'read' })).json).toEqual({ contacts: [] });
+    const reader = (args: Record<string, unknown>): Promise<unknown> => invoke(agentEnv(store, 'reader', {}), 'find_contacts', args);
+    expect(((await reader({ query: 'team' }) as Record<string, unknown>)['contacts'] as unknown[])).toHaveLength(8);
+    expect(((await reader({ query: 'team', limit: 20 }) as Record<string, unknown>)['contacts'] as unknown[])).toHaveLength(20);
+    // More than the most there is to give is refused, not quietly cut.
+    expect(await refusalOf(reader({ query: 'team', limit: 100 }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await reader({ query: '  ' })).toEqual({ query: '  ', contacts: [] });
+    expect(await refusalOf(reader({}))).toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 });
