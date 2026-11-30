@@ -746,13 +746,17 @@ body{min-height:100vh}
 .st-block-title{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-.01em}
 .st-block-about{margin:0;color:var(--muted);font-size:13.5px;line-height:1.5}
 .st-block-body{min-width:0}
-.st-block-body>.st-form{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:0 20px 14px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
-.st-block-body>.st-form.bare{background:none;border:0;border-radius:0;padding:0;box-shadow:none}
-.st-block-body>.st-form.bare>.st-foot{border-top:0;padding-top:4px}
-.st-block-body .st-field{grid-template-columns:200px minmax(0,1fr);column-gap:24px}
-.st-block-body>.st-form>.st-toggle{grid-template-columns:200px minmax(0,1fr);column-gap:24px}
+.st-block-body>.st-form{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:2px 20px 14px}
+.st-block-body>.st-form.bare{background:none;border:0;border-radius:0;padding:0}
+.st-block-body>.st-form.bare>.st-more{border-top:0;padding-top:0}
+.st-block-body>.st-form.bare .st-foot{padding-top:8px}
+/* A desk keeps the label beside its control; a phone stacks them, so the control gets the width. */
+@media(min-width:821px){
+  .st-block-body .st-field{grid-template-columns:200px minmax(0,1fr);column-gap:24px}
+  .st-block-body>.st-form>.st-toggle{grid-template-columns:200px minmax(0,1fr);column-gap:24px}
+}
 .st-block-body>.st-form>.st-field:first-child{border-top:0}
-.st-block-body .st-foot{border-top:1px solid var(--line);margin-top:4px;padding-top:12px}
+.st-block-body .st-foot{border-top:1px solid var(--line);padding-top:12px}
 /* The foot of a card: what happened and what changed on the left, the actions on the right. */
 .st-foot-note{display:flex;flex:1;flex-wrap:wrap;gap:0 10px;min-width:0;margin-right:auto}
 .st-changed{font-size:13px;color:var(--muted)}
@@ -804,15 +808,20 @@ body{min-height:100vh}
 .st-field>.st-help{grid-column:1}
 .st-help{margin:0;color:var(--muted);font-size:12.5px;line-height:1.5;max-width:62ch}
 .st-error{margin:0;color:var(--critical-text);font-size:12.5px}
+/* A control is a soft field, not a boxed outline: a quiet fill on the card, a ring when it has the focus. */
 .st-input,.st-field input[type=text],.st-field input[type=password],.st-field input[type=url],.st-field input[type=email],.st-field input[type=number],.st-field select,.st-field textarea{
-  width:100%;min-height:38px;padding:8px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;transition:border-color .12s}
-.st-field textarea{min-height:64px;resize:vertical;line-height:1.5}
-.st-field input:focus,.st-field select:focus,.st-field textarea:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
-.st-field.bad input,.st-field.bad select,.st-field.bad textarea{border-color:var(--critical)}
-@media(hover:hover){.st-field:not(.bad) input:hover,.st-field:not(.bad) select:hover,.st-field:not(.bad) textarea:hover{border-color:var(--muted)}}
-.st-field input::placeholder,.st-field textarea::placeholder{color:var(--muted);opacity:.75}
-.st-field input[inputmode=numeric]{max-width:128px;font-variant-numeric:tabular-nums}
-.st-field select{max-width:280px}
+  width:100%;min-height:40px;padding:9px 12px;border:1px solid transparent;border-radius:10px;background:var(--fill);color:var(--text);font:inherit;font-size:14px;
+  transition:border-color .12s,background-color .12s,box-shadow .12s}
+.st-field textarea{min-height:72px;resize:vertical;line-height:1.5;padding-top:10px}
+.st-field input:focus,.st-field select:focus,.st-field textarea:focus{outline:none;border-color:var(--accent);background-color:var(--surface);box-shadow:0 0 0 3px var(--accent-tint)}
+.st-field.bad input,.st-field.bad select,.st-field.bad textarea{border-color:var(--critical);background-color:var(--surface)}
+@media(hover:hover){.st-field:not(.bad) input:hover,.st-field:not(.bad) select:hover,.st-field:not(.bad) textarea:hover{border-color:var(--line-strong)}}
+.st-field input::placeholder,.st-field textarea::placeholder{color:var(--muted);opacity:.8}
+.st-field input[inputmode=numeric]{max-width:140px;font-variant-numeric:tabular-nums}
+/* The platform's select arrow is a second border of its own; one drawn chevron takes its place. */
+.st-field select{appearance:none;-webkit-appearance:none;max-width:280px;padding-right:34px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5L6 6.5l5-5' fill='none' stroke='%238b95a3' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center;background-size:12px 8px}
 .st-field[data-key=LLM_MODEL] input{max-width:320px}
 .st-row2{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:12px}
 .st-row2 .st-field{display:flex;flex-direction:column;gap:6px;padding:0;border-top:0}
@@ -862,24 +871,14 @@ body{min-height:100vh}
 .st-mb-note.ok{color:var(--ok)}.st-mb-note.bad{color:var(--critical-text)}
 .st-mb-actions{display:flex;align-items:center;gap:2px}
 .st-mb-actions .st-pill{margin-right:6px}
-.st-mb-actions .st-btn,.st-block .st-btn:not(.primary){min-height:32px;padding:4px 8px;border:0;background:none;color:var(--accent);font-size:13px;font-weight:600;border-radius:8px}
-@media(hover:hover){.st-mb-actions .st-btn:hover:not(:disabled),.st-block .st-btn:not(.primary):hover:not(:disabled){background:var(--fill)}}
+.st-mb-actions .st-btn{min-height:32px;padding:4px 8px;border:0;background:none;color:var(--accent);font-size:13px;font-weight:600;border-radius:8px}
+@media(hover:hover){.st-mb-actions .st-btn:hover:not(:disabled){background:var(--fill)}}
 [data-mailboxes]>button.st-btn{width:100%;margin-top:8px;min-height:40px;border:1px dashed var(--line-strong);border-radius:10px;background:none;color:var(--accent);font-weight:600}
 [data-mailboxes]>button.st-btn:hover:not(:disabled){border-color:var(--accent);background:none}
 .st-empty{color:var(--muted);font-size:14px;padding:16px 2px;border-bottom:1px solid var(--line);margin:0}
-/* Access: the administrator password is a row too, its actions where the controls start. */
-.st-block{display:flex;flex-direction:column;gap:10px;padding:16px 0;border-top:1px solid var(--line)}
-.st-block:first-of-type{display:grid;grid-template-columns:280px minmax(0,1fr);column-gap:32px;row-gap:10px;align-items:start;padding-top:14px}
-.st-block>h3{margin:0;font-size:14px;font-weight:500;line-height:20px}
-.st-block>.st-help{margin:0}
-.st-block:first-of-type>h3{grid-column:1;grid-row:1}
-.st-block:first-of-type>.st-help{grid-column:1;grid-row:2}
-.st-block:first-of-type>.st-inline{grid-column:2;grid-row:1;margin:0}
-.st-block:first-of-type>.st-form{grid-column:2}
-.st-block:first-of-type>.st-help:last-child{grid-column:1 / -1;grid-row:auto;max-width:72ch;margin-top:6px}
-.st-block>.st-help:last-child{margin-top:14px}
-.st-token{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:14px 0;border-top:1px solid var(--line)}
-.st-block>.st-field{margin-top:4px}
+/* A list row's actions: the quiet ones are links in the accent, the one that sets a channel up is a button. */
+.st-item-actions .st-btn:not(.primary){border-color:transparent;background:none;color:var(--accent)}
+@media(hover:hover){.st-item-actions .st-btn:not(.primary):hover:not(:disabled){background:var(--fill)}}
 .st-code{display:block;padding:9px 11px;border-radius:8px;background:var(--fill);font:13px/1.5 ui-monospace,"SF Mono",Menlo,monospace;word-break:break-all;user-select:all}
 .st-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .st-steps{display:flex;gap:6px;list-style:none;margin:0 0 28px;padding:0;counter-reset:step}
@@ -933,15 +932,15 @@ body{min-height:100vh}
   .st-field>.st-toggle{grid-template-columns:minmax(0,1fr) auto;column-gap:16px}
   .st-toggle .st-toggle-text{grid-column:1}
   .st-toggle input{grid-column:2;margin:2px 0 0}
-  .st-block:first-of-type{display:block}
-  .st-block:first-of-type>.st-inline{margin-top:10px}
   .st-dialog .st-field{grid-template-columns:minmax(0,1fr);row-gap:6px}
   .st-dialog .st-field>label{padding-top:0}
   .st-dialog .st-field>.st-help,.st-dialog .st-field>*:not(label):not(.st-help):not(.st-error){grid-column:1}
   /* A block's heading goes above its card; a row's actions drop under its text. */
   .st-block{grid-template-columns:minmax(0,1fr);gap:12px}
-  .st-block-body>.st-form{padding:0 16px 12px}
+  .st-block-body>.st-form{padding:2px 16px 12px}
   .st-nav-row{flex-wrap:nowrap}
+  /* The mail view hides its language switch on a phone; these pages keep theirs. */
+  .st-header-actions #lang{display:inline-grid}
   .st-item{grid-template-columns:28px minmax(0,1fr);row-gap:8px}
   .st-item-actions{grid-column:2;justify-content:flex-start}
   .st-foot{gap:8px}
@@ -1113,6 +1112,16 @@ function fieldsOf(section, advanced) {
 }
 function storedValue(key) { return state.values[key] !== undefined ? state.values[key] : ''; }
 
+/** A default as it is shown: a number with its separators, so 5242880 reads as 5,242,880. */
+function defaultText(f) {
+  if (!f.defaultValue) return '';
+  if (f.type === 'number') {
+    var n = Number(f.defaultValue);
+    if (isFinite(n)) { try { return n.toLocaleString(lang); } catch (e) { return f.defaultValue; } }
+  }
+  return f.defaultValue;
+}
+
 /** One form over a set of fields: tracks what changed, saves only that. */
 function makeForm(id, fields, options) {
   options = options || {};
@@ -1192,14 +1201,14 @@ function renderField(form, f) {
   } else {
     var type = f.type === 'number' ? 'text' : (f.type === 'url' ? 'url' : 'text');
     control = el('input', { type: type, id: id, inputmode: f.type === 'number' ? 'numeric' : null, spellcheck: 'false', autocomplete: 'off',
-      placeholder: f.placeholder || (f.key === 'TZ' ? state.timeZone : f.defaultValue) || '' });
+      placeholder: f.placeholder || (f.key === 'TZ' ? state.timeZone : defaultText(f)) || '' });
     control.value = f.type === 'list' ? stored.split(',').filter(Boolean).join(', ') : stored;
   }
   if (f.type !== 'secret') wrap.appendChild(control);
   control.addEventListener('input', function () { form.onChange(); });
   control.addEventListener('change', function () { form.onChange(); });
   var hint = help;
-  if (f.type === 'number' && f.defaultValue && f.type !== 'select') hint = (help ? help + ' ' : '') + t('common.default', { v: f.defaultValue });
+  if (f.type === 'number' && f.defaultValue && f.type !== 'select') hint = (help ? help + ' ' : '') + t('common.default', { v: defaultText(f) });
   if (hint) wrap.appendChild(el('p', { class: 'st-help', text: hint }));
   wrap.appendChild(el('p', { class: 'st-error', hidden: true }));
   form.controls[f.key] = {
@@ -1922,7 +1931,12 @@ function renderBlocks(container, sectionId, blocks) {
     var options = {};
     if (b.test) options.test = b.test;
     var form = makeForm(b.id, fields, options);
-    if (fields.every(function (f) { return f.advanced; })) form.node.classList.add('bare');
+    if (fields.every(function (f) { return f.advanced; })) {
+      // Nothing to show until More options is opened: its save goes in there, under the fields.
+      form.node.classList.add('bare');
+      var more = form.node.querySelector('.st-more');
+      if (more) more.appendChild(form.node.querySelector('.st-foot'));
+    }
     container.appendChild(block(b.id, t(b.title), b.about ? t(b.about) : '', form.node));
   });
 }
