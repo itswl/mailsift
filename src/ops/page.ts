@@ -17,7 +17,6 @@ import { holdSeconds, listeningAgents } from '../agents/work.js';
 import { nextDigestAt } from '../services/digest.js';
 import { mailboxStatuses } from '../services/health.js';
 import { restartState, serverMode } from '../services/runtime-control.js';
-import { readSettings } from '../services/settings-store.js';
 import { HEARTBEAT_KEY } from '../services/watcher.js';
 import { attachmentLimitBytes, MAX_ATTACHMENTS } from '../smtp.js';
 import { APP_VERSION } from '../version.js';
@@ -27,13 +26,9 @@ import type { Builder } from './catalogue.js';
 /** A code is worth showing first only while it can still be typed in. */
 const CODE_FRESH_MS = 15 * 60_000;
 
-/** Whether first-run setup is finished. A bare instance (a test, the preview) has no settings store and is always set up. */
+/** Whether first-run setup is finished: the server says so when it starts, and stays in setup until it is. */
 function setupFinished(): boolean {
-  try {
-    return Boolean(readSettings().setupCompletedAt);
-  } catch {
-    return true;
-  }
+  return serverMode() !== 'setup';
 }
 
 export function definePage(b: Builder): void {

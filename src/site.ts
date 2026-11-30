@@ -33,7 +33,7 @@ import { isLanguage, type Language } from './lang.js';
 import { McpToolError } from './mcp-errors.js';
 import { bootId, serverMode } from './services/runtime-control.js';
 import {
-  adminPasswordSet, endAdminSession, readSettings, signInAdmin,
+  adminPasswordSet, endAdminSession, signInAdmin,
 } from './services/settings-store.js';
 import type { StateStore } from './services/state.js';
 import { APP_VERSION } from './version.js';
@@ -282,11 +282,7 @@ const refused = (status: number, code: string, message: string, headers?: Record
 /** Whether first-run setup is finished; without a settings store there is none to finish. */
 function setupFinished(options: SiteOptions): boolean {
   if (options.owner === 'open') return true;
-  try {
-    return Boolean(readSettings().setupCompletedAt);
-  } catch {
-    return false;
-  }
+  return serverMode() !== 'setup';
 }
 
 /** Whether the request is the owner's. */

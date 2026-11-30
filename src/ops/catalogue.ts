@@ -26,7 +26,7 @@ import { toNodeHandler, type NodeIncomingMessageLike } from '@modelcontextprotoc
 import { createMcpHandler, McpServer, ResourceTemplate, type CallToolResult } from '@modelcontextprotocol/server';
 import type { SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 import { z } from 'zod';
-import { loadConfig } from '../config.js';
+import { loadConfig, PROVIDER_PRESETS } from '../config.js';
 import { McpToolError, toResourceError, toToolError } from '../mcp-errors.js';
 import { mailRecordToMarkdown, threadToMarkdown } from '../mcp-markdown.js';
 import { registerPrompts } from '../mcp-prompts.js';
@@ -2358,7 +2358,10 @@ export function buildCatalogue(env: Env): Catalogue {
         // The page's own copies of the values are the same ones, spread over two objects; the list has them with their meaning.
         const { values: _values, secrets: _secrets, channel: _channel, ...rest } = body;
         const unknown = args.keys?.filter((key) => !settings.some((field) => field['key'] === key)) ?? [];
-        return json({ ...rest, settings, ...(unknown.length ? { unknown } : {}) });
+        // The providers a mailbox can be: how each signs in, and the server it is read from where that is known.
+        const providers = Object.entries(PROVIDER_PRESETS as Record<string, { host?: string; auth: string }>)
+          .map(([name, preset]) => ({ id: name, auth: preset.auth, ...(preset.host ? { host: preset.host } : {}) }));
+        return json({ ...rest, settings, ...(args.keys ? {} : { providers }), ...(unknown.length ? { unknown } : {}) });
       },
     );
 

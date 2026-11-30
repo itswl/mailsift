@@ -21,7 +21,7 @@ import { adoptLegacyTokens, agentByToken, sawAgent } from './agents/registry.js'
 import { createServer } from './mcp.js';
 import { skillCatalogOrNone, SKILL_URI } from './mcp-skills.js';
 import { MCP_MAX_REQUEST_BODY_BYTES, type InFlight } from './ops/catalogue.js';
-import { PushDispatcher } from './services/push-dispatcher.js';
+import { PushDispatcher, type PushDispatcherOptions } from './services/push-dispatcher.js';
 import { bootId, serverMode, startedAt } from './services/runtime-control.js';
 import { updateSettings } from './services/settings-store.js';
 import { StateStore } from './services/state.js';
@@ -191,6 +191,8 @@ export interface ListenOptions {
   adminAuth?: boolean;
   /** Stands in for the mailbox, the mail server and the model, in the preview and in tests. */
   backend?: Partial<WebBackend>;
+  /** Stands in for the push services, in the preview: what a device would be told is said somewhere else. */
+  pushSend?: PushDispatcherOptions['send'];
   port?: number;
   host?: string;
 }
@@ -394,7 +396,7 @@ export async function startHttp(options: ListenOptions = {}): Promise<Server> {
   // back. The dispatcher watches the database rather than the poller, so it runs wherever the page is
   // served and can neither delay triage nor fail it. With notifications switched off it still keeps
   // the time for reminders, so that open pages bring them back on the minute.
-  const dispatcher = new PushDispatcher({ notify: webPushEnabled() });
+  const dispatcher = new PushDispatcher({ notify: webPushEnabled(), ...(options.pushSend ? { send: options.pushSend } : {}) });
   dispatcher.start();
   httpServer.once('close', () => dispatcher.stop());
   return httpServer;

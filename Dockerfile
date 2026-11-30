@@ -10,6 +10,8 @@ RUN npm ci
 
 COPY src/ src/
 COPY scripts/ scripts/
+# The page: built into dist/web by the same build.
+COPY web/ web/
 # The skill the MCP server serves; the build puts it in dist/skills, which is all the image needs of it.
 COPY .agents/skills/ .agents/skills/
 RUN npm run build
