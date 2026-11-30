@@ -80,7 +80,11 @@ type Post = (url: string, init: { method: 'POST'; headers: Record<string, string
  * the next wake, and meanwhile nothing is held for an agent whose address
  * does not answer (see work.ts).
  */
-export async function sendWakes(store: StateStore, post: Post = fetch as unknown as Post, now = Date.now()): Promise<number> {
+export async function sendWakes(
+  store: StateStore, options: { post?: Post; now?: number; /** The owner asked for this one: not held back by the gap. */ force?: boolean } = {},
+): Promise<number> {
+  const post = options.post ?? (fetch as unknown as Post);
+  const now = options.now ?? Date.now();
   if (asked.size === 0) return 0;
   const agents = listAgents(store).filter((agent) => agent.active && agent.wakeUrl);
   const everyone = asked.get('*');
@@ -89,7 +93,7 @@ export async function sendWakes(store: StateStore, post: Post = fetch as unknown
   for (const agent of agents) {
     const kinds = new Set<WorkKind>([...(asked.get(agent.name) ?? []), ...(everyone ?? [])].filter((kind) => concerns(kind, agent.grants)));
     if (kinds.size === 0) continue;
-    if (now - (lastSent.get(agent.name) ?? 0) < MIN_GAP_MS) {
+    if (!options.force && now - (lastSent.get(agent.name) ?? 0) < MIN_GAP_MS) {
       still.set(agent.name, kinds);
       continue;
     }

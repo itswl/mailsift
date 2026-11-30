@@ -13,6 +13,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { SEARCH_SYNTAX_URI } from './mcp-syntax.js';
+import { standing, type Principal } from './agents/principal.js';
 
 // At least one: every tool's hours must be, and a prompt that names hours=0 sends the model into a refusal.
 const hours = z
@@ -92,8 +93,9 @@ export function renderReviewTriage(args: { hours: string }): string {
   ].join('\n');
 }
 
-/** Write-capable prompts are registered only where the write tools exist. */
-export function registerPrompts(server: McpServer, options: { writable: boolean }): void {
+/** A prompt that asks for something to be changed is offered only to a caller that may change it. */
+export function registerPrompts(server: McpServer, options: { principal: Principal }): void {
+  const principal = options.principal;
   server.registerPrompt(
     CATCH_UP,
     {
@@ -130,7 +132,7 @@ export function registerPrompts(server: McpServer, options: { writable: boolean 
     }),
   );
 
-  if (!options.writable) return;
+  if (standing(principal, 'triage') === 'off') return;
 
   server.registerPrompt(
     REVIEW_TRIAGE,

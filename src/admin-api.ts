@@ -1,18 +1,20 @@
 /**
- * The settings pages and the API behind them.
+ * The settings: what is stored, how it is checked and saved, and how a
+ * mailbox signs in. This is the action layer behind the settings operations
+ * (get_settings, update_settings, manage_mailbox and the two tests), which
+ * call it through callAdmin: each check and each save has the one
+ * implementation, whoever asks.
  *
- * Everything here needs an administrator session (a browser signed in with the
- * administrator password), except claiming the server with the one-time setup
- * code and the OAuth provider's redirect, which carries its own single-use
- * state. Two more callers reach the API, never the pages, and only through
- * callAdmin: a caller holding the admin token, who may do everything an
- * administrator may except claim the server, and a caller holding the write
- * token, who may save the triage rules (TRIAGE_RULE_KEYS) and nothing else.
- * The read token reaches nothing here.
+ * Who may ask is the gate's to decide before anything here runs: the owner,
+ * or an agent granted `settings`; an agent granted only `rules` is let
+ * through to the triage rules (TRIAGE_RULE_KEYS) and nothing else. Three
+ * things are reached directly, by a request and never by an operation, since
+ * they make or change the owner's own session: claiming the server with the
+ * one-time setup code, changing the password, and ending other sessions. So
+ * is the OAuth provider's redirect, which carries its own single-use state.
  *
- * Secrets go one way. The page can set or clear one, and is told whether one
- * is set, never what it is. The single exception is a newly generated MCP
- * token, shown once in the answer that created it.
+ * Secrets go one way. A caller can set or clear one, and is told whether one
+ * is set, never what it is.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
@@ -26,10 +28,9 @@ import { imapErrorText } from './imap/connection.js';
 import { getLogger } from './logger.js';
 import { scopeAllowsSending } from './smtp.js';
 import {
-  checkField, crossFieldProblems, FIELD_BY_KEY, SECRET_KEYS, SETTING_FIELDS, TOKEN_KIND_KEYS, words,
-  type FieldProblem, type TokenKind,
+  checkField, crossFieldProblems, FIELD_BY_KEY, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, words,
+  type FieldProblem,
 } from './settings-catalog.js';
-import { renderClaimPage, renderSettingsPage } from './settings-page.js';
 import { sendTestNotification } from './services/sink.js';
 import { resolveLlmBaseUrl } from './services/triage.js';
 import { aiGatewayHeaders } from './services/decider.js';
@@ -37,11 +38,11 @@ import {
   bootId, restartState, requestRestart, serverMode, supervised, type RestartOutcome,
 } from './services/runtime-control.js';
 import {
-  applySettings, differsFromBoot, effectiveValue, isOAuthProvider, mailboxReadiness,
+  applyLiveSettings, applySettings, differsFromBoot, effectiveValue, isOAuthProvider, mailboxReadiness,
 } from './services/settings-runtime.js';
 import {
   ADMIN_PASSWORD_MIN, adminPasswordSet, adminSessionValid, changeAdminPassword, claimAdmin, endOtherAdminSessions,
-  newAccessToken, newMailboxId, passwordProblem, readSettings, savePendingSignIn, startAdminSession, takePendingSignIn, updateSettings,
+  newMailboxId, passwordProblem, readSettings, savePendingSignIn, startAdminSession, takePendingSignIn, updateSettings,
   type MailboxSettings, type PendingSignIn, type SettingsDocument,
 } from './services/settings-store.js';
 import { hostPort, requestChannel } from './web-access.js';
@@ -108,23 +109,6 @@ const ok = (value: unknown): WebResponse => noStore(json(200, value));
 const fail = (status: number, code: string, message: string, extra: Record<string, unknown> = {}): WebResponse =>
   noStore(json(status, { error: message, code, ...extra }));
 
-function htmlPage(body: string, nonce: string): WebResponse {
-  return {
-    status: 200,
-    body,
-    contentType: 'text/html; charset=utf-8',
-    cacheControl: 'no-store',
-    headers: {
-      'content-security-policy': [
-        "default-src 'none'", `script-src 'nonce-${nonce}'`, "style-src 'unsafe-inline'", "img-src 'self' data:",
-        "connect-src 'self'", "manifest-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
-      ].join('; '),
-      'x-frame-options': 'DENY',
-      'cross-origin-opener-policy': 'same-origin',
-    },
-  };
-}
-
 const redirect = (location: string, cookie?: string): WebResponse => ({
   status: 303, body: '', contentType: 'text/html; charset=utf-8', cacheControl: 'no-store',
   headers: { location }, ...(cookie ? { cookie } : {}),
@@ -177,10 +161,6 @@ function statePayload(req: IncomingMessage, doc: SettingsDocument): Record<strin
     values,
     secrets,
     mailboxes: doc.mailboxes.map((mailbox) => safeMailbox(mailbox, authorized)),
-    tokens: {
-      read: Boolean(doc.values['MCP_TOKEN']), write: Boolean(doc.values['MCP_WRITE_TOKEN']),
-      admin: Boolean(doc.values['MCP_ADMIN_TOKEN']),
-    },
     oauthApps: {
       gmail: Boolean(doc.values['GMAIL_CLIENT_ID']),
       outlook: Boolean(doc.values['OUTLOOK_CLIENT_ID']),
@@ -203,6 +183,8 @@ type Applied = 'none' | RestartOutcome;
  */
 function apply(doc: SettingsDocument, reason: string): Applied {
   const authorized = authorizedUsernames();
+  // What is read where it is used holds from now on, whatever else the save needs.
+  applyLiveSettings(doc);
   if (serverMode() === 'setup') {
     applySettings(doc, authorized);
     return 'none';
@@ -422,14 +404,14 @@ export async function routeProviderRedirect(url: URL, lang: Language): Promise<W
   if (!state || (!url.searchParams.has('code') && !url.searchParams.has('error'))) return undefined;
   const pending = takePendingSignIn(state);
   if (!pending) {
-    return redirect('/settings?oauth=expired#mailboxes');
+    return redirect('/?oauth=expired#/settings/mailboxes');
   }
-  const back = `${pending.returnTo}/settings`;
+  const back = `${pending.returnTo}/`;
   const error = url.searchParams.get('error');
-  if (error) return redirect(`${back}?oauth=denied&mailbox=${pending.mailboxId}#mailboxes`);
+  if (error) return redirect(`${back}?oauth=denied&mailbox=${pending.mailboxId}#/settings/mailboxes`);
   const result = await finishSignIn(pending, url.searchParams.get('code') ?? '', lang);
-  if (!result.ok) return redirect(`${back}?oauth=failed&mailbox=${pending.mailboxId}#mailboxes`);
-  return redirect(`${back}?oauth=ok&mailbox=${pending.mailboxId}#mailboxes`);
+  if (!result.ok) return redirect(`${back}?oauth=failed&mailbox=${pending.mailboxId}#/settings/mailboxes`);
+  return redirect(`${back}?oauth=ok&mailbox=${pending.mailboxId}#/settings/mailboxes`);
 }
 
 // ---------------------------------------------------------------------------
@@ -478,32 +460,18 @@ async function testModel(values: Record<string, string>, lang: Language): Promis
 // Routes
 // ---------------------------------------------------------------------------
 
-const PAGES = new Set(['/setup', '/settings']);
-
-/** Thrown inside a settings transaction to leave the stored document as it was. */
+/** A save that was refused inside its transaction: nothing was written. */
 class NotSaved extends Error {}
 
 /**
- * Serve a settings page or API call, or return undefined for anything else.
+ * Answer one call of the settings API, or return undefined for anything else.
  * Runs after the channel and cross-site checks of the web server.
  */
 export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminContext): Promise<WebResponse | undefined> {
   const path = url.pathname;
-  const isPage = PAGES.has(path) && (req.method === 'GET' || req.method === 'HEAD');
-  if (!isPage && !path.startsWith('/api/admin/')) return undefined;
+  if (!path.startsWith('/api/admin/')) return undefined;
   const lang = ctx.lang;
   const zh = lang === 'zh-CN';
-
-  if (isPage) {
-    if (!adminPasswordSet()) return htmlPage(renderClaimPage(lang, ctx.nonce, ctx.version), ctx.nonce);
-    if (!ctx.admin) return redirect(`/signin?next=${encodeURIComponent(path + url.search)}`);
-    const doc = readSettings();
-    if (path === '/settings' && !doc.setupCompletedAt) return redirect('/setup');
-    if (path === '/setup' && doc.setupCompletedAt) return redirect('/settings');
-    return htmlPage(renderSettingsPage(
-      lang, ctx.nonce, ctx.version, doc.setupCompletedAt ? 'settings' : 'setup', statePayload(req, doc), bootId(),
-    ), ctx.nonce);
-  }
 
   // Claiming the server: the only API call without a session.
   if (path === '/api/admin/claim' && req.method === 'POST') {
@@ -704,17 +672,6 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       return result.ok ? ok({ ok: true, message: result.message }) : fail(400, 'model_failed', result.message);
     }
 
-    case '/api/admin/tokens/rotate': {
-      const kind = body['kind'];
-      if (kind !== 'read' && kind !== 'write' && kind !== 'admin') return fail(400, 'bad_kind', 'kind must be read, write or admin');
-      const key = TOKEN_KIND_KEYS[kind as TokenKind];
-      const token = newAccessToken();
-      const doc = updateSettings((d) => { d.values[key] = token; });
-      log.info(`The MCP ${kind} token was replaced ${ctx.adminByToken ? 'with the admin token' : 'from the settings page'}.`);
-      const applied = apply(doc, `the MCP ${kind} token was replaced`);
-      return ok({ token, applied, state: statePayload(req, doc) });
-    }
-
     case '/api/admin/password': {
       const current = typeof body['current'] === 'string' ? body['current'] as string : '';
       const next = typeof body['next'] === 'string' ? body['next'] as string : '';
@@ -830,7 +787,13 @@ export function settingsCatalog(lang: Language): Array<Record<string, unknown>> 
     ...(field.min !== undefined ? { min: field.min } : {}),
     ...(field.max !== undefined ? { max: field.max } : {}),
     ...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {}),
-    ...(field.options ? { options: field.options.map((option) => option.value) } : {}),
+    ...(field.options ? {
+      options: field.options.map((option) => option.value),
+      // What each choice is called, for a caller that shows them to a person.
+      choices: field.options.map((option) => ({ value: option.value, label: words(option.label, lang) })),
+    } : {}),
+    ...(field.live ? { live: true } : {}),
+    sectionTitle: words(SECTION_TITLES[field.section], lang),
   }));
 }
 

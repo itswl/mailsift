@@ -2644,7 +2644,8 @@ export class StateStore {
    * queue as a notified message is, so putting it back returns it there.
    */
   private handleAnswered(target: { key: string; messageId: string; folder: string | null }, account: string, sentId: number, withheld: boolean): void {
-    this.setHandled(target.key, true);
+    // The owner answered it, from this page or from another mail client: settled by them.
+    this.setHandled(target.key, true, false, { actor: 'owner' });
     const owed = this.db.prepare('SELECT 1 FROM notification_outbox WHERE notification_key = ? AND delivered_at IS NULL')
       .get(target.key) !== undefined;
     if (withheld || owed) this.withholdNotification(target.key);

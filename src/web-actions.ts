@@ -29,6 +29,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { loadConfig, type Account } from './config.js';
+import { buildLink } from './links.js';
 import { MailboxUnreachableError } from './imap/connection.js';
 import { outgoingRecord, sentMailEnabled } from './imap/sent.js';
 import {
@@ -138,6 +139,18 @@ export const defaultBackend: WebBackend = {
 };
 
 /** Whether this deployment offers notifications to installed copies of the page. */
+/** A stored row as the owner's lists show it: with its provider, and its link out to the provider's own page. */
+export function withLink(row: MailRow): Record<string, unknown> {
+  let provider = '';
+  try {
+    provider = loadConfig().accounts.find((account) => account.username === row.account)?.provider ?? '';
+  } catch {
+    // No readable configuration: the row without its way out.
+  }
+  // The provider travels with the link so the browser can word it in its own language.
+  return { ...row, provider, link: buildLink(provider, row.account, row.messageId ?? '') };
+}
+
 export function webPushEnabled(): boolean {
   return (process.env.WEB_PUSH_ENABLED ?? 'true').toLowerCase() !== 'false';
 }
@@ -531,6 +544,15 @@ export interface ActionContext {
   credential: string;
   /** Set for a caller that is not the page. Its calls are audited under the tool's own name by whoever made them. */
   origin?: 'mcp';
+  /**
+   * Who is acting, as the ledger writes them (`owner`, `agent:<name>`), and
+   * what they said of it. Written on a message that is settled, so the owner
+   * reads who settled it and why. Absent, it is the owner at the page.
+   */
+  actor?: string;
+  note?: string;
+  /** Whether rows are given with their provider and link (see withLink): the owner's view. */
+  links?: boolean;
 }
 
 const LIVE_TIMEOUT_MS = 25_000;
@@ -634,6 +656,10 @@ export function quietly(what: string, work: () => void): void {
   }
 }
 
+/** Who is acting, for the row a message is settled on: the owner at the page, unless the context names an agent. */
+export const whoOf = (ctx: ActionContext): { actor: string; note?: string } =>
+  ({ actor: ctx.actor ?? 'owner', ...(ctx.note ? { note: ctx.note } : {}) });
+
 export const readOnly = (): WebResponse =>
   json(403, { error: 'this session is read-only; sign in with the write token to act on mail', code: 'readOnly' });
 
@@ -691,12 +717,15 @@ const PAGE_ACTIONS = new Set<WebMailAction>(MAIL_ACTIONS);
  */
 export async function asWriteSession<T>(
   client: string, backend: Partial<WebBackend> | undefined, run: (ctx: ActionContext, life: Life) => Promise<T>,
-  lang: Language = 'en',
+  lang: Language = 'en', who?: { actor: string; note?: string | undefined; owner?: boolean | undefined },
 ): Promise<T> {
   const life: Life = { over: false };
   const ctx: ActionContext = {
     session: 'write', backend: { ...defaultBackend, ...(backend ?? {}) }, lang, client,
-    decorate: (row) => ({ ...row }), mayMark: true, credential: '', origin: 'mcp',
+    // The owner is shown each message with its provider and its way out to the provider's own page.
+    decorate: who?.owner ? withLink : (row) => ({ ...row }), mayMark: true, credential: who?.owner ? 'owner' : '', origin: 'mcp',
+    ...(who?.owner ? { links: true } : {}),
+    ...(who ? { actor: who.actor, ...(who.note ? { note: who.note } : {}) } : {}),
   };
   try {
     return await run(ctx, life);
@@ -721,7 +750,7 @@ export async function markHandled(
   if ('refused' in stored) return stored.refused;
   const key = stored.key;
   const handled = body?.['handled'] !== false;
-  const row = store.setHandled(key, handled);
+  const row = store.setHandled(key, handled, false, whoOf(ctx));
   if (!row) return json(404, { error: 'not found', code: 'notFound' });
   if (ctx.origin !== 'mcp') store.recordMcpAudit(handled ? 'web:handled' : 'web:unhandled', ctx.client, true, row.dedupKey);
   // "Done" here should mean done there too: where the session may write, the
@@ -872,7 +901,7 @@ export async function actOnMail(
       return json(404, { error: 'message not found in the mailbox', code: 'actionNotFound' });
     }
     const before = action === 'spam' ? db.feedbackRuleHints(2) : undefined;
-    const kept = keepBooks(db, target, action, result, audit);
+    const kept = keepBooks(db, target, action, result, audit, whoOf(ctx));
     // A vote that made a rule is said, as the judgement line says it: it changes how the sender's mail is judged.
     const muted = before ? newlyMuted(before, db.feedbackRuleHints(2)) : [];
     return json(200, {
@@ -935,6 +964,7 @@ export function mailAudit(target: MailTarget, action: WebMailAction, client: str
  */
 export function keepBooks(
   db: StateStore, target: MailTarget, action: WebMailAction, result: WebMailActionResult, audit: ReturnType<typeof mailAudit>,
+  who: { actor?: string | undefined; note?: string | undefined } = {},
 ): { after?: MailRow; moved?: { folder: string; handle?: string } } {
   db.recordMailAction({
     ...audit, success: true, sourceFolder: result.sourceFolder,
@@ -960,7 +990,7 @@ export function keepBooks(
   // Filing a message away is dealing with it, and so is putting it in the bin by the bin's name, or in spam.
   if (row && (action === 'archive' || action === 'trash' || action === 'spam' || result.destinationIsTrash)) {
     // Done because it was put in spam is remembered as that: taken out of spam again, it is open again.
-    db.setHandled(row.dedupKey, true, action === 'spam');
+    db.setHandled(row.dedupKey, true, action === 'spam', who);
   }
   if (row && action === 'not_spam') db.undoSpamDone(row.dedupKey);
   // Once per message: pressed again on a message already in spam, it is not a second vote against its sender.
@@ -1740,8 +1770,8 @@ export async function sendMessage(
     // dealtWith). Only an answer is flagged answered in the mailbox: a forward is not one.
     let attention: number | undefined;
     quietly('An answered or forwarded message', () => record(ctx, store, life, (db) => {
-      if (original?.row) db.setHandled(original.row.dedupKey, true);
-      if (forwarded?.row && dealtWith) db.setHandled(forwarded.row.dedupKey, true);
+      if (original?.row) db.setHandled(original.row.dedupKey, true, false, whoOf(ctx));
+      if (forwarded?.row && dealtWith) db.setHandled(forwarded.row.dedupKey, true, false, whoOf(ctx));
       attention = db.attentionCount();
     }));
     if (original) {

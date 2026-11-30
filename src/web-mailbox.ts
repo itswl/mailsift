@@ -23,7 +23,7 @@ import { NOBODYS, type MailRow, type StateStore } from './services/state.js';
 import { getLogger } from './logger.js';
 import {
   configuredAccounts, fileBeforeMoving, keepBooks, mailAudit, mailboxFailure, newlyMuted, quietly, readOnly, record, recordOf, resolveTarget,
-  snoozeTime,
+  snoozeTime, whoOf,
   type ActionContext, type Life, type MailTarget,
 } from './web-actions.js';
 import { json, readJson, text, timedOut, within, type WebResponse } from './web-http.js';
@@ -74,7 +74,7 @@ export function withStored(
       // As above: the list without what was judged.
     }
     // The provider's own link to the message, as a stored row carries one, where the caller is shown links.
-    const linked = ctx.origin === 'mcp' || !item.messageId ? {} : ctx.decorate({
+    const linked = (ctx.origin === 'mcp' && !ctx.links) || !item.messageId ? {} : ctx.decorate({
       dedupKey: item.handle, messageId: item.messageId, account, threadKey: null, accountLabel: null, subject: null, sender: null,
       senderName: null, folder: item.folder, inSpam: false, importance: null, category: null, summary: null, reason: null,
       deadline: null, decidedBy: null, pushed: false, withheld: false, mailDate: null, createdAt: '', handledAt: null, snoozedUntil: null,
@@ -432,7 +432,7 @@ function bulkQueue(
         results[index] = { key, status: 'skipped', code: 'unchanged', row: ctx.decorate(row) };
         continue;
       }
-      after = store.setHandled(row.dedupKey, handled);
+      after = store.setHandled(row.dedupKey, handled, false, whoOf(ctx));
       audit = handled ? 'web:handled' : 'web:unhandled';
       if (handled && ctx.session === 'write' && (target.messageId || target.handle)) {
         const group = reading.get(target.account.username) ?? { account: target.account, targets: [], audits: [] };
@@ -490,7 +490,7 @@ async function bulkMailbox(
         const audit = audits[at]!;
         quietly('One action of a batch', () => record(ctx, store, life, (db) => {
           if ('done' in outcome) {
-            const kept = keepBooks(db, target, action, outcome.done, audit);
+            const kept = keepBooks(db, target, action, outcome.done, audit, whoOf(ctx));
             // Already where the action puts it: done, and nothing moved, which the page says apart.
             results[index] = {
               key, status: 'done', ...(outcome.done.already ? { already: true } : {}),

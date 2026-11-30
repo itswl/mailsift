@@ -8,7 +8,7 @@
  */
 import { mailboxAccount, setSettingsAccounts, type Account } from '../config.js';
 import { PROVIDER_PRESETS } from '../config.js';
-import { ACCESS_TOKEN_KEYS, FIELD_BY_KEY } from '../settings-catalog.js';
+import { ACCESS_TOKEN_KEYS, FIELD_BY_KEY, LIVE_KEYS } from '../settings-catalog.js';
 import type { MailboxSettings, SettingsDocument } from './settings-store.js';
 
 export type MailboxReadiness = 'ready' | 'disabled' | 'needs-authorization' | 'needs-password' | 'invalid';
@@ -82,8 +82,10 @@ export function applySettings(doc: SettingsDocument, authorized: ReadonlySet<str
  * back to what it was) needs no restart.
  */
 export function runtimeFingerprint(doc: SettingsDocument, authorized: ReadonlySet<string>): string {
+  // What is read where it is used (the agents' hold, their instructions) is put in place as it is saved,
+  // and is no part of what the running service was started with.
   const values = Object.entries(doc.values)
-    .filter(([key]) => FIELD_BY_KEY.has(key) || (ACCESS_TOKEN_KEYS as readonly string[]).includes(key))
+    .filter(([key]) => (FIELD_BY_KEY.has(key) && !LIVE_KEYS.has(key)) || (ACCESS_TOKEN_KEYS as readonly string[]).includes(key))
     .sort(([a], [b]) => a.localeCompare(b));
   const accounts = readyAccounts(doc, authorized).map((account) => ({ ...account }));
   return JSON.stringify({ values, accounts, setup: Boolean(doc.setupCompletedAt) });
@@ -93,6 +95,28 @@ let bootFingerprint: string | undefined;
 
 export function rememberBootState(doc: SettingsDocument, authorized: ReadonlySet<string>): void {
   bootFingerprint = runtimeFingerprint(doc, authorized);
+}
+
+/**
+ * Put in place the settings that take effect without a restart: each is read
+ * from the environment where it is used, so a value saved a moment ago holds
+ * from the next message. One that was removed goes back to what the
+ * environment held before mailsift touched it.
+ */
+export function applyLiveSettings(doc: SettingsDocument): void {
+  for (const key of LIVE_KEYS) {
+    const stored = doc.values[key];
+    if (stored !== undefined) {
+      if (!projected.has(key)) original.set(key, process.env[key]);
+      process.env[key] = stored;
+      projected.add(key);
+    } else if (projected.has(key)) {
+      const before = original.get(key);
+      if (before === undefined) delete process.env[key];
+      else process.env[key] = before;
+      projected.delete(key);
+    }
+  }
 }
 
 /**

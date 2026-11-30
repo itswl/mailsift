@@ -4,7 +4,9 @@
  *
  * Started by src/server.ts, which restarts it when settings change. Runs
  * continuously by default; --once runs one poll, --check reports on the stored
- * configuration, and --reset-admin prints a new one-time setup code.
+ * configuration, and --reset-admin prints a new one-time setup code. Given a
+ * command instead (agent, agents, call, operations), it is the command line
+ * door and the leash at the server's own keyboard: see cli.ts.
  */
 import './env.js'; // Must run first for DNS defaults.
 import { bootstrapError } from './bootstrap.js'; // Load stored settings before other modules read them.
@@ -31,7 +33,9 @@ import { sentLookbackDays, sentMailEnabled } from './imap/sent.js';
 import { flushHeartbeats, heartbeatProblem, heartbeatUrl } from './services/heartbeat.js';
 import { getLogger } from './logger.js';
 import { metrics } from './metrics.js';
-import { startMcpHttp } from './mcp.js';
+import { AttentionClock } from './agents/clock.js';
+import { CLI_COMMANDS, runCli } from './cli.js';
+import { startHttp } from './listen.js';
 import { adminPasswordSet, issueSetupCode, readSettings, resetAdmin } from './services/settings-store.js';
 import { mailboxReadiness } from './services/settings-runtime.js';
 import {
@@ -171,8 +175,8 @@ async function checkConfig(): Promise<number> {
       : '   Sent folders: not read (turned off in Settings → Privacy and retention)',
   );
   console.log(
-    `   Web view and MCP: http://127.0.0.1:${process.env.MCP_PORT ?? 8410}/ · sign in with the administrator password; ` +
-      'MCP clients use a token from Settings → Access (read, write, or admin)',
+    `   The page, the API and MCP: http://127.0.0.1:${process.env.MCP_PORT ?? 8410}/ · the owner signs in with the administrator ` +
+      'password; an agent uses a token of its own (Agents in the page, or: main.js agent <name>)',
   );
   const monitor = heartbeatUrl();
   const monitorProblem = heartbeatProblem();
@@ -252,6 +256,13 @@ async function runForever(coordinator: PollCoordinator): Promise<void> {
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
+  if (argv[0] && CLI_COMMANDS.has(argv[0])) {
+    if (bootstrapError) {
+      console.error(`mailsift: the stored settings cannot be read: ${bootstrapError.message}`);
+      return 1;
+    }
+    return runCli(argv);
+  }
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -344,13 +355,17 @@ async function serveWithoutMonitoring(mode: ServerMode, waiting: number): Promis
     : `No mailbox can be checked${waiting ? ` (${waiting} wait for authorization)` : ''}; serving the web view only.`);
   let server: Server;
   try {
-    server = await startMcpHttp({ setupMode: mode === 'setup', adminAuth: true });
+    server = await startHttp({ setupMode: mode === 'setup', adminAuth: true });
   } catch (error) {
     log.error(`Web server failed to start: ${error}`);
     return 1;
   }
+  // No mail is checked, so nothing is held; what agents asked for still runs out on its own clock.
+  const clock = new AttentionClock();
+  clock.start();
   const stop = (): void => {
     stopping = true;
+    clock.stop();
     server.close();
     server.closeAllConnections();
   };
@@ -415,12 +430,17 @@ async function monitor(): Promise<number> {
 
   let server: Server;
   try {
-    server = await startMcpHttp({ onRefresh: () => coordinator.now(), adminAuth: true });
+    server = await startHttp({ onRefresh: () => coordinator.now(), adminAuth: true });
   } catch (error) {
     log.error(`Web server failed to start: ${error}`);
     await idle?.stop().catch(() => undefined);
     return 1;
   }
+
+  // The hold in which agents have the first look ends by the clock, not by the next poll: this is what
+  // tells the owner when it does, gives back what an agent kept too long, and wakes agents for new work.
+  const clock = new AttentionClock({ flush: () => watcher.flushDue() });
+  clock.start();
 
   let stopped = false;
   const stop = (why: string): void => {
@@ -428,6 +448,7 @@ async function monitor(): Promise<number> {
     stopped = true;
     log.info(`${why}; exiting after the current poll.`);
     stopping = true;
+    clock.stop();
     coordinator.wake();
     // Hang up on connections still being made and make no more: a poll
     // stuck on a provider that is not answering would otherwise outlast

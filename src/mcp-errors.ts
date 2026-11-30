@@ -1,7 +1,7 @@
 /**
- * Typed errors for the MCP surface.
+ * Typed errors for every door: MCP, the HTTP API, the command line, the page.
  *
- * A tool failure reaches a model as text, and "mail account not found" tells it
+ * A failure reaches a model as text, and "mail account not found" tells it
  * nothing about what to do next: it cannot tell a wrong argument it should fix
  * from a mailbox that is down, so it retries the same call or gives up. Every
  * failure here carries a stable `code` the caller can branch on and a `hint`
@@ -23,6 +23,8 @@ export const MCP_ERROR_CODES = [
   'ATTACHMENT_UNSUPPORTED',
   'ACTION_REFUSED',
   'WRITE_DISABLED',
+  'NOT_GRANTED',
+  'OWNER_ONLY',
   'SERVER_MISCONFIGURED',
   'PROVIDER_ERROR',
 ] as const;
@@ -41,6 +43,10 @@ const HINTS: Record<McpErrorCode, string | undefined> = {
     'Skipped by the size or type limit. list_attachments shows each file with its type and size.',
   ACTION_REFUSED: 'The action or destination is not allowed. Read the manage_mail schema for the permitted set.',
   WRITE_DISABLED: 'This deployment has no write credential configured, so the mailbox cannot be changed.',
+  NOT_GRANTED:
+    'You are not granted this. whoami lists what you are granted and on which rung; only the owner can change it, in the page under Agents.',
+  OWNER_ONLY:
+    'This is the owner\'s alone, whatever an agent is granted: who the agents are, what each may do, and what belongs to the owner\'s own browser.',
   SERVER_MISCONFIGURED:
     'mailsift cannot read its own settings, so no mailbox can be reached. This needs a person, not another call.',
   PROVIDER_ERROR: undefined,
@@ -98,6 +104,25 @@ export function toToolError(error: unknown): CallToolResult {
       { type: 'text', text: `${body.code}: ${body.message}` },
     ],
   };
+}
+
+/** The body of a failure, for a door that writes it its own way (the HTTP API, the command line). */
+export function errorBody(error: unknown): McpErrorBody {
+  return bodyFor(error);
+}
+
+/** The HTTP status that goes with a failure: what a client that reads no body still understands. */
+export function statusOf(code: McpErrorCode): number {
+  switch (code) {
+    case 'NOT_FOUND': case 'ACCOUNT_UNKNOWN': return 404;
+    case 'INVALID_ARGUMENT': return 400;
+    case 'NOT_GRANTED': case 'OWNER_ONLY': case 'WRITE_DISABLED': return 403;
+    case 'ACTION_REFUSED': return 409;
+    case 'ATTACHMENT_UNSUPPORTED': return 413;
+    case 'MAILBOX_UNAVAILABLE': return 503;
+    case 'SERVER_MISCONFIGURED': return 500;
+    default: return 502;
+  }
 }
 
 /** The same body for a resource read, where the protocol only has JSON-RPC errors. */
