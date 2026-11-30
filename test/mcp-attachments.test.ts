@@ -5,6 +5,7 @@ import { Client, InMemoryTransport, ProtocolError } from '@modelcontextprotocol/
 import { createServer } from '../src/mcp.js';
 import { StateStore } from '../src/services/state.js';
 import * as imap from '../src/imap/client.js';
+import { liveHandle } from '../src/imap/mailbox.js';
 
 /**
  * The resource and scan paths read the mailbox through these, not through the
@@ -13,7 +14,10 @@ import * as imap from '../src/imap/client.js';
  */
 vi.mock('../src/imap/client.js', async (original) => {
   const real = await original<typeof import('../src/imap/client.js')>();
-  return { ...real, fetchAttachmentByMessageId: vi.fn(), scanAttachmentByMessageId: vi.fn() };
+  return {
+    ...real, fetchAttachmentByMessageId: vi.fn(), scanAttachmentByMessageId: vi.fn(),
+    fetchAttachmentManifestByMessageId: vi.fn(), inspectMailSafety: vi.fn(),
+  };
 });
 
 const open: Array<() => Promise<void>> = [];
@@ -21,12 +25,14 @@ afterEach(async () => {
   for (const close of open.splice(0)) await close().catch(() => undefined);
   vi.mocked(imap.fetchAttachmentByMessageId).mockReset();
   vi.mocked(imap.scanAttachmentByMessageId).mockReset();
+  vi.mocked(imap.fetchAttachmentManifestByMessageId).mockReset();
+  vi.mocked(imap.inspectMailSafety).mockReset();
 });
 
-async function connect(): Promise<Client> {
+async function connect(place: { uid?: number; uidValidity?: string } = {}): Promise<Client> {
   const state = new StateStore(':memory:');
   state.markSeen('k1', 'me@qq.com', 'Invoice');
-  state.recordOutcome('k1', 'warning', true, { messageId: '<inv@x>', sender: 'billing@vendor.com', folder: 'INBOX' });
+  state.recordOutcome('k1', 'warning', true, { messageId: '<inv@x>', sender: 'billing@vendor.com', folder: 'INBOX', ...place });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const server = createServer({ state, client: 'test' });
   const client = new Client({ name: 'mcp-test', version: '0.0.0' });
@@ -70,5 +76,63 @@ describe('a file of a message that cannot be had', () => {
     // A mailbox that really could not be read is still said to be that.
     vi.mocked(imap.fetchAttachmentByMessageId).mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
     expect(await resourceFailure(client, uri('2'))).toMatchObject({ code: 'MAILBOX_UNAVAILABLE' });
+  });
+});
+
+describe('where the files of a message are looked for', () => {
+  const answer = async (client: Client, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const result = await client.callTool({ name, arguments: args });
+    return JSON.parse((result.content as Array<{ text: string }>)[0]!.text) as Record<string, unknown>;
+  };
+  const listed = {
+    folder: 'Archive',
+    manifest: { items: [{ partId: '2', filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 10, inline: false }], truncated: false },
+  };
+
+  it('is exactly where a folder listed it, for a message named by its handle, and nowhere else', async () => {
+    process.env.MAIL_ACCOUNT_1 = 'qq|me@qq.com|pw';
+    const client = await connect();
+    const handle = liveHandle({ account: 'me@qq.com', folder: 'Archive', uidValidity: '5', uid: 9, messageId: '<old@x>' });
+    vi.mocked(imap.fetchAttachmentManifestByMessageId).mockResolvedValue(listed);
+    const files = await answer(client, 'list_attachments', { account: 'me@qq.com', messageId: handle });
+    expect(files).toMatchObject({ found: true, folder: 'Archive', truncated: false, attachments: [{ partId: '2', filename: 'a.pdf' }] });
+    // Each file with the address it is read at, which names the message as the caller named it.
+    expect((files['attachments'] as Array<{ resourceUri: string }>)[0]!.resourceUri)
+      .toBe(`mailsift://imap/me%40qq.com/${encodeURIComponent(handle)}/attachment/2`);
+    expect(vi.mocked(imap.fetchAttachmentManifestByMessageId).mock.calls[0]!.slice(1))
+      .toEqual(['<old@x>', { folder: 'Archive', uid: 9, uidValidity: '5', exact: true }]);
+    // The safety check and the scan of one file look in the same place.
+    vi.mocked(imap.inspectMailSafety).mockResolvedValue(undefined);
+    expect(await answer(client, 'inspect_mail_safety', { account: 'me@qq.com', messageId: handle })).toMatchObject({ found: false });
+    expect(vi.mocked(imap.inspectMailSafety).mock.calls[0]!.slice(1)).toEqual(['<old@x>', { folder: 'Archive', uid: 9, uidValidity: '5', exact: true }]);
+    vi.mocked(imap.scanAttachmentByMessageId).mockResolvedValue(undefined);
+    expect(await answer(client, 'scan_attachment', { account: 'me@qq.com', messageId: handle, partId: '2' })).toMatchObject({ found: false, partId: '2' });
+    expect(vi.mocked(imap.scanAttachmentByMessageId).mock.calls[0]!.slice(1)).toEqual(['<old@x>', '2', { folder: 'Archive', uid: 9, uidValidity: '5', exact: true }]);
+  });
+
+  it('is where the record remembers its message, from its own sender, for a stored message named by its key or its Message-ID', async () => {
+    process.env.MAIL_ACCOUNT_1 = 'qq|me@qq.com|pw';
+    const client = await connect({ uid: 17, uidValidity: '9' });
+    vi.mocked(imap.fetchAttachmentManifestByMessageId).mockResolvedValue(listed);
+    for (const messageId of ['k1', '<inv@x>']) {
+      expect(await answer(client, 'list_attachments', { account: 'me@qq.com', messageId }), messageId).toMatchObject({ found: true });
+    }
+    for (const call of vi.mocked(imap.fetchAttachmentManifestByMessageId).mock.calls) {
+      expect(call.slice(1)).toEqual(['<inv@x>', { folder: 'INBOX', uid: 17, uidValidity: '9', sender: 'billing@vendor.com' }]);
+    }
+    // An id nothing is stored about is looked for as it is, in the folders that are watched.
+    vi.mocked(imap.fetchAttachmentManifestByMessageId).mockResolvedValue(undefined);
+    expect(await answer(client, 'list_attachments', { account: 'me@qq.com', messageId: '<unknown@x>' })).toMatchObject({ found: false });
+    expect(vi.mocked(imap.fetchAttachmentManifestByMessageId).mock.calls.at(-1)!.slice(1)).toEqual(['<unknown@x>', undefined]);
+  });
+
+  it('is nowhere for a mailbox that is not configured, or a handle of another mailbox, and the mailbox is not asked', async () => {
+    process.env.MAIL_ACCOUNT_1 = 'qq|me@qq.com|pw';
+    const client = await connect();
+    expect(await answer(client, 'list_attachments', { account: 'other@x.com', messageId: '<inv@x>' })).toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+    const elsewhere = liveHandle({ account: 'other@x.com', folder: 'INBOX', uidValidity: '1', uid: 1, messageId: '<a@x>' });
+    expect(await answer(client, 'list_attachments', { account: 'me@qq.com', messageId: elsewhere })).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await answer(client, 'list_attachments', { account: 'me@qq.com', messageId: 'live:nonsense' })).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(imap.fetchAttachmentManifestByMessageId).not.toHaveBeenCalled();
   });
 });

@@ -362,7 +362,7 @@ describe('a message named by its handle', () => {
 
   it('has no conversation when nothing was stored about it', async () => {
     // Its attachments are listed where the handle says it is by list_attachments, which reads the mailbox itself:
-    // test/ops-reads.test.ts holds it to that place.
+    // test/mcp-attachments.test.ts holds it to that place.
     const store = seeded();
     const conversation = await asOwner(store, 'get_conversation', { messageId: OLD });
     expect(conversation).toMatchObject({ key: OLD, count: 0, messages: [] });
