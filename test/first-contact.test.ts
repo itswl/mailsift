@@ -22,19 +22,18 @@ const INBOX: Folder = { path: 'INBOX', rawPath: 'INBOX', flags: new Set(), isSpa
  * A folder holding `uids`, whose look back finds `recent` (nothing unless given; false is a refusal). The server
  * gives UIDNEXT only when `uidNext` is given; asked for its newest message, it answers with the last UID it holds
  * at that moment, or false, or fails (`last`). `arrives` lands in the folder while the look back runs, and imapflow's
- * mailbox object is updated for it, as the library does when the server reports it.
+ * mailbox object moves with it: its message count, as an EXISTS moves it, and its UIDNEXT, as a FETCH or STATUS
+ * that names the new UID does.
  */
 function folder(
   uids: number[], uidNext?: number,
-  options: { recent?: number[] | false; last?: false | 'fails'; arrives?: number; exists?: number } = {},
+  options: { recent?: number[] | false; last?: false | 'fails'; arrives?: number } = {},
 ): { client: ImapFlow; searches: unknown[]; asked: () => number; fetched: () => number } {
   const searches: unknown[] = [];
   const held = [...uids];
   let fetches = 0;
   let asks = 0;
-  const mailbox: Record<string, unknown> = {
-    path: 'INBOX', uidValidity: 9n, exists: options.exists ?? held.length, ...(uidNext !== undefined ? { uidNext } : {}),
-  };
+  const mailbox: Record<string, unknown> = { path: 'INBOX', uidValidity: 9n, exists: held.length, ...(uidNext !== undefined ? { uidNext } : {}) };
   const client = {
     mailbox,
     getMailboxLock: async () => ({ path: 'INBOX', release: () => undefined }),
@@ -126,6 +125,11 @@ describe('a folder with nothing new on its first check', () => {
   it('fails, saying why, when asking for the newest message fails and the look back found nothing', async () => {
     const { client } = folder([3, 17, 50], undefined, { last: 'fails' });
     await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow(/newest: read ECONNRESET/);
+  });
+
+  it('takes no notice of where the folder ends when the look back found mail', async () => {
+    const { client } = folder([3, 17, 50], undefined, { last: 'fails', recent: [17, 50] });
+    expect((await fetchNew(client, ACCOUNT, INBOX, undefined)).cursor).toEqual({ uidValidity: '9', lastUid: 50 });
   });
 
   it('keeps the cursor it was given when a later check finds nothing', async () => {

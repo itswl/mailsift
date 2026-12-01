@@ -457,6 +457,16 @@ describe('IDLE wake-ups', () => {
     expect(state.getCursor('me@qq.com', 'INBOX')).toEqual({ uidValidity: '1', lastUid: 103 });
   });
 
+  it('leaves a folder rebuilt since its cursor was made to the scheduled poll', async () => {
+    const { w } = watcher();
+    w.state.saveCursor('me@qq.com', 'INBOX', '1', 100);
+    const fetch = vi.spyOn(clientModule, 'fetchNew');
+    const listening = { mailbox: { path: 'INBOX', uidValidity: 2n } } as unknown as ImapFlow;
+    const stats = await w.pollFolder(ACCOUNT, INBOX, listening);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(stats.fetched).toBe(0);
+  });
+
   it('records the wake-up time for health reporting', async () => {
     const { w, state } = watcher();
     state.saveCursor('me@qq.com', 'INBOX', '1', 100);

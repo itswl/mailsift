@@ -899,16 +899,19 @@ export class Watcher {
    *
    * This is the IDLE wake-up path. A folder without a cursor is left to the
    * scheduled poll, whose bounded lookback handles first contact, so a wake-up
-   * during the initial backfill cannot double it. A cursor whose UIDVALIDITY no
-   * longer matches is not incremental: fetchNew falls back to its bounded date
-   * lookback there, which is correct but heavier than a normal wake-up, and
-   * deduplication keeps it from reprocessing anything.
+   * during the initial backfill cannot double it. So is a cursor whose
+   * UIDVALIDITY no longer matches the folder the listener has open: starting
+   * over takes where the folder ended as it was opened (fetchNew), and on a
+   * listener's connection, open for a while, that would count mail that came
+   * since as already there. The poll opens the folder afresh.
    */
   async pollFolder(account: Account, folder: Folder, client: ImapFlow): Promise<PollStats> {
     const stats = newStats();
     const cursor = this.state.getCursor(account.username, folder.path);
-    if (!cursor) {
-      log.info(`[${account.name}/${folder.path}] no cursor yet; leaving the first scan to the scheduled poll`);
+    const open = client.mailbox;
+    const validity = typeof open === 'object' && open && open.path === folder.path ? String(open.uidValidity ?? '') : '';
+    if (!cursor || (validity && cursor.uidValidity !== validity)) {
+      log.info(`[${account.name}/${folder.path}] ${cursor ? 'the folder was rebuilt' : 'no cursor yet'}; leaving the first scan to the scheduled poll`);
       return stats;
     }
     const result = await fetchNew(client, account, folder, cursor);
