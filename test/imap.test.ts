@@ -224,7 +224,7 @@ vi.mock('../src/imap/auth.js', async (original) => ({
 }));
 
 import {
-  closeSessions, connectInteractive, forgetSessions, MailboxUnreachableError, openSessions, resumeConnecting, setSignInGap,
+  closeSessions, connectInteractive, forgetSessions, MailboxUnreachableError, openSessions, resumeConnecting, setSignInGap, ShuttingDownError,
   stopConnecting, warmSession, withSession,
 } from '../src/imap/connection.js';
 import {
@@ -1220,9 +1220,12 @@ describe('being told to stop', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     stopConnecting();
     await expect(stuck).rejects.toThrow(/Unexpected close/);
+    // Told apart from a mailbox that failed: a stop's own doing is not counted against the mailbox.
+    await expect(stuck).rejects.toBeInstanceOf(ShuttingDownError);
     // No second attempt, no two-second pause before it.
     expect(fake.server.calls.filter((call) => call === 'connect')).toHaveLength(1);
     await expect(connect(ME)).rejects.toThrow(/shutting down/);
+    await expect(connect(ME)).rejects.toBeInstanceOf(ShuttingDownError);
     await expect(connectInteractive(ME)).rejects.toThrow(/shutting down/);
   });
 

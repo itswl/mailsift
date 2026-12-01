@@ -7,7 +7,7 @@ import type { WatchConfig } from '../src/config.js';
 import * as triageModule from '../src/services/triage.js';
 import * as health from '../src/services/health.js';
 import * as clientModule from '../src/imap/client.js';
-import { ShuttingDownError } from '../src/imap/connection.js';
+import { resumeConnecting, ShuttingDownError, stopConnecting } from '../src/imap/connection.js';
 import * as sentModule from '../src/imap/sent.js';
 import type { SentCursorRow, SentRecord } from '../src/services/state.js';
 import type { ImapFlow } from 'imapflow';
@@ -520,7 +520,12 @@ describe('mailboxes saved while the service runs', () => {
     await w.pollAccounts([account('new')]);
     expect(failure).toHaveBeenCalledTimes(1);
     collect.mockResolvedValue({ messages: [], cursors: [], failures: ['INBOX: read ECONNRESET'] });
-    await w.pollAccounts([account('new')]);
+    stopConnecting();
+    try {
+      await w.pollAccounts([account('new')]);
+    } finally {
+      resumeConnecting();
+    }
     expect(failure).toHaveBeenCalledTimes(2);
   });
 });

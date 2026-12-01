@@ -18,26 +18,33 @@ const ACCOUNT: Account = {
 };
 const INBOX: Folder = { path: 'INBOX', rawPath: 'INBOX', flags: new Set(), isSpam: false, selectable: true };
 
-/** A folder holding `uids`, whose look back finds `recent` (nothing unless given; false is a refusal); UIDNEXT only when given. */
+/**
+ * A folder holding `uids`, whose look back finds `recent` (nothing unless given; false is a refusal). The server
+ * gives UIDNEXT only when `uidNext` is given, and its newest message only when `last` is not false.
+ */
 function folder(
   uids: number[], uidNext?: number, options: { recent?: number[] | false; last?: false } = {},
-): { client: ImapFlow; searches: unknown[]; fetched: () => number } {
+): { client: ImapFlow; searches: unknown[]; asked: () => number; fetched: () => number } {
   const searches: unknown[] = [];
   let fetches = 0;
+  let asks = 0;
   const client = {
-    mailbox: { path: 'INBOX', uidValidity: 9n, ...(uidNext !== undefined ? { uidNext } : {}) },
+    mailbox: { path: 'INBOX', uidValidity: 9n, exists: uids.length, ...(uidNext !== undefined ? { uidNext } : {}) },
     getMailboxLock: async () => ({ path: 'INBOX', release: () => undefined }),
     // imapflow answers a search the server refused with false.
     search: async (query: Record<string, unknown>) => {
       searches.push(query);
       if ('since' in query) return options.recent ?? [];
-      if (query['uid'] === '*') return options.last ?? (uids.length ? [Math.max(...uids)] : []);
       const from = Number(String(query['uid']).split(':')[0]);
       return uids.filter((uid) => uid >= from);
     },
+    fetchOne: async () => {
+      asks += 1;
+      return options.last === false || !uids.length ? false : { uid: Math.max(...uids) };
+    },
     fetch: async function* () { fetches += 1; },
   };
-  return { client: client as unknown as ImapFlow, searches, fetched: () => fetches };
+  return { client: client as unknown as ImapFlow, searches, asked: () => asks, fetched: () => fetches };
 }
 
 describe('a folder with nothing new on its first check', () => {
@@ -52,21 +59,25 @@ describe('a folder with nothing new on its first check', () => {
     expect(fetched()).toBe(0);
   });
 
-  it('asks for the last UID when the server gave no UIDNEXT', async () => {
-    const { client, searches } = folder([4, 8], undefined);
+  it('asks for the newest message when the server gave no UIDNEXT', async () => {
+    const { client, asked } = folder([4, 8], undefined);
     const first = await fetchNew(client, ACCOUNT, INBOX, undefined);
     expect(first.cursor).toEqual({ uidValidity: '9', lastUid: 8 });
-    expect(searches).toContainEqual({ uid: '*' });
+    expect(asked()).toBe(1);
   });
 
-  it('starts at 0 in an empty folder, so its first message is new', async () => {
-    const { client } = folder([], 1);
-    expect((await fetchNew(client, ACCOUNT, INBOX, undefined)).cursor).toEqual({ uidValidity: '9', lastUid: 0 });
+  it('starts at 0 in an empty folder, so its first message is new, without asking the server anything more', async () => {
+    // A server may refuse `*` in an empty folder: the folder must not fail its check for being empty.
+    for (const empty of [folder([], 1, { last: false }), folder([], undefined, { last: false })]) {
+      expect((await fetchNew(empty.client, ACCOUNT, INBOX, undefined)).cursor).toEqual({ uidValidity: '9', lastUid: 0 });
+      expect(empty.asked()).toBe(0);
+      expect(empty.searches).toEqual([expect.objectContaining({ since: expect.any(Date) })]);
+    }
   });
 
   it('makes no cursor when the server refused the search, so the next poll looks back again', async () => {
     const { client } = folder([3, 17, 50], 51, { recent: false });
-    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow('refused to search INBOX');
+    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow('look back for recent mail was refused');
   });
 
   it('makes no cursor when mail was found but the poll had nothing left to take it with', async () => {
@@ -77,12 +88,12 @@ describe('a folder with nothing new on its first check', () => {
 
   it('fails rather than start at 0 when the folder will not say where it ends', async () => {
     const { client } = folder([3, 17, 50], undefined, { last: false });
-    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow('refused to say where the folder ends');
+    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow('would not say which message is its newest');
   });
 
   it('keeps the cursor it was given when a later check finds nothing', async () => {
-    const { client, searches } = folder([3, 17, 50], 51);
+    const { client, asked } = folder([3, 17, 50], 51);
     expect((await fetchNew(client, ACCOUNT, INBOX, { uidValidity: '9', lastUid: 60 })).cursor).toEqual({ uidValidity: '9', lastUid: 60 });
-    expect(searches).not.toContainEqual({ uid: '*' });
+    expect(asked()).toBe(0);
   });
 });

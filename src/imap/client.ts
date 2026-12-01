@@ -752,16 +752,19 @@ async function toMailMessage(
 
 /**
  * The UID of the newest message in the open folder, or 0 when it is empty:
- * from the UIDNEXT the server gave as the folder was opened, or else by asking
- * for the last UID.
+ * from the UIDNEXT the server gave as the folder was opened (1 in a folder
+ * that never held a message), or from its message count and the last
+ * message's UID when it gave none.
  */
 async function newestUid(client: ImapFlow, mailbox: ImapFlow['mailbox']): Promise<number> {
-  const next = typeof mailbox === 'object' ? Number(mailbox.uidNext ?? 0) : 0;
-  if (Number.isSafeInteger(next) && next > 1) return next - 1;
+  const opened = typeof mailbox === 'object' && mailbox ? mailbox : undefined;
+  const next = Number(opened?.uidNext ?? 0);
+  if (Number.isSafeInteger(next) && next >= 1) return next - 1;
+  if (opened?.exists === 0) return 0;
   // Not answered, it is not taken for an empty folder (cursor 0 is what let old mail through): the check fails instead.
-  const last = await client.search({ uid: '*' }, { uid: true });
-  if (last === false) throw new Error('the server refused to say where the folder ends');
-  return last?.length ? Math.max(...last) : 0;
+  const last = await client.fetchOne('*', { uid: true }).catch(() => false as const);
+  if (!last) throw new Error('the server would not say which message is its newest');
+  return last.uid;
 }
 
 /** Fetch messages after the folder cursor and return the messages plus new cursor. */
@@ -789,7 +792,7 @@ export async function fetchNew(
     const since = new Date(Date.now() - lookbackDays * 86_400_000);
     const found = await client.search(fresh ? { since } : { uid: `${floor + 1}:*` }, { uid: true });
     // Refused, a first look back has said nothing: no cursor is made from it, and the next poll looks again.
-    if (found === false && fresh) throw new Error(`the server refused to search ${folder.path} for recent mail`);
+    if (found === false && fresh) throw new Error('the look back for recent mail was refused or went unanswered');
     const foundUids = found || [];
 
     // `UID n:*` can include the last message as a fallback. Filter again here.

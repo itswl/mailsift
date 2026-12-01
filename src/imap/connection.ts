@@ -219,6 +219,8 @@ export interface ConnectOptions {
 }
 
 export async function connect(account: Account, options: ConnectOptions = {}): Promise<ImapFlow> {
+  // Before a token is refreshed for it: a refresh that fails as the service stops would count against the mailbox.
+  if (stopped) throw new ShuttingDownError('shutting down; no new mailbox connections');
   const auth = await authFor(account);
   const maxAttempts = connectAttempts(account);
   const who = options.purpose ? ` for ${options.purpose}` : '';
