@@ -19,7 +19,7 @@ This page describes installing and running mailsift. Nothing is configured in a 
 
 ## Docker
 
-The repository's `docker-compose.yml` runs the published image. It reads no `.env` file and fills in no variables, so there is nothing to edit before the first start:
+The repository's [`docker-compose.yml`](../../../raw/main/docker-compose.yml) runs the published image, and it is the only file needed: save it into an empty directory and run Compose there, without cloning the repository. It reads no `.env` file and fills in no variables, so there is nothing to edit before the first start:
 
 ```bash
 docker compose up -d
@@ -261,7 +261,7 @@ That deletes every setting, credential and triage record. Mail on the servers is
 docker compose pull && docker compose up -d
 ```
 
-When running from a git checkout, pull the source as well so the compose file matches the release. Settings, credentials and records stay in the volumes. To stay on one release, replace `latest` in the compose file's `image:` line with its version, written without the leading `v` (`0.3.5`, say); the Releases page lists them.
+When running from a git checkout, pull the source as well so the compose file matches the release. Settings, credentials and records stay in the volumes. To stay on one release, replace `latest` in the compose file's `image:` line with its version, written without the leading `v` (`0.5.0`, say); the Releases page lists them.
 
 ### From 0.3
 

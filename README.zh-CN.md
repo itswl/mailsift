@@ -23,11 +23,9 @@ English: [README.md](README.md)。详细文档在 [docs/](docs/) 目录，只有
 
 ## 快速开始
 
-需要 Docker 和 Compose。不需要编写任何配置文件，所有设置都在浏览器里完成。
+需要 Docker 和 Compose，外加一个文件：[`docker-compose.yml`](../../raw/main/docker-compose.yml)。把它存到一个空目录（在服务器上可以用 `curl -fsSLO` 加这个链接的地址），然后在这个目录里启动 mailsift。不需要克隆仓库，也不需要编写任何配置文件，所有设置都在浏览器里完成。
 
 ```bash
-git clone https://github.com/itswl/mailsift.git
-cd mailsift
 docker compose up -d
 docker compose logs mailsift
 ```
