@@ -192,6 +192,20 @@ describe('the gate', () => {
   });
 });
 
+describe('the leash, in the owner’s hand', () => {
+  it('moves one grant at a time and leaves the rest, as the page’s rung buttons do', async () => {
+    const store = seeded();
+    makeAgent(store, { name: 'hermes', role: 'assistant' });
+    const moved = await asOwner(store, 'set_grants', { name: 'hermes', grants: { send: 'on' } });
+    expect(moved['moved']).toEqual({ send: 'ask → on' });
+    expect(getAgent(store, 'hermes')!.grants).toMatchObject({ send: 'on', triage: 'on', delete: 'ask' });
+    await asOwner(store, 'set_grants', { name: 'hermes', role: 'observer' });
+    expect(getAgent(store, 'hermes')!.grants).toEqual({});
+    expect(await refusalOf(asOwner(store, 'set_grants', { name: 'hermes', grants: { send: 'maybe' } }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await refusalOf(asOwner(store, 'set_grants', { name: 'hermes', grants: { leash: 'on' } }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+});
+
 describe('the queue, with agents at work', () => {
   it('leaves what was handed to the owner to the owner: no agent settles it, files it or takes it back', async () => {
     const store = seeded();

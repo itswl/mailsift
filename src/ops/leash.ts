@@ -152,7 +152,8 @@ export function defineLeash(b: Builder): void {
         'agent had taken is given back.',
       inputSchema: {
         name: NAME,
-        grants: z.record(z.enum(GRANTS), z.enum(MODES)).optional(),
+        // Only the grants being moved: a record keyed by an enum is exhaustive in Zod 4, partialRecord is not.
+        grants: z.partialRecord(z.enum(GRANTS), z.enum(MODES)).optional(),
         role: z.enum(ROLE_NAMES as [string, ...string[]]).optional(),
       },
     },
