@@ -29,7 +29,7 @@ import { MailPlace } from './pages/mail.tsx';
 import { Reader } from './pages/reader.tsx';
 import { Settings } from './pages/settings.tsx';
 import { Icon, type IconName } from './ui/icons.tsx';
-import { Menu, Notice, Sheet, Toasts, useWide } from './ui/kit.tsx';
+import { Menu, Notice, Seg, Sheet, Toasts, useWide } from './ui/kit.tsx';
 
 const PLACE_ICON: Record<Place, IconName> = { inbox: 'inbox', mail: 'mail', activity: 'activity', agents: 'agents', settings: 'settings' };
 const PLACE_ORDER: Place[] = ['inbox', 'mail', 'activity', 'agents', 'settings'];
@@ -234,7 +234,11 @@ function Bar(props: { onMenu: () => void }): JSX.Element {
   const deep = Boolean(now.message) || now.rest.length > 0;
   const wide = useWide();
   // On a wide window a message opens beside its list: the bar belongs to the place, not to the message.
-  const back = deep && !(wide && now.message && now.rest.length === 0);
+  // On a phone the folders are one of the three surfaces under the bar, not a level below the mail.
+  const foldersRoot = !wide && !now.message && now.place === 'mail' && now.rest.length === 1 && now.rest[0] === 'folders';
+  const back = deep && !foldersRoot && !(wide && now.message && now.rest.length === 0);
+  // The row of surfaces says how many things need you on its first pill: the bar does not say it twice.
+  const surfaces = !wide && !now.message && now.place === 'mail';
   useEffect(() => {
     const onScroll = (): void => setScrolled(window.scrollY > 6);
     onScroll();
@@ -255,13 +259,43 @@ function Bar(props: { onMenu: () => void }): JSX.Element {
       {!back && now.place !== 'inbox' && <span style="width:6px" />}
       <span class="bar-title clip">{back && now.message ? '' : title}</span>
       <span class="grow" />
-      <NeedsPill />
+      {!surfaces && <NeedsPill />}
       <Freshness />
       {(now.place === 'inbox' || now.place === 'mail') && !now.message && (
         <button class="iconbtn bar-write" aria-label={t('shell.write')} onClick={() => startCompose({ mode: 'new' })}><Icon name="pencil" /></button>
       )}
       <button class="iconbtn bar-menu" aria-label={t('shell.menu')} onClick={props.onMenu}><Icon name="menu" /></button>
     </header>
+  );
+}
+
+type Surface = 'inbox' | 'mail' | 'folders';
+
+/**
+ * On a phone, the three ways into mail one tap apart, under the bar: the
+ * inbox with how many things need you, everything judged, and the folders.
+ * A wide window has them in its rail and needs no second row. Shown while a
+ * list is on screen, not over a message.
+ */
+function Surfaces(): JSX.Element | null {
+  const now = route.value;
+  const wide = useWide();
+  if (wide || now.message || (now.place !== 'inbox' && now.place !== 'mail')) return null;
+  const at: Surface = now.place === 'inbox' ? 'inbox' : now.rest[0] === 'folders' ? 'folders' : 'mail';
+  const needs = (overview.value?.needsYou ?? 0) + (overview.value?.proposals ?? 0);
+  const to: Record<Surface, string> = { inbox: '#/', mail: hashOf({ place: 'mail' }), folders: '#/mail/folders' };
+  return (
+    <nav class="surfaces" aria-label={t('shell.surfaces')}>
+      <Seg<Surface>
+        value={at}
+        options={[
+          { value: 'inbox', label: needs ? `${t('place.inbox')} ${needs}` : t('place.inbox') },
+          { value: 'mail', label: t('place.mail') },
+          { value: 'folders', label: t('mail.folders') },
+        ]}
+        onChange={(next) => go(to[next])}
+      />
+    </nav>
   );
 }
 
@@ -379,6 +413,7 @@ function Shell(): JSX.Element {
       <Rail onKeys={() => setKeys(true)} />
       <div class="main">
         <Bar onMenu={() => setMenu(true)} />
+        <Surfaces />
         {(newerBuild.value || offline.value || restarting || now?.restart.manual) && (
           <div class="page" style="padding-bottom:0;padding-top:6px">
             <div class="stack">

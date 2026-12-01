@@ -65,7 +65,7 @@ Then move each of its grants on its page, and write under **Instructions for age
 
 ## The page
 
-Open the page and sign in with the administrator password. It has five places; a wide window shows them in a rail, and on a phone they are in the menu.
+Open the page and sign in with the administrator password. It has five places; a wide window shows them in a rail, and on a phone they are in the menu, with Inbox, Mail and Folders one tap apart in a row under the bar.
 
 - **Inbox**: what needs you, said first, in a sentence. A fresh code to copy; what agents ask to do, with Do it, Edit first and No; what they handed to you, with their reason; the mail that was judged to matter, each with a ring to tick it off or a swipe to put it off until later; and what agents have in hand.
 - **Mail**: everything judged, by day, with filters and the search; ask a question across your mail; open any folder, read live; select several to act on at once.
