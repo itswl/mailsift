@@ -19,7 +19,7 @@ This page describes installing and running mailsift. Nothing is configured in a 
 
 ## Docker
 
-The repository's [`docker-compose.yml`](../../../raw/main/docker-compose.yml) runs the published image, and it is the only file needed: save it into an empty directory and run Compose there, without cloning the repository. It reads no `.env` file and fills in no variables, so there is nothing to edit before the first start:
+The repository's [`docker-compose.yml`](../../../raw/main/docker-compose.yml) runs the published image, and it is the only file needed: download it into a directory named `mailsift` ([Quick start](../README.md#quick-start) has the command) and run Compose there, without cloning the repository. The directory's name becomes the volumes' prefix, as in [Backups](#backups-and-the-encryption-key). It reads no `.env` file and fills in no variables, so there is nothing to edit before the first start:
 
 ```bash
 docker compose up -d

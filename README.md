@@ -23,9 +23,11 @@ mailsift watches all your IMAP mailboxes, spam folders included. It judges each 
 
 ## Quick start
 
-You need Docker with Compose, and one file: [`docker-compose.yml`](../../raw/main/docker-compose.yml). Save it into an empty directory (on a server, `curl -fsSLO` followed by the link's address) and start mailsift there. There is nothing to clone and no configuration file to write: everything is set up in the browser.
+You need Docker with Compose. There is nothing to clone and no configuration file to write: one file, [`docker-compose.yml`](docker-compose.yml), starts it, and everything is set up in the browser.
 
 ```bash
+mkdir mailsift && cd mailsift
+curl -fsSLO https://raw.githubusercontent.com/itswl/mailsift/main/docker-compose.yml
 docker compose up -d
 docker compose logs mailsift
 ```
