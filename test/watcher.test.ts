@@ -7,6 +7,7 @@ import type { WatchConfig } from '../src/config.js';
 import * as triageModule from '../src/services/triage.js';
 import * as health from '../src/services/health.js';
 import * as clientModule from '../src/imap/client.js';
+import { resumeConnecting, stopConnecting } from '../src/imap/connection.js';
 import * as sentModule from '../src/imap/sent.js';
 import type { SentCursorRow, SentRecord } from '../src/services/state.js';
 import type { ImapFlow } from 'imapflow';
@@ -505,6 +506,23 @@ describe('mailboxes saved while the service runs', () => {
     expect(state.getMeta(HEARTBEAT_KEY)).toBeFalsy();
     expect(await w.pollAccounts([])).toMatchObject({ accountsOk: 0 });
     expect(collected).toEqual(['new@qq.com']);
+  });
+
+  it('does not count a check the service hung up on as it stopped against the mailbox', async () => {
+    const { w } = watcher();
+    vi.spyOn(w, 'collectAccount').mockRejectedValue(new Error('shutting down; no new mailbox connections'));
+    const failure = vi.spyOn(health, 'recordAccountFailure');
+    stopConnecting();
+    try {
+      const stats = await w.pollAccounts([account('new')]);
+      expect(stats.accountsFailed).toBe(1);
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      resumeConnecting();
+    }
+    // Not stopping, a failure is counted as ever.
+    await w.pollAccounts([account('new')]);
+    expect(failure).toHaveBeenCalledTimes(1);
   });
 });
 

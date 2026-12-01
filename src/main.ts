@@ -434,14 +434,14 @@ async function monitor(): Promise<number> {
     setAccounts: (accounts) => watcher.setAccounts(accounts),
     ...(listeners
       ? {
-        listen: (accounts: readonly Account[]) => listeners.reconcile(accounts),
+        listen: (accounts: readonly Account[], renew: ReadonlySet<string>) => listeners.reconcile(accounts, renew),
         checked: (accounts: readonly Account[]) => listeners.catchUp(accounts),
       }
       : {}),
     forget: (username) => forgetSessions(username),
     poll: (accounts) => watcher.pollAccounts(accounts),
   });
-  onMailboxesChanged((accounts) => mailboxes.update(accounts));
+  onMailboxesChanged((accounts, renewed) => mailboxes.update(accounts, renewed));
 
   let server: Server;
   try {
@@ -464,8 +464,9 @@ async function monitor(): Promise<number> {
     stopped = true;
     log.info(`${why}; exiting after the current poll.`);
     stopping = true;
-    // A mailbox saved from now on is read by the next start instead.
+    // A mailbox saved from now on is read by the next start instead, and no check of one saved before begins.
     onMailboxesChanged(undefined);
+    void mailboxes.stop();
     clock.stop();
     coordinator.wake();
     // Hang up on connections still being made and make no more: a poll
@@ -480,8 +481,8 @@ async function monitor(): Promise<number> {
   onRestartRequested(() => stop('Restarting to apply settings'));
 
   await runForever(coordinator);
-  // A check of mailboxes just saved finishes too, as the scheduled one does; bounded, because a stop cannot hang.
-  await Promise.race([mailboxes.stop(), sleep(30_000, undefined, { ref: false })]);
+  // A check of mailboxes just saved that is under way finishes too, as the scheduled poll does.
+  await mailboxes.settled();
   // The page stays up while the last poll finishes, so it can see the restart through.
   server.close();
   server.closeAllConnections();

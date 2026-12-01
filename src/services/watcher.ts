@@ -9,6 +9,7 @@ import type { ImapFlow } from 'imapflow';
 import { IMPORTANCE_RANK, type Account, type Importance, type Rules, type WatchConfig } from '../config.js';
 import {
   connect,
+  connectingStopped,
   fetchNew,
   listFolders,
   sentFolderPath,
@@ -264,19 +265,29 @@ export class Watcher {
           for (const dead of result.deadLetters ?? []) {
             deadLetters.push({ ...dead, account: account.username });
           }
-          const healthTask = failures.length
-            ? health.recordAccountFailure(this.state, this.sink, account, failures.join('; '))
-            : health.recordAccountSuccess(this.state, this.sink, account);
-          await healthTask.catch((e) => log.error(`Failed to send account health notice: ${e}`));
+          if (failures.length && connectingStopped()) {
+            log.info(`[${account.name}] cut off by the service stopping; not counted against the mailbox`);
+          } else {
+            const healthTask = failures.length
+              ? health.recordAccountFailure(this.state, this.sink, account, failures.join('; '))
+              : health.recordAccountSuccess(this.state, this.sink, account);
+            await healthTask.catch((e) => log.error(`Failed to send account health notice: ${e}`));
+          }
         } catch (error) {
           stats.accountsFailed += 1;
           stats.failures.push(`${account.name}: ${error}`);
+          metrics.addCounter('mailsift.accounts.processed', 1, { provider: account.provider, outcome: 'failure' });
+          // Hung up on by a stop (a restart for a setting saved, say), it says nothing about the mailbox:
+          // counted, two such in a row would send an outage alert, and a recovery after the start.
+          if (connectingStopped()) {
+            log.info(`[${account.name}] cut off by the service stopping; not counted against the mailbox: ${error}`);
+            continue;
+          }
           log.error(`[${account.name}] account processing failed: ${error}`);
           // Account loss must be visible; silent monitoring gaps are unacceptable.
           await health
             .recordAccountFailure(this.state, this.sink, account, error)
             .catch((e) => log.error(`Failed to send account failure alert: ${e}`));
-          metrics.addCounter('mailsift.accounts.processed', 1, { provider: account.provider, outcome: 'failure' });
         }
       }
     };

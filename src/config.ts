@@ -83,6 +83,20 @@ export interface Account {
   authservId?: string;
 }
 
+/**
+ * Whether two versions of a mailbox are read over the same connection: the
+ * same server, sign-in and folders. Its name, the name mail is sent under,
+ * where it sends from and its authserv-id can change without a new one.
+ */
+export function sameConnection(a: Account | undefined, b: Account): boolean {
+  return a !== undefined
+    && a.provider === b.provider
+    && a.username.toLowerCase() === b.username.toLowerCase()
+    && a.host === b.host && a.port === b.port && a.useSsl === b.useSsl
+    && a.auth === b.auth && (a.password ?? '') === (b.password ?? '')
+    && a.folders.length === b.folders.length && a.folders.every((folder, index) => folder === b.folders[index]);
+}
+
 export interface Rules {
   alwaysImportant: string[];
   neverImportant: string[];

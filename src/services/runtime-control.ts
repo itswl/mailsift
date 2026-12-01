@@ -36,7 +36,7 @@ let restartHandler: (() => void) | undefined;
 let restartTimer: NodeJS.Timeout | undefined;
 let restartPending = false;
 let manualRestartNeeded = false;
-let mailboxHandler: ((accounts: Account[]) => void) | undefined;
+let mailboxHandler: ((accounts: Account[], renewed: string[]) => void) | undefined;
 
 export function bootId(): string {
   return BOOT_ID;
@@ -66,9 +66,11 @@ export function onRestartRequested(handler: (() => void) | undefined): void {
 
 /**
  * How the running service takes a new list of mailboxes without a restart;
- * set by main while it checks mail, and cleared as it stops.
+ * set by main while it checks mail, and cleared as it stops. `renewed` names
+ * mailboxes signed in to again, whose connections start over though nothing
+ * else about them changed.
  */
-export function onMailboxesChanged(handler: ((accounts: Account[]) => void) | undefined): void {
+export function onMailboxesChanged(handler: ((accounts: Account[], renewed: string[]) => void) | undefined): void {
   mailboxHandler = handler;
 }
 
@@ -81,8 +83,8 @@ export function mailboxesChangeInPlace(): boolean {
 }
 
 /** Hand the running service the mailboxes it is to check from now on (when mailboxesChangeInPlace says it can). */
-export function changeMailboxes(accounts: Account[]): void {
-  mailboxHandler?.(accounts);
+export function changeMailboxes(accounts: Account[], renewed: string[] = []): void {
+  mailboxHandler?.(accounts, renewed);
 }
 
 export type RestartOutcome = 'scheduled' | 'manual';

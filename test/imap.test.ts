@@ -1022,6 +1022,18 @@ describe('the reader\'s kept connection', () => {
     expect(openSessions()).toBe(1);
   });
 
+  it('does not lend a kept connection to the mailbox once it is saved with another server or sign-in', async () => {
+    await withSession(ME, async () => undefined);
+    // Another name keeps it.
+    await withSession({ ...ME, name: 'renamed' }, async () => undefined);
+    expect(connects()).toBe(1);
+    // A new password, made before anyone let go of the old connection: the old one says goodbye, a new one signs in.
+    await withSession({ ...ME, password: 'new password' }, async () => undefined);
+    expect(connects()).toBe(2);
+    expect(fake.server.calls).toContain('logout');
+    expect(openSessions()).toBe(1);
+  });
+
   it('gives up on a request that outlasts its time, and frees the mailbox for the next', async () => {
     const stuck = withSession(ME, () => new Promise<never>(() => undefined), { timeoutMs: 30 });
     const next = withSession(ME, async () => 'answered');

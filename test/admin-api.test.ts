@@ -257,18 +257,29 @@ describe('the settings API', { timeout: 30_000 }, () => {
     await call('/api/admin/mailboxes/save', { body: { id, mailbox: { provider: '163', username: 'me@163.com', enabled: false } } });
     expect(handed.at(-1)).toEqual(['me@qq.com']);
     expect(handed).toHaveLength(3);
+    // Removed while switched off, it is gone from nothing that runs.
     const removed = await call('/api/admin/mailboxes/delete', { body: { id } });
     expect(removed.json).toMatchObject({ deleted: true, applied: 'none' });
     expect(handed).toHaveLength(3);
+    // Removed while it is being checked, it is handed over too.
+    const other = await call('/api/admin/mailboxes/save', { body: { mailbox: { provider: '126', username: 'me@126.com', password: 'pw' } } });
+    expect(handed.at(-1)).toEqual(['me@qq.com', 'me@126.com']);
+    const gone = await call('/api/admin/mailboxes/delete', { body: { id: (other.json['mailbox'] as Record<string, unknown>)['id'] } });
+    expect(gone.json).toMatchObject({ deleted: true, applied: 'none' });
+    expect(handed.at(-1)).toEqual(['me@qq.com']);
+    expect(handed).toHaveLength(5);
 
-    // A setting the service read as it started still restarts it, and a mailbox saved after that waits for the restart too.
+    // A setting the service read as it started still restarts it, and a mailbox saved while that restart is coming waits
+    // for it, even once the setting is back as it was.
     process.env.MAILSIFT_SUPERVISED = '1';
     onRestartRequested(() => undefined);
     const value = await call('/api/admin/settings', { body: { values: { DIGEST_HOUR: '7' } } });
     expect(value.json).toMatchObject({ applied: 'scheduled' });
-    const later = await call('/api/admin/mailboxes/save', { body: { mailbox: { provider: '126', username: 'me@126.com', password: 'pw' } } });
+    await call('/api/admin/settings', { body: { values: { DIGEST_HOUR: '' } } });
+    expect(restartState().pending).toBe(true);
+    const later = await call('/api/admin/mailboxes/save', { body: { mailbox: { provider: 'sina', username: 'me@sina.com', password: 'pw' } } });
     expect(later.json).toMatchObject({ applied: 'scheduled' });
-    expect(handed).toHaveLength(3);
+    expect(handed).toHaveLength(5);
   });
 
   it('restarts for the last mailbox going away, and when no mail is being checked', async () => {
@@ -376,6 +387,30 @@ describe('signing in to Gmail and Outlook', { timeout: 30_000 }, () => {
     const plain = await site('/?state=whatever');
     expect(plain.answer.status).toBe(200);
     expect(plain.answer.contentType).toContain('text/html');
+  });
+
+  it('connects a mailbox signed in to again afresh, and checks it, while mail is being checked', async () => {
+    setServerMode('setup');
+    const id = await gmailMailbox();
+    // A fresh answer for each sign-in: a body is read once.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+      JSON.stringify({ access_token: 'ya29.access', refresh_token: '1//refresh', expires_in: 3600 }), { status: 200 },
+    ));
+    const signIn = async (): Promise<Record<string, unknown>> => {
+      const start = await call('/api/admin/oauth/start', { body: { id }, headers: { host: 'mail.example.com', 'x-forwarded-proto': 'https' } });
+      return (await call('/api/admin/oauth/finish', { body: { url: `http://localhost:8765/?state=${start.json['state']}&code=abc` } })).json;
+    };
+    await signIn();
+    // Set up and checking it.
+    setServerMode('running');
+    updateSettings((doc) => { doc.setupCompletedAt = new Date().toISOString(); });
+    rememberBootState(readSettings(), authorizedUsernames());
+    const handed: Array<{ accounts: string[]; renewed: string[] }> = [];
+    onMailboxesChanged((accounts, renewed) => { handed.push({ accounts: accounts.map((account) => account.username), renewed }); });
+    // Its token refused, the owner signs in again: nothing in the list changed, but it starts over.
+    const again = await signIn();
+    expect(again).toMatchObject({ authorized: true, applied: 'none' });
+    expect(handed).toEqual([{ accounts: ['me@gmail.com'], renewed: ['me@gmail.com'] }]);
   });
 
   it('asks for the redirected address to be pasted back when the page is reached over HTTPS', async () => {

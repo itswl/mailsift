@@ -23,7 +23,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ImapFlow } from 'imapflow';
 import { getAccessToken } from './auth.js';
-import { needsOAuth, type Account } from '../config.js';
+import { needsOAuth, sameConnection, type Account } from '../config.js';
 import { getLogger } from '../logger.js';
 
 const log = getLogger('imap');
@@ -133,6 +133,11 @@ export function stopConnecting(): void {
   for (const client of connecting) hangUp(client);
   connecting.clear();
   closeSessions();
+}
+
+/** Whether the service is stopping: a mailbox that fails now was most likely hung up on, not down. */
+export function connectingStopped(): boolean {
+  return stopped;
 }
 
 /** For a process that goes on after all, which in practice means a test. */
@@ -434,6 +439,8 @@ const SESSION_WORK_MS = 30_000;
 
 interface Session {
   client: ImapFlow;
+  /** The mailbox as it was when this connection was made: one saved since with another server or sign-in gets its own. */
+  made: Account;
   timer?: NodeJS.Timeout;
   /** Its mailbox was removed or changed: closed once the work on it is done, never kept for more. */
   retired?: boolean;
@@ -554,7 +561,7 @@ async function onSession<T>(account: Account, work: (client: ImapFlow) => Promis
     const recent = failures.get(key);
     if (recent && Date.now() - recent.at < FAILURE_MEMORY_MS) throw recent.error;
     try {
-      const session: Session = { client: await connectInteractive(account, options.timing) };
+      const session: Session = { client: await connectInteractive(account, options.timing), made: account };
       failures.delete(key);
       sessions.set(key, session);
       return session;
@@ -565,6 +572,11 @@ async function onSession<T>(account: Account, work: (client: ImapFlow) => Promis
   };
 
   let session = sessions.get(key);
+  // Made before the mailbox was saved with another server or sign-in: not the connection this request is for.
+  if (session && !sameConnection(session.made, account)) {
+    endSession(key, session, true);
+    session = undefined;
+  }
   const kept = Boolean(session?.client.usable);
   if (session && !kept) endSession(key, session, false);
   if (!session || !kept) session = await open();

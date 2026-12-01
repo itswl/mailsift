@@ -344,32 +344,59 @@ describe('IDLE supervisor', () => {
     await settle();
     expect(clients.map((c) => c.who)).toEqual(['qq:x', 'work:x', 'old:x']);
 
-    // One added, one with a new password, one removed, and one as it was.
+    // One added, one with a new password, one removed, and one saved with only another name.
     const NEW: Account = { ...ACCOUNT, name: 'new', username: 'new@qq.com' };
-    await supervisor.reconcile([ACCOUNT, { ...WORK, password: 'y' }, NEW]);
+    await supervisor.reconcile([{ ...ACCOUNT, name: 'renamed' }, { ...WORK, password: 'y' }, NEW]);
     await settle();
     const by = (who: string): FakeClient => clients.find((c) => c.who === who)!.client;
-    // The one as it was keeps its connection: no logout, no second sign-in.
+    // The one only renamed keeps its connection, and its listener goes by the new name.
     expect(by('qq:x').logout).not.toHaveBeenCalled();
-    expect(clients.filter((c) => c.who.startsWith('qq:'))).toHaveLength(1);
+    expect(clients.filter((c) => c.who.startsWith('qq:') || c.who.startsWith('renamed:'))).toHaveLength(1);
     // The changed one signed out before it signed in again; the removed one signed out; the new one signed in.
     expect(by('work:x').logout).toHaveBeenCalledTimes(1);
     expect(by('old:x').logout).toHaveBeenCalledTimes(1);
-    expect(clients.map((c) => c.who)).toEqual(['qq:x', 'work:x', 'old:x', 'work:y', 'new:x']);
+    expect(clients.map((c) => c.who).sort()).toEqual(['new:x', 'old:x', 'qq:x', 'work:x', 'work:y']);
     expect(events.indexOf('out work:x')).toBeLessThan(events.indexOf('in work:y'));
-    expect(supervisor.listeners.map((l) => `${l.account.name}:${l.account.password}`).sort()).toEqual(['new:x', 'qq:x', 'work:y']);
+    expect(supervisor.listeners.map((l) => `${l.account.name}:${l.account.password}`).sort()).toEqual(['new:x', 'renamed:x', 'work:y']);
 
-    // The same list again changes nothing.
-    await supervisor.reconcile([ACCOUNT, { ...WORK, password: 'y' }, NEW]);
+    // The same list again changes nothing; signed in to again, a mailbox connects again though nothing else changed.
+    await supervisor.reconcile([{ ...ACCOUNT, name: 'renamed' }, { ...WORK, password: 'y' }, NEW]);
     expect(connect).toHaveBeenCalledTimes(5);
+    await supervisor.reconcile([{ ...ACCOUNT, name: 'renamed' }, { ...WORK, password: 'y' }, NEW], new Set(['new@qq.com']));
+    await settle();
+    expect(connect).toHaveBeenCalledTimes(6);
+    expect(by('new:x').logout).toHaveBeenCalledTimes(1);
 
     // Stopped, every listener signs out, and a later change starts nothing.
     await supervisor.stop();
     expect(by('qq:x').logout).toHaveBeenCalledTimes(1);
     expect(by('work:y').logout).toHaveBeenCalledTimes(1);
-    expect(by('new:x').logout).toHaveBeenCalledTimes(1);
     await supervisor.reconcile([ACCOUNT, WORK]);
     await settle();
-    expect(connect).toHaveBeenCalledTimes(5);
+    expect(connect).toHaveBeenCalledTimes(6);
+  });
+
+  it('starts a new mailbox\'s listener at once while another mailbox is still signing out', async () => {
+    process.env.IMAP_IDLE_FOLDERS = 'INBOX';
+    const SLOW: Account = { ...ACCOUNT, name: 'slow', username: 'slow@qq.com' };
+    let signedOut: (() => void) | undefined;
+    const connect = vi.fn(async (account: Account) => {
+      const client = new FakeClient();
+      // The slow mailbox's server takes its time to say goodbye to its first listener.
+      if (account.name === 'slow' && account.password === 'x') client.logout = vi.fn(() => new Promise<void>((resolve) => { signedOut = () => { client.close(); resolve(); }; }));
+      return client.asImapFlow();
+    });
+    const supervisor = new IdleSupervisor([SLOW], vi.fn(), { connect, sleep: () => new Promise(() => undefined), debounceMs: 5 });
+    supervisor.start();
+    await settle();
+    const NEXT: Account = { ...ACCOUNT, name: 'next', username: 'next@qq.com' };
+    void supervisor.reconcile([{ ...SLOW, password: 'changed' }, NEXT]);
+    await settle();
+    // The new mailbox signed in; the changed one waits for its old listener's goodbye.
+    expect(connect.mock.calls.map(([account]) => `${account.name}:${account.password}`)).toEqual(['slow:x', 'next:x']);
+    signedOut!();
+    await settle();
+    expect(connect.mock.calls.map(([account]) => `${account.name}:${account.password}`)).toEqual(['slow:x', 'next:x', 'slow:changed']);
+    await supervisor.stop();
   });
 });

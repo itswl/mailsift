@@ -10,7 +10,7 @@
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { ImapFlow } from 'imapflow';
-import type { Account } from '../config.js';
+import { sameConnection, type Account } from '../config.js';
 import { connect, imapErrorText, isTransientConnectError, listFolders } from './client.js';
 import { ALL_TOKEN, resolveFolders, type Folder } from './folders.js';
 import { getLogger } from '../logger.js';
@@ -115,12 +115,26 @@ export class FolderListener {
     this.releaseStop = resolve;
   });
 
+  private current: Account;
+
   constructor(
-    readonly account: Account,
+    account: Account,
     readonly token: string,
     private readonly onWake: WakeHandler,
     private readonly deps: ListenerDeps = DEFAULT_DEPS,
-  ) {}
+  ) {
+    this.current = account;
+  }
+
+  /** The mailbox it listens to, as last saved. */
+  get account(): Account {
+    return this.current;
+  }
+
+  /** The same mailbox, saved with another name (or anything else that needs no new connection): the connection stays. */
+  useAccount(account: Account): void {
+    this.current = account;
+  }
 
   private get label(): string {
     return `${this.account.name}/${this.folder?.path ?? this.token}`;
@@ -327,16 +341,15 @@ export class FolderListener {
   }
 }
 
-/** Whether two versions of a mailbox connect the same way: anything else needs its listeners anew. */
-function sameAccount(a: Account | undefined, b: Account): boolean {
-  return a !== undefined && JSON.stringify(a) === JSON.stringify(b);
-}
+const addressOf = (account: Account): string => account.username.trim().toLowerCase();
 
 /** All IDLE listeners of a process: one per configured account and IDLE folder. */
 export class IdleSupervisor {
   readonly listeners: FolderListener[] = [];
   private readonly tokens: string[];
   private readonly deps: ListenerDeps;
+  /** Per mailbox, its old listeners signing out: its new ones sign in after. */
+  private readonly leaving = new Map<string, Promise<void>>();
   private stopped = false;
 
   constructor(accounts: readonly Account[], private readonly onWake: WakeHandler, deps: Partial<ListenerDeps> = {}) {
@@ -361,38 +374,62 @@ export class IdleSupervisor {
 
   /**
    * Listen to these mailboxes from now on, as they were saved while the
-   * service runs. A mailbox that is gone, or whose settings changed, has its
-   * listeners logged out; a new or changed one gets listeners of its own; and
-   * every other mailbox keeps the connections it has. A changed mailbox signs
-   * out before it signs in again, since providers count an account's sessions.
+   * service runs. A mailbox that is gone, whose connection changed, or that
+   * was signed in to again (`renew`, by address) has its listeners logged out,
+   * and a new or changed one gets listeners of its own, which sign in once the
+   * old ones of that mailbox have signed out (providers count an account's
+   * sessions). Every other mailbox keeps its connections, and one saved with
+   * only another name keeps them too. A mailbox waits for nothing of another's:
+   * this returns once the new listeners have started.
    */
-  async reconcile(accounts: readonly Account[]): Promise<void> {
-    if (this.stopped) return;
-    const wanted = new Map(accounts.map((account) => [account.username.toLowerCase(), account]));
+  reconcile(accounts: readonly Account[], renew: ReadonlySet<string> = new Set()): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    const wanted = new Map(accounts.map((account) => [addressOf(account), account]));
     const keep: FolderListener[] = [];
     const drop: FolderListener[] = [];
     for (const listener of this.listeners) {
-      (sameAccount(wanted.get(listener.account.username.toLowerCase()), listener.account) ? keep : drop).push(listener);
+      const address = addressOf(listener.account);
+      const next = wanted.get(address);
+      if (next && sameConnection(listener.account, next) && !renew.has(address)) {
+        listener.useAccount(next);
+        keep.push(listener);
+      } else {
+        drop.push(listener);
+      }
     }
-    const kept = new Set(keep.map((listener) => listener.account.username.toLowerCase()));
-    const fresh = this.listenersFor(accounts.filter((account) => !kept.has(account.username.toLowerCase())));
+    const kept = new Set(keep.map((listener) => addressOf(listener.account)));
+    const fresh = this.listenersFor(accounts.filter((account) => !kept.has(addressOf(account))));
     // In the list before anything is awaited, so a stop that comes meanwhile stops them too.
     this.listeners.splice(0, this.listeners.length, ...keep, ...fresh);
-    if (drop.length === 0 && fresh.length === 0) return;
-    await Promise.allSettled(drop.map((listener) => listener.stop()));
-    if (this.stopped) return;
-    for (const listener of fresh) listener.start();
-    log.info(`IMAP IDLE: ${fresh.length} listener(s) started and ${drop.length} stopped for the mailboxes saved; ${keep.length} kept`);
+    for (const address of new Set(drop.map((listener) => addressOf(listener.account)))) {
+      const before = this.leaving.get(address);
+      const gone = Promise.allSettled([before, ...drop.filter((listener) => addressOf(listener.account) === address).map((listener) => listener.stop())])
+        .then(() => undefined);
+      this.leaving.set(address, gone);
+      void gone.then(() => { if (this.leaving.get(address) === gone) this.leaving.delete(address); });
+    }
+    const started = fresh.map((listener) => {
+      const leaving = this.leaving.get(addressOf(listener.account));
+      if (!leaving) {
+        listener.start();
+        return Promise.resolve();
+      }
+      return leaving.then(() => { if (!this.stopped && this.listeners.includes(listener)) listener.start(); });
+    });
+    if (drop.length || fresh.length) {
+      log.info(`IMAP IDLE: ${fresh.length} listener(s) started and ${drop.length} stopped for the mailboxes saved; ${keep.length} kept`);
+    }
+    return Promise.all(started).then(() => undefined);
   }
 
   /** Have the listeners of these mailboxes fetch what came in since their check (see FolderListener.catchUp). */
   catchUp(accounts: readonly Account[]): void {
-    const checked = new Set(accounts.map((account) => account.username.toLowerCase()));
-    for (const listener of this.listeners) if (checked.has(listener.account.username.toLowerCase())) listener.catchUp();
+    const checked = new Set(accounts.map(addressOf));
+    for (const listener of this.listeners) if (checked.has(addressOf(listener.account))) listener.catchUp();
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
-    await Promise.allSettled(this.listeners.map((listener) => listener.stop()));
+    await Promise.allSettled([...this.listeners.map((listener) => listener.stop()), ...this.leaving.values()]);
   }
 }

@@ -216,7 +216,7 @@ type Applied = 'none' | RestartOutcome;
  * exception: while mail is being checked, a mailbox added, changed, removed
  * or signed in is taken in place, and only its own connections change.
  */
-function apply(doc: SettingsDocument, reason: string): Applied {
+function apply(doc: SettingsDocument, reason: string, signedIn?: string): Applied {
   const authorized = authorizedUsernames();
   // What is read where it is used holds from now on, whatever else the save needs.
   applyLiveSettings(doc);
@@ -225,19 +225,26 @@ function apply(doc: SettingsDocument, reason: string): Applied {
     return 'none';
   }
   const change = pendingChange(doc, authorized);
-  if (change === 'none') return restartState().pending ? 'scheduled' : 'none';
-  if (change === 'mailboxes' && takeMailboxes(doc, authorized)) return 'none';
+  if (change === 'none') {
+    // Signed in again to a mailbox already being checked: nothing in the list changed, but its connections start over.
+    if (signedIn) takeMailboxes(doc, authorized, signedIn);
+    return restartState().pending ? 'scheduled' : 'none';
+  }
+  if (change === 'mailboxes' && takeMailboxes(doc, authorized, signedIn)) return 'none';
   return requestRestart(reason);
 }
 
 /**
  * Hand the running service its new mailboxes, when it can take them: it is
  * checking mail, no restart is coming, and a mailbox is left to check. The
- * last one going away is a restart, into serving the page alone.
+ * last one going away is a restart, into serving the page alone. A mailbox
+ * just signed in to (`signedIn`) connects again and is checked at once, even
+ * when it was in the list already: listeners that a refused sign-in sent into
+ * a long wait would otherwise sit it out.
  */
-function takeMailboxes(doc: SettingsDocument, authorized: ReadonlySet<string>): boolean {
+function takeMailboxes(doc: SettingsDocument, authorized: ReadonlySet<string>, signedIn?: string): boolean {
   if (!mailboxesChangeInPlace() || readyAccounts(doc, authorized).length === 0) return false;
-  changeMailboxes(putMailboxesInPlace(doc, authorized));
+  changeMailboxes(putMailboxesInPlace(doc, authorized), signedIn ? [signedIn] : []);
   return true;
 }
 
@@ -490,7 +497,7 @@ async function finishSignIn(
     const detail = error instanceof Error ? error.message.slice(0, 240) : '';
     return { ok: false, message: (zh ? '换取授权令牌失败：' : 'The provider did not hand over a token: ') + detail };
   }
-  return { ok: true, applied: apply(readSettings(), 'a mailbox was authorized') };
+  return { ok: true, applied: apply(readSettings(), 'a mailbox was authorized', mailbox.username) };
 }
 
 function callbackParams(raw: string): URLSearchParams | undefined {

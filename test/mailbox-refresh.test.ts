@@ -79,23 +79,39 @@ describe('a mailbox saved while the service runs', () => {
     await refresher.settled();
   });
 
-  it('brings the listeners to the latest list when changes come while they are being changed', async () => {
+  it('changes the listeners on every save, without waiting for an earlier change', async () => {
     const t = targets();
-    let release: (() => void) | undefined;
-    t.listen = vi.fn(async (accounts: readonly Account[]) => {
-      t.log.push(`listen ${accounts.map((a) => a.name).join(',')}`);
-      if (!release) await new Promise<void>((resolve) => { release = resolve; });
+    const calls: string[] = [];
+    t.listen = vi.fn((accounts: readonly Account[], renew: ReadonlySet<string>) => {
+      calls.push(`${accounts.map((a) => a.name).join(',')}${renew.size ? ` renew ${[...renew].join(',')}` : ''}`);
+      // An earlier change still signing out does not hold this one up.
+      return new Promise<void>(() => undefined);
     });
     t.poll = async () => undefined;
     const refresher = new MailboxRefresher([account('qq')], t);
     refresher.update([account('qq'), account('a')]);
-    refresher.update([account('qq'), account('a'), account('b')]);
-    refresher.update([account('qq'), account('b')]);
-    await settle();
-    expect(t.listen).toHaveBeenCalledTimes(1);
-    release!();
+    refresher.update([account('qq'), account('b')], ['b@qq.com']);
+    expect(calls).toEqual(['qq,a', 'qq,b renew b@qq.com']);
+  });
+
+  it('keeps a mailbox saved with only another name connected, and does not check it', async () => {
+    const t = targets();
+    const refresher = new MailboxRefresher([account('qq')], t);
+    refresher.update([{ ...account('qq'), name: 'Personal', fromName: 'Me' }]);
     await refresher.settled();
-    expect(t.log.filter((line) => line.startsWith('listen'))).toEqual(['listen qq,a', 'listen qq,b']);
+    expect(t.log.filter((line) => line.startsWith('forget') || line.startsWith('check'))).toEqual([]);
+    // The poller and the listeners go by the new name all the same.
+    expect(t.log).toEqual(['poller Personal', 'listen Personal:x']);
+  });
+
+  it('connects again and checks a mailbox signed in to again, though nothing in it changed', async () => {
+    const t = targets();
+    const refresher = new MailboxRefresher([account('qq'), account('mail')], t);
+    refresher.update([account('qq'), account('mail')], ['Mail@QQ.com']);
+    await settle();
+    expect(t.log).toEqual(['forget mail@qq.com', 'poller qq,mail', 'listen qq:x,mail:x', 'check mail:x']);
+    t.checks.get('mail:x')!();
+    await refresher.settled();
   });
 
   it('does not check a mailbox that was only removed, nor one saved as it was', async () => {
@@ -108,7 +124,7 @@ describe('a mailbox saved while the service runs', () => {
     expect(t.log).toContain('listen qq:x');
   });
 
-  it('has the listeners of the mailboxes checked fetch what came in since, and not after a check that failed', async () => {
+  it('has the listeners of the mailboxes checked fetch what came in since, and not after a check that could not run', async () => {
     const t = targets();
     const caught: string[] = [];
     t.checked = (accounts) => { caught.push(accounts.map((a) => a.name).join(',')); };
