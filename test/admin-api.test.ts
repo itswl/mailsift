@@ -235,6 +235,21 @@ describe('the settings API', { timeout: 30_000 }, () => {
     }
   });
 
+  it('lists the devices told about mail, and ends one, from the settings page', async () => {
+    await claim();
+    store.savePushSubscription({ endpoint: 'https://push.example/abc', p256dh: 'p', auth: 'a', level: 'warning', codes: true, lang: 'en', label: 'iPhone' });
+    const list = await call('/api/push/devices', { body: {} });
+    expect(list.answer.status).toBe(200);
+    const devices = list.json['devices'] as Array<Record<string, unknown>>;
+    expect(devices).toHaveLength(1);
+    expect(devices[0]).toMatchObject({ label: 'iPhone', level: 'warning', codes: true, current: false });
+    // The address pushes go to is never given to the page.
+    expect(JSON.stringify(list.json)).not.toContain('push.example');
+    const removed = await call('/api/push/remove', { body: { id: devices[0]!['id'] } });
+    expect(removed.answer.status).toBe(200);
+    expect(store.listPushSubscriptions()).toHaveLength(0);
+  });
+
   it('serves each settings section at an address of its own, to the administrator only, and sends an unknown one home', async () => {
     await claim();
     // Settings pages wait for setup to be finished; the sections are reachable once it is.

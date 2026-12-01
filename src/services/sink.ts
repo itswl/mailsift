@@ -8,7 +8,8 @@ import {
   snippet, type MailMessage,
 } from '../imap/message.js';
 import { buildCard, FeishuSink, sign, type PushOutcome, type Sink } from './feishu.js';
-import { hidesContent, sensitiveWords, type TriageResult } from './triage.js';
+import { IMPORTANCE_RANK, type Importance } from '../config.js';
+import { effectiveRank, hidesContent, sensitiveWords, type TriageResult } from './triage.js';
 import { buildMailSignalEvent } from './signal.js';
 import { redactSecrets } from '../logger.js';
 import { deliverWithRetry, isRetryableStatus, type RetryState } from './delivery.js';
@@ -113,7 +114,18 @@ export class WebhookSink implements Sink {
     return this.url;
   }
 
+  /** The webhook may be stricter than the global threshold; digests are exempt. */
+  private get threshold(): number {
+    const level = (process.env.WEBHOOK_MIN_IMPORTANCE || process.env.PUSH_MIN_IMPORTANCE || 'warning') as Importance;
+    return IMPORTANCE_RANK[level] ?? 1;
+  }
+
   async push(message: MailMessage, result: TriageResult): Promise<PushOutcome> {
+    const isDigest = Boolean(message.extra?.['digest']);
+    // Compare the same effective rank the watcher used, so the spam bonus
+    // cannot make the two disagree about one message.
+    if (!isDigest && effectiveRank(message, result) < this.threshold) return 'declined';
+
     if ((process.env.DRY_RUN ?? '').toLowerCase() === 'true') {
       log.info(`[dry-run] Would send to generic webhook | ${result.importance} | ${message.subject}`);
       return 'delivered';

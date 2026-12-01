@@ -111,10 +111,10 @@ Turning it off stops reading Sent and stops storing what is sent from mailsift. 
 
 ## Outputs
 
-Settings → Notifications. External outputs are optional and can be used together. With neither, mail is still triaged and shown in the web view, and browser notifications still work, but no daily digest is sent: the digest needs a destination outside mailsift. Browser notifications are turned on per device with the bell in the mail view (see [Notifications](web-view.md#notifications)); turning off **Browser notifications** here removes the feature.
+Settings → Notifications. External outputs are optional and can be used together. With neither, mail is still triaged and shown in the web view, and browser notifications still work, but no daily digest is sent: the digest needs a destination outside mailsift. Settings → Notifications → **Browser notifications** is turned on per device with the bell in the mail view (see [Notifications](web-view.md#notifications)), and the same page's **Manage** lists the devices told about mail and ends one, as the bell's own panel does; turning off **Browser notifications** here removes the feature.
 
 - **Feishu or Lark**: **Feishu / Lark bot webhook** is a custom bot's webhook (in the group: Group settings → Bots → Add bot → Custom bot). **Feishu signing secret** is needed only when the bot verifies signatures. **Feishu receives** (`FEISHU_MIN_IMPORTANCE`) raises the bar for Feishu alone.
-- **Webhook**: **Webhook address** is the complete endpoint each push is posted to as JSON. **Webhook token**, when set, is sent as a `token` header.
+- **Webhook**: **Webhook address** is the complete endpoint each push is posted to as JSON. **Webhook token**, when set, is sent as a `token` header. **Webhook receives** (`WEBHOOK_MIN_IMPORTANCE`) raises the bar for the webhook alone, as **Feishu receives** does for Feishu; the rest waits for the digest.
 
 **Send a test** sends a test notification with the values as typed, before they are saved.
 
@@ -130,7 +130,7 @@ The reference needs an MCP token as its bearer credential; generate one under Se
 
 A push that fails with a network error, a timeout, or HTTP 408/429/5xx is retried up to Settings → Notifications → More options → **Delivery attempts** times (`SINK_RETRY_ATTEMPTS`, default `3`, seconds apart) and then waits in the durable outbox. Outbox retries back off exponentially, and the backoff is kept in the database: the first waits a minute, and the wait doubles up to an hour, so a failed endpoint is not hammered on every poll. Once an endpoint has used up its retries, later pushes to it make a single attempt until one succeeds, so a dead endpoint does not stretch every poll. MCP `recovery_status` shows the next attempt time.
 
-Only real failures wait in the outbox. An output that declines a message under its own threshold, such as **Feishu receives**, settles it immediately and the digest carries it, so a pending count in MCP `health` always means something is genuinely undelivered.
+Only real failures wait in the outbox. An output that declines a message under its own threshold, such as **Feishu receives** or **Webhook receives**, settles it immediately and the digest carries it, so a pending count in MCP `health` always means something is genuinely undelivered.
 
 ## What gets pushed
 

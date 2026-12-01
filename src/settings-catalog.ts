@@ -122,6 +122,12 @@ export const SETTING_FIELDS: SettingField[] = [
   },
   { key: 'WEBHOOK_TOKEN', section: 'notifications', type: 'secret', label: w('Webhook token', 'Webhook Token'), help: w('Sent as the token header.', '作为 token 请求头发送。') },
   {
+    key: 'WEBHOOK_MIN_IMPORTANCE', section: 'notifications', type: 'select',
+    label: w('Webhook receives', 'Webhook 接收'),
+    help: w('The rest waits for the daily digest.', '其余邮件进入每日摘要。'),
+    options: [{ value: '', label: w('Same as real-time pushes', '与实时推送相同') }, ...IMPORTANCE],
+  },
+  {
     key: 'WEB_PUSH_ENABLED', section: 'notifications', type: 'boolean', defaultValue: 'true',
     label: w('Browser notifications', '浏览器通知'),
     help: w('Each browser turns them on with the bell in the mail view. Needs HTTPS, or the page opened at localhost.', '在邮件页面点铃铛按浏览器开启；需要 HTTPS，或通过 localhost 打开页面。'),

@@ -2827,6 +2827,7 @@ export function createServer(
           spamBonusWarning: spamBonusWarning() ?? null,
           digestMinImportance: process.env.DIGEST_MIN_IMPORTANCE ?? 'info',
           feishuMinImportanceOverride: process.env.FEISHU_MIN_IMPORTANCE?.trim() || null,
+          webhookMinImportanceOverride: process.env.WEBHOOK_MIN_IMPORTANCE?.trim() || null,
           suppressSelfForwards: suppressSelfForwards(),
           sinkRetryAttempts: retryAttempts(),
         },

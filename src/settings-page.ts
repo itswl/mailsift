@@ -214,6 +214,22 @@ const EN: Dict = {
   'channels.devices': '{n} devices notified',
   'channels.devices1': '1 device notified',
   'channels.devices.none': 'No device yet: open the mail view and tap the bell',
+  'devices.manage': 'Manage',
+  'devices.title': 'Devices told about mail',
+  'devices.about': 'Each device turns browser notifications on with the bell in the mail view. Removing one stops its notifications at once; the device is not told.',
+  'devices.unnamed': 'Unnamed device',
+  'devices.since': 'since {date}',
+  'devices.levelCritical': 'Critical mail only',
+  'devices.levelWarning': 'Warnings and critical mail',
+  'devices.codesOn': 'codes on',
+  'devices.codesOff': 'codes off',
+  'devices.last': 'last push {when}',
+  'devices.remove': 'Remove',
+  'devices.removeConfirm': 'Stop notifications to {name}? The device is not told; it simply stops hearing about mail.',
+  'devices.removed': 'That device will no longer be notified',
+  'devices.empty': 'No device has notifications on yet.',
+  'devices.off': 'Browser notifications are switched off on this server.',
+  'devices.loadFailed': 'Could not read the device list.',
   'tokens.new': 'New token',
   'tokens.listTitle': 'Tokens',
   'tokens.freshTitle': 'New token: {k}',
@@ -471,6 +487,22 @@ const ZH: Dict = {
   'channels.devices': '{n} 台设备在接收',
   'channels.devices1': '1 台设备在接收',
   'channels.devices.none': '还没有设备：打开邮件页，点一下铃铛',
+  'devices.manage': '管理',
+  'devices.title': '接收通知的设备',
+  'devices.about': '每台设备在邮件页点铃铛开启浏览器通知。移除后立即停止向它推送；设备本身不会收到通知，只是不再听到邮件。',
+  'devices.unnamed': '未命名设备',
+  'devices.since': '自 {date}',
+  'devices.levelCritical': '仅紧急邮件',
+  'devices.levelWarning': '提醒与紧急邮件',
+  'devices.codesOn': '接收验证码',
+  'devices.codesOff': '不接收验证码',
+  'devices.last': '最近推送 {when}',
+  'devices.remove': '移除',
+  'devices.removeConfirm': '停止向「{name}」推送？设备本身不会收到通知，只是不再听到邮件。',
+  'devices.removed': '那台设备将不再收到通知',
+  'devices.empty': '还没有设备开启通知。',
+  'devices.off': '这台服务器已关闭浏览器通知。',
+  'devices.loadFailed': '无法读取设备列表。',
   'tokens.new': '新建令牌',
   'tokens.listTitle': '令牌',
   'tokens.freshTitle': '新令牌：{k}',
@@ -1993,6 +2025,78 @@ function openChannel(c) {
   dialog.addEventListener('close', function once() { dialog.removeEventListener('close', once); render(); }, { once: true });
   dialog.showModal();
 }
+function deviceName(d) { return d.label || t('devices.unnamed'); }
+function deviceMeta(d) {
+  var parts = [];
+  var since = d.since ? new Date(d.since) : null;
+  if (since && !isNaN(since.getTime())) {
+    try { parts.push(t('devices.since', { date: new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: 'numeric' }).format(since) })); } catch (e) {}
+  }
+  parts.push(d.level === 'critical' ? t('devices.levelCritical') : t('devices.levelWarning'));
+  parts.push(d.codes ? t('devices.codesOn') : t('devices.codesOff'));
+  var at = d.lastOkAt ? new Date(d.lastOkAt) : null;
+  if (at && !isNaN(at.getTime())) {
+    try { parts.push(t('devices.last', { when: new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(at) })); } catch (e) {}
+  }
+  return parts.join(' \u00b7 ');
+}
+// The devices told about mail, as the mail view's bell already lists them: a name, when, what it hears, and a way to end it.
+function openDevices() {
+  var dialog = document.getElementById('dialog');
+  var body = el('div', { class: 'st-dialog-body' });
+  var form = el('form', { method: 'dialog' },
+    el('div', { class: 'st-dialog-head' }, el('h2', { text: t('devices.title') }), el('p', { class: 'st-help', text: t('devices.about') })),
+    body,
+    el('div', { class: 'st-dialog-foot' }, el('span', { class: 'st-spacer' }), el('button', { type: 'submit', class: 'st-btn primary', text: t('common.close') })));
+  async function draw() {
+    body.textContent = '';
+    var data;
+    try {
+      data = await api('/api/push/devices', {});
+    } catch (error) {
+      var code = error && error.data ? error.data.code : '';
+      body.appendChild(el('p', { class: 'st-note st-error', text: code === 'pushDisabled' ? t('devices.off') : t('devices.loadFailed') }));
+      return;
+    }
+    var devices = Array.isArray(data.devices) ? data.devices : [];
+    if (!devices.length) { body.appendChild(el('p', { class: 'st-note', text: t('devices.empty') })); return; }
+    var list = el('ul', { class: 'st-list' });
+    devices.forEach(function (d) {
+      var remove = el('button', { type: 'button', class: 'st-btn', text: t('devices.remove'), onclick: async function () {
+        if (!confirm(t('devices.removeConfirm', { name: deviceName(d) }))) return;
+        remove.disabled = true;
+        try {
+          await api('/api/push/remove', { id: d.id });
+          toast(t('devices.removed'));
+          draw();
+        } catch (error) {
+          toast(error.message, true);
+          remove.disabled = false;
+        }
+      } });
+      list.appendChild(el('li', { class: 'st-item' },
+        el('span', { class: 'st-item-icon' }, icon('device')),
+        el('div', { class: 'st-item-text' },
+          el('p', { class: 'st-item-name' }, el('span', { class: 'st-item-title', text: deviceName(d) })),
+          el('p', { class: 'st-item-meta', text: deviceMeta(d) })),
+        el('div', { class: 'st-item-actions' }, remove)));
+    });
+    body.appendChild(list);
+  }
+  dialog.textContent = '';
+  dialog.appendChild(form);
+  dialog.addEventListener('close', function once() { dialog.removeEventListener('close', once); load(); }, { once: true });
+  dialog.showModal();
+  void draw();
+}
+function levelLabel(key) {
+  var field = fieldsByKeys([key])[0];
+  if (!field || !field.options) return '';
+  var value = state.values[key] || field.defaultValue || '';
+  var label = '';
+  field.options.forEach(function (option) { if (option.value === value) label = option.label; });
+  return label;
+}
 function renderChannels(container) {
   var threshold = '';
   var field = fieldsByKeys(['FEISHU_MIN_IMPORTANCE'])[0];
@@ -2004,18 +2108,22 @@ function renderChannels(container) {
   list.appendChild(channelRow({
     id: 'feishu', icon: 'message', title: t('block.notify.feishu.title'), about: t('block.notify.feishu.about'),
     set: Boolean(state.secrets.FEISHU_WEBHOOK_URL), test: true,
-    meta: threshold, keys: ['FEISHU_WEBHOOK_URL', 'FEISHU_WEBHOOK_SECRET', 'FEISHU_MIN_IMPORTANCE'],
+    meta: levelLabel('FEISHU_MIN_IMPORTANCE'), keys: ['FEISHU_WEBHOOK_URL', 'FEISHU_WEBHOOK_SECRET', 'FEISHU_MIN_IMPORTANCE'],
   }));
   list.appendChild(channelRow({
     id: 'webhook', icon: 'webhook', title: t('block.notify.webhook.title'), about: t('block.notify.webhook.about'),
-    set: Boolean(state.secrets.WEBHOOK_URL), test: true, meta: '', keys: ['WEBHOOK_URL', 'WEBHOOK_TOKEN'],
+    set: Boolean(state.secrets.WEBHOOK_URL), test: true,
+    meta: levelLabel('WEBHOOK_MIN_IMPORTANCE'), keys: ['WEBHOOK_URL', 'WEBHOOK_TOKEN', 'WEBHOOK_MIN_IMPORTANCE'],
   }));
   var devices = Number(state.devices || 0);
+  var browserActions = el('div', { class: 'st-item-actions' });
+  if (devices) browserActions.appendChild(el('button', { type: 'button', class: 'st-btn', text: t('devices.manage'), onclick: function () { openDevices(); } }));
   list.appendChild(el('li', { class: 'st-item' + (devices ? '' : ' is-off') },
     el('span', { class: 'st-item-icon' }, icon('device')),
     el('div', { class: 'st-item-text' },
       el('p', { class: 'st-item-name' }, el('span', { class: 'st-item-title', text: t('block.notify.browser.title') }), el('span', { class: 'st-pill' + (devices ? ' set' : ''), text: devices ? (devices === 1 ? t('channels.devices1') : t('channels.devices', { n: devices })) : t('channels.notSet') })),
-      el('p', { class: 'st-item-meta', text: devices ? t('block.notify.browser.about') : t('channels.devices.none') }))));
+      el('p', { class: 'st-item-meta', text: devices ? t('block.notify.browser.about') : t('channels.devices.none') })),
+    browserActions));
   list.appendChild(channelRow({
     id: 'heartbeat', icon: 'heartbeat', title: t('block.notify.heartbeat.title'), about: t('block.notify.heartbeat.about'),
     set: Boolean(state.secrets.HEARTBEAT_PING_URL), meta: '', keys: ['HEARTBEAT_PING_URL'],
