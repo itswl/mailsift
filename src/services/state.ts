@@ -2037,13 +2037,19 @@ export class StateStore {
     const key = this.keyOf(idOrKey);
     if (key === undefined) return undefined;
     const at = now();
+    // A notification held for an agent's look (or for the agent that had the
+    // message) is owed: handing over without telling never silences it, and
+    // since the look is over it goes now.
+    const before = this.getMail(key);
+    const held = Boolean(before?.notifyAt && before.notifyAt > at);
+    const soon = tellSoon();
     this.db.prepare(
       `UPDATE seen SET handed_at = ?, handed_by = ?, handed_reason = ?, taken_by = NULL, taken_until = NULL,
          snoozed_until = NULL, handled_at = NULL, handled_by = NULL, handled_note = NULL, done_by_spam = 0,
          kept_at = ?, notify_at = CASE WHEN ? THEN ? ELSE NULL END
        WHERE dedup_key = ?`,
-    ).run(at, actor, reason.slice(0, 500), at, tell ? 1 : 0, tellSoon(), key);
-    if (!tell) this.db.prepare('DELETE FROM notification_outbox WHERE notification_key = ? AND delivered_at IS NULL').run(key);
+    ).run(at, actor, reason.slice(0, 500), at, tell || held ? 1 : 0, soon, key);
+    if (!tell && held) this.deferNotification(key, soon);
     this.bumpMailRevision();
     return this.getMail(key);
   }

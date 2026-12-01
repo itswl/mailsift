@@ -18,6 +18,12 @@ import {
   DEFAULT_ROLE, everyGrant, normalizeGrants, roleOf, ROLES, type Grant, type Grants, type Mode, type Role,
 } from './grants.js';
 import { actorOfAgent } from './principal.js';
+import { withdrawAllOf } from './proposals.js';
+import { getLogger } from '../logger.js';
+import { readSettings, updateSettings } from '../services/settings-store.js';
+import { ACCESS_TOKEN_KEYS } from '../settings-catalog.js';
+
+const log = getLogger('agents');
 
 export interface Agent {
   name: string;
@@ -165,9 +171,11 @@ export function makeAgent(
   const at = now();
   const asked = input.grants ? normalizeGrants(input.grants) : input.role ? normalizeGrants(ROLES[input.role]) : undefined;
   if (existing) {
+    const before = storedDigest(store, name);
     store.sql.prepare(
       `UPDATE agents SET token_hash = ?, rotated_at = ?, revoked_at = NULL, grants = ?, note = ? WHERE name = ?`,
     ).run(tokenDigest(token), at, JSON.stringify(asked ?? existing.grants), (input.note ?? existing.note).slice(0, 300), name);
+    if (before !== tokenDigest(token)) dropLegacyToken(before);
     store.touch();
     return { agent: getAgent(store, name)!, token, made: 'renewed' };
   }
@@ -189,14 +197,43 @@ export function makeAgent(
 export function revokeAgent(store: StateStore, name: string): { agent: Agent; released: MailRow[]; withdrawn: number } {
   const agent = getAgent(store, name);
   if (!agent) throw new AgentError('no_agent', `there is no agent named ${name}`);
+  const before = storedDigest(store, name);
   store.sql.prepare(`UPDATE agents SET token_hash = '', revoked_at = ? WHERE name = ?`).run(now(), name);
+  dropLegacyToken(before);
   const released = releaseAllOf(store, name);
-  const withdrawn = Number(store.sql.prepare(
-    `UPDATE proposals SET status = 'withdrawn', decided_at = ?, decided_by = 'mailsift', decision_note = 'the agent was revoked'
-     WHERE agent = ? AND status IN ('pending', 'failed')`,
-  ).run(now(), name).changes);
+  const withdrawn = withdrawAllOf(store, name, 'the agent was revoked');
   store.touch();
   return { agent: getAgent(store, name)!, released, withdrawn };
+}
+
+/** The digest of the token an agent holds now, or '' for none. */
+function storedDigest(store: StateStore, name: string): string {
+  const row = store.sql.prepare('SELECT token_hash FROM agents WHERE name = ?').get(name) as Record<string, unknown> | undefined;
+  return String(row?.['token_hash'] ?? '');
+}
+
+/**
+ * A token of 0.3 that the stored settings keep for a rollback goes with the
+ * agent it became, when the owner revokes that agent or gives it a new token:
+ * a server rolled back to 0.3 would otherwise take it again. One the
+ * environment gives (MCP_TOKEN and the others set where the server is
+ * started) is the environment's, and is taken out there.
+ */
+function dropLegacyToken(digest: string): void {
+  if (!digest) return;
+  try {
+    const values = readSettings().values;
+    const keys = ACCESS_TOKEN_KEYS.filter((key) => {
+      const value = values[key]?.trim();
+      return Boolean(value) && tokenDigest(value!) === digest;
+    });
+    if (!keys.length) return;
+    updateSettings((doc) => { for (const key of keys) delete doc.values[key]; });
+    log.info(`The stored 0.3 token ${keys.join(', ')} was removed with the agent it had become.`);
+  } catch (error) {
+    // The agent's token is gone whatever happens here; only a rollback would still find the old one.
+    log.warn(`A stored 0.3 token could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /** Forget an agent that was revoked: its line in the list. What it did stays in the ledger, under its name. */

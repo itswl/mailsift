@@ -260,7 +260,14 @@ export const SETTING_FIELDS: SettingField[] = [
   },
 
   // ---- Access ----
-  { key: 'MCP_RATE_LIMIT_PER_MINUTE', section: 'access', type: 'number', defaultValue: '120', min: 1, max: 10000, advanced: true, label: w('Requests per agent per minute', '每个智能体每分钟请求上限') },
+  {
+    key: 'MCP_RATE_LIMIT_PER_MINUTE', section: 'access', type: 'number', defaultValue: '120', min: 1, max: 10000, advanced: true,
+    label: w('Requests per agent per minute', '每个智能体每分钟请求上限'),
+    help: w(
+      'Counted for each agent by its token, wherever it calls from. One address gets ten times this over all its agents, and the page as much again.',
+      '按令牌对每个智能体分别计数，不论从哪里调用。同一地址上的所有智能体合计为此值的十倍，页面另有同样的额度。',
+    ),
+  },
   {
     key: 'TRUSTED_PROXY', section: 'access', type: 'boolean', defaultValue: 'false', advanced: true,
     label: w('Trust the proxy\'s client address', '信任反向代理传来的客户端地址'),

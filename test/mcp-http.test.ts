@@ -10,6 +10,7 @@ import { Client, StreamableHTTPClientTransport, type VersionNegotiationOptions }
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { CLIENT_CAPABILITIES_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
 import { MCP_MAX_REQUEST_BODY_BYTES, startMcpHttp } from '../src/mcp.js';
+import { forgetBudgets } from '../src/listen.js';
 import { SKILL_URI, skillCatalogOrNone } from '../src/mcp-skills.js';
 import { StateStore } from '../src/services/state.js';
 import { getAgent, listAgents, makeAgent, revokeAgent } from '../src/agents/registry.js';
@@ -51,6 +52,8 @@ let server: Server | undefined;
 let dir: string;
 
 beforeEach(() => {
+  // Each test is a server of its own: whatever an earlier one spent, and whoever its tokens named, is not this one's.
+  forgetBudgets();
   dir = mkdtempSync(join(tmpdir(), 'mailsift-mcp-http-'));
   process.env.STATE_DB_PATH = join(dir, 'state.db');
   process.env.MAILSIFT_KEY_FILE = join(dir, 'mailsift.key');
@@ -215,6 +218,11 @@ describe('bearer credentials decide the tool set', () => {
       const kept = JSON.stringify(store.sql.prepare('SELECT * FROM agents').all());
       expect(kept).not.toContain(READ);
       expect(kept).not.toContain(WRITE);
+      // Revoked, or given a new token, an agent takes its 0.3 token with it: a rollback must not bring it back.
+      revokeAgent(store, 'operator');
+      expect(readSettings().values).toEqual({ MCP_TOKEN: READ, DIGEST_HOUR: '8' });
+      makeAgent(store, { name: 'reader' });
+      expect(readSettings().values).toEqual({ DIGEST_HOUR: '8' });
     } finally {
       store.close();
     }

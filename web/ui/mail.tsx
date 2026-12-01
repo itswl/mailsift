@@ -11,7 +11,7 @@ import { call } from '../lib/api.ts';
 import { count, t, word } from '../lib/i18n.ts';
 import type { Key } from '../lib/strings.ts';
 import { pulse, refreshOverview, sayFailed, toast, type MailRow, type Proposal } from '../lib/state.ts';
-import { agentName, clock, isCoarse, tick, until, when } from '../lib/util.ts';
+import { agentName, bytes, clock, isCoarse, tick, until, when } from '../lib/util.ts';
 import { Icon } from './icons.tsx';
 import { Actor, Do, Ring, Sheet } from './kit.tsx';
 
@@ -197,10 +197,90 @@ export function askWords(proposal: Proposal): string {
   }
 }
 
-/** The line of who a letter is for. */
-function recipients(args: Record<string, any>): string {
-  const list = [...(Array.isArray(args['to']) ? args['to'] : []), ...(Array.isArray(args['cc']) ? args['cc'] : [])];
-  return list.join(', ');
+const names = (value: unknown): string => (Array.isArray(value) ? value.map(String).join(', ') : '');
+
+/** A value of a setting as a proposal would leave it: a secret only as one, a cleared one as cleared. */
+function settingValue(value: unknown): string {
+  if (value === null) return t('ask.cleared');
+  if (value && typeof value === 'object' && (value as Record<string, unknown>)['secret']) return t('ask.secret');
+  if (value === '') return t('ask.default');
+  return String(value);
+}
+
+/**
+ * Everything a proposal would do that its title does not say: who a letter
+ * goes to, Bcc and the mailbox it leaves from included, the files it carries,
+ * the messages an action on several is done to, and what a change of
+ * settings, rules, signature or mailbox would put in place. The owner says
+ * yes to all of it, so all of it is in front of them.
+ */
+function AskDetails(props: { proposal: Proposal }): JSX.Element | null {
+  const { proposal } = props;
+  const args = proposal.args ?? {};
+  const rows: Array<[string, string]> = [];
+  const add = (label: string, value: string): void => { if (value) rows.push([label, value]); };
+  switch (proposal.op) {
+    case 'send_mail': {
+      add(t('ask.field.to'), names(args['to']) || (args['replyTo'] ? t('ask.toSender') : ''));
+      add(t('ask.field.cc'), names(args['cc']));
+      add(t('ask.field.bcc'), names(args['bcc']));
+      add(t('ask.field.from'), String(args['from'] ?? (args['replyTo'] || args['forward'] ? '' : args['account'] ?? '')));
+      add(t('ask.field.subject'), String(args['subject'] ?? ''));
+      if (args['replyAll']) add(t('ask.field.how'), t('ask.toAll'));
+      if (args['replyTo'] && args['quote'] === false) add(t('ask.field.how'), t('ask.noQuote'));
+      const own = Array.isArray(args['attachments']) ? args['attachments'] as Array<{ name: string; size?: number }> : [];
+      add(t('ask.field.files'), own.map((file) => `${file.name}${file.size !== undefined ? ` (${bytes(file.size)})` : ''}`).join(', '));
+      if (args['forward']) {
+        const chosen = args['includeAttachments'];
+        add(t('ask.field.originals'), chosen === false ? t('ask.originals.none') : Array.isArray(chosen) ? t('ask.originals.some', { n: chosen.length }) : t('ask.originals.all'));
+      }
+      break;
+    }
+    case 'update_settings':
+      for (const [key, value] of Object.entries((args['values'] ?? {}) as Record<string, unknown>)) add(key, settingValue(value));
+      break;
+    case 'set_triage_rules':
+      add(t('ask.rules.always'), names(args['alwaysImportant']));
+      add(t('ask.rules.never'), names(args['neverImportant']));
+      add(t('ask.rules.keywords'), names(args['keywords']));
+      if (typeof args['context'] === 'string') add(t('ask.rules.context'), args['context'] || t('ask.cleared'));
+      break;
+    case 'manage_mailbox': {
+      add(t('ask.field.action'), String(args['action'] ?? ''));
+      for (const [key, value] of Object.entries((args['mailbox'] ?? {}) as Record<string, unknown>)) {
+        add(key, value && typeof value === 'object' && !Array.isArray(value) ? t('ask.secret') : Array.isArray(value) ? value.join(', ') : String(value ?? ''));
+      }
+      break;
+    }
+    default: break;
+  }
+  const targets = proposal.targets;
+  if (!rows.length && !targets?.mail.length && !(proposal.op === 'set_signature' && typeof args['text'] === 'string')) return null;
+  return (
+    <>
+      {rows.length > 0 && (
+        <dl class="ask-dl">
+          {rows.map(([label, value], index) => (
+            <div key={index} class="ask-row">
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {proposal.op === 'set_signature' && typeof args['text'] === 'string' && (
+        <div class="ask-letter">{args['text'] || t('ask.cleared')}</div>
+      )}
+      {targets && targets.mail.length > 0 && (
+        <ul class="ask-targets">
+          {targets.mail.map((mail) => (
+            <li key={mail.messageId} class="clip">{mail.subject !== undefined ? `${senderOf({ senderName: mail.senderName ?? null, sender: mail.sender ?? null })} · ${mail.subject ?? ''}` : mail.messageId}</li>
+          ))}
+          {targets.count > targets.mail.length && <li class="ink-3">{t('ask.more', { n: targets.count - targets.mail.length })}</li>}
+        </ul>
+      )}
+    </>
+  );
 }
 
 /**
@@ -229,7 +309,6 @@ export function AskCard(props: { proposal: Proposal; onOpenMail?: (key: string) 
     setRefusing(false);
     decided();
   };
-  const to = recipients(args);
   return (
     <div class="card ask">
       <div class="ask-head">
@@ -244,17 +323,8 @@ export function AskCard(props: { proposal: Proposal; onOpenMail?: (key: string) 
             : <span>{senderOf(proposal.mail)} · {proposal.mail.subject}</span>}
         </div>
       )}
-      {letter && (
-        <>
-          {(to || args['subject']) && (
-            <div class="ask-about wrap">
-              {to && <div>{t('ask.to', { who: to })}</div>}
-              {args['subject'] && <div>{t('ask.subject', { subject: String(args['subject']) })}</div>}
-            </div>
-          )}
-          {typeof args['text'] === 'string' && args['text'] && <div class="ask-letter clip3" style="-webkit-line-clamp:8">{args['text']}</div>}
-        </>
-      )}
+      <AskDetails proposal={proposal} />
+      {letter && typeof args['text'] === 'string' && args['text'] && <div class="ask-letter clip3" style="-webkit-line-clamp:8">{args['text']}</div>}
       {proposal.reason && <div class="ask-reason">{proposal.reason}</div>}
       {proposal.error?.message && <div class="field-error">{t('ask.failed', { message: proposal.error.message })}</div>}
       <div class="ask-acts">

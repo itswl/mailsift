@@ -321,6 +321,11 @@ svg { display: block; flex: none; }
 .ask-what { font-weight: 600; }
 .ask-about { margin-top: 6px; font-size: 13.5px; color: var(--ink-2); }
 .ask-letter { margin-top: 10px; padding: 10px 12px; border-radius: 9px; background: var(--subtle); font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-dl { margin: 8px 0 0; display: grid; gap: 2px; font-size: 13.5px; }
+.ask-row { display: grid; grid-template-columns: minmax(64px, max-content) 1fr; gap: 10px; }
+.ask-row dt { color: var(--ink-3); }
+.ask-row dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.ask-targets { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13.5px; color: var(--ink-2); display: grid; gap: 2px; }
 .ask-reason { margin-top: 8px; font-size: 13.5px; color: var(--ink-2); }
 .ask-reason::before { content: "“"; } .ask-reason::after { content: "”"; }
 .ask-acts { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }

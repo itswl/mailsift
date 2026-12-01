@@ -337,6 +337,30 @@ describe('the watcher, with an agent at work', () => {
     expect(store.inAttention(key)).toBe(true);
   });
 
+  it('tells the owner what was held for an agent that hands it over without a notification of its own', async () => {
+    const store = new StateStore(':memory:');
+    const sink = new RecordingSink();
+    const watcher = new Watcher(CONFIG, store, sink);
+    const hermes = listening(store);
+    process.env.AGENT_HOLD_SECONDS = '60';
+    judged({ '<bill@x>': makeResult({ importance: 'critical' }) });
+    await watcher.dispatch([makeMessage({ messageId: '<bill@x>' })], stats());
+    const key = 'me@qq.com|<bill@x>';
+    expect(store.notificationOwed(key)).toBe(true);
+    // Handed over quietly inside the hold: what was owed is not dropped, and goes now rather than at the hold's end.
+    const row = handToOwner(store, key, hermes.principal, 'the owner signs this', false)!;
+    expect(Date.parse(row.notifyAt!) - Date.now()).toBeLessThanOrEqual(1_500);
+    expect(store.notificationOwed(key)).toBe(true);
+    await sleep(1_100);
+    await watcher.flushDue();
+    expect(sink.pushed.map(([message]) => message.messageId)).toEqual(['<bill@x>']);
+    // Nothing owed, nothing told: a quiet handing-over of mail the owner was never to hear of stays quiet.
+    const quiet = seeded();
+    const after = handToOwner(quiet, 'k3', hermes.principal, 'for when you have a moment', false)!;
+    expect(after.notifyAt).toBeNull();
+    expect(quiet.notificationOwed('k3')).toBe(false);
+  });
+
   it('holds nothing with no agent at work, as before agents', async () => {
     const store = new StateStore(':memory:');
     const sink = new RecordingSink();

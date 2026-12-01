@@ -23,6 +23,7 @@ import { attachmentLimitBytes, MAX_ATTACHMENTS } from '../smtp.js';
 import { APP_VERSION } from '../version.js';
 import { configuredAccounts, SIGNATURE_MAX_CHARS, signatureOf, webPushEnabled } from '../web-actions.js';
 import type { Builder } from './catalogue.js';
+import { viewOfProposal } from './work.js';
 
 /** A code is worth showing first only while it can still be typed in. */
 const CODE_FRESH_MS = 15 * 60_000;
@@ -82,16 +83,10 @@ export function definePage(b: Builder): void {
         snoozed: store.snoozedCount(),
         doneRecently: store.recentlyHandledCount(),
         queue: args.queue ? store.attention(args.queue) : [],
-        waiting: args.queue ? listProposals(store, { limit: 20, ...(isOwner ? {} : { agent: principal.name }) }).map((proposal) => ({
-          id: proposal.id, agent: proposal.agent, op: proposal.op, title: proposal.title, reason: proposal.reason,
-          createdAt: proposal.createdAt, expiresAt: proposal.expiresAt,
-          ...(proposal.key ? { messageId: proposal.key } : {}),
-          ...(isOwner ? { args: proposal.args } : {}),
-          ...(() => {
-            const row = proposal.key ? store.getMail(proposal.key) : undefined;
-            return row ? { mail: { subject: row.subject, sender: row.sender, senderName: row.senderName, importance: row.importance } } : {};
-          })(),
-        })) : [],
+        // What waits for the owner, each as the page's card shows it: everything it would do, files by name, secrets masked.
+        waiting: args.queue
+          ? listProposals(store, { limit: 20, ...(isOwner ? {} : { agent: principal.name }) }).map((proposal) => viewOfProposal(b, proposal))
+          : [],
         codes: fresh,
         summary: store.summarize(args.hours),
         accounts: accounts.map((account) => {

@@ -4,7 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allowMcpRequest, allowWebRequest, clientAddress, healthReport, RATE_TABLE_MAX, rateTableSize } from '../src/listen.js';
+import {
+  allowMcpRequest, allowWebRequest, clientAddress, healthReport, overBudget, RATE_TABLE_MAX, rateTableSize, STRANGER_PER_MINUTE,
+} from '../src/listen.js';
+import { makeAgent } from '../src/agents/registry.js';
 import { resetRuntimeControl, setServerMode } from '../src/services/runtime-control.js';
 import { closeSettingsStore } from '../src/services/settings-store.js';
 import { StateStore } from '../src/services/state.js';
@@ -64,13 +67,45 @@ describe('the budget of requests a minute', () => {
     expect(Array.from({ length: 121 }, (_, n) => allowMcpRequest('a-default-budget', at + n)).filter(Boolean)).toHaveLength(120);
   });
 
+  it('counts an agent by the token it presents, wherever it calls from, under a ceiling for its address', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mailsift-budget-'));
+    process.env.STATE_DB_PATH = join(dir, 'mailsift.db');
+    process.env.MCP_RATE_LIMIT_PER_MINUTE = '5';
+    const store = new StateStore();
+    try {
+      const one = makeAgent(store, { name: 'one' }).token;
+      const two = makeAgent(store, { name: 'two' }).token;
+      const at = Date.parse('2026-11-17T03:00:00Z');
+      const ask = (address: string, token: string, n: number): string | undefined => overBudget(address, token, true, false, at + n);
+      // Two agents on one machine each have their own five...
+      expect(Array.from({ length: 6 }, (_, n) => ask('one-machine', one, n))).toEqual([...Array<undefined>(5).fill(undefined), expect.stringContaining('from one')]);
+      expect(Array.from({ length: 5 }, (_, n) => ask('one-machine', two, n)).every((said) => said === undefined)).toBe(true);
+      // ...and one agent does not get five more by calling from somewhere else.
+      expect(ask('another-machine', one, 10)).toContain('from one');
+      // A token that names nobody, or none on /mcp, has a few tries an address, and no agent's budget is spent on them.
+      const guesses = Array.from({ length: STRANGER_PER_MINUTE + 1 }, (_, n) => overBudget('guesser', n ? `ms_guess_${n}` : '', true, false, at + n));
+      expect(guesses.filter((said) => said === undefined)).toHaveLength(STRANGER_PER_MINUTE);
+      expect(guesses.at(-1)).toContain('names no agent');
+      // Past ten times an agent's budget, an address is refused whatever it presents.
+      const crowd = Array.from({ length: 12 }, (_, n) => makeAgent(store, { name: `crowd-${n}` }).token);
+      const said = crowd.flatMap((token, k) => Array.from({ length: 5 }, (_, n) => overBudget('crowded', token, true, false, at + k * 5 + n)));
+      expect(said.filter((answer) => answer === undefined)).toHaveLength(50);
+      expect(said.at(-1)).toContain('from this address');
+      // The page, with no token, keeps its own budget.
+      expect(overBudget('crowded', '', false, false, at + 100)).toBeUndefined();
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('does not let a stream of addresses grow the budget tables without end', () => {
     const at = Date.parse('2026-11-17T01:00:00Z');
     const before = rateTableSize();
     for (let n = 0; n < RATE_TABLE_MAX * 2; n += 1) allowMcpRequest(`passer-by-${n}`, at + n);
     expect(rateTableSize() - before).toBeLessThanOrEqual(RATE_TABLE_MAX);
     for (let n = 0; n < RATE_TABLE_MAX * 2; n += 1) allowWebRequest(`passer-by-${n}`, at + n);
-    expect(rateTableSize()).toBeLessThanOrEqual(RATE_TABLE_MAX * 2);
+    expect(rateTableSize() - before).toBeLessThanOrEqual(RATE_TABLE_MAX * 2);
     // A client still within its minute keeps what it has used.
     for (let n = 0; n < 120; n += 1) allowMcpRequest('busy', at + RATE_TABLE_MAX * 2 + n);
     expect(allowMcpRequest('busy', at + RATE_TABLE_MAX * 2 + 200)).toBe(false);

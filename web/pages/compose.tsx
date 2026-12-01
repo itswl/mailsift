@@ -128,6 +128,11 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
   const [originals, setOriginals] = useState<Original[]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
   const [files, setFiles] = useState<File64[]>([]);
+  // The files the agent attached to the letter it asked to send: shown by name, kept unless taken off, never held here.
+  const [askedFiles, setAskedFiles] = useState<Array<{ index: number; name: string; size?: number }>>(
+    Array.isArray(asked['attachments']) ? asked['attachments'] as Array<{ index: number; name: string; size?: number }> : [],
+  );
+  const askedAttachments = Array.isArray(asked['attachments']);
   const [problem, setProblem] = useState('');
   const [loadingBase, setLoadingBase] = useState(start.mode !== 'new');
   const [drafting, setDrafting] = useState(false);
@@ -187,12 +192,13 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
   }, [text]);
 
   const dirty = Boolean(text.trim() || files.length || (start.mode === 'new' && (to || subject)));
-  const total = files.reduce((sum, file) => sum + file.size, 0) + originals.filter((item) => chosen.includes(item.partId)).reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0);
+  const total = files.reduce((sum, file) => sum + file.size, 0) + askedFiles.reduce((sum, file) => sum + (file.size ?? 0), 0)
+    + originals.filter((item) => chosen.includes(item.partId)).reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0);
 
   const addFiles = async (picked: FileList | File[] | null): Promise<void> => {
     if (!picked) return;
     const incoming = Array.from(picked);
-    if (files.length + chosen.length + incoming.length > limits.attachmentFiles) { setProblem(t('write.tooMany', { n: limits.attachmentFiles })); return; }
+    if (files.length + askedFiles.length + chosen.length + incoming.length > limits.attachmentFiles) { setProblem(t('write.tooMany', { n: limits.attachmentFiles })); return; }
     if (total + incoming.reduce((sum, file) => sum + file.size, 0) > limits.attachmentBytes) { setProblem(t('write.tooLarge', { limit: bytes(limits.attachmentBytes) })); return; }
     setProblem('');
     try { setFiles([...files, ...await Promise.all(incoming.map(readFile))]); } catch (error) { sayFailed(error); }
@@ -218,7 +224,13 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
     const id = letterId();
     const letter: Record<string, unknown> = {
       id, text, to: toList.list, cc: ccList.list, bcc: bccList.list, subject, signature: withSignature, language: lang.value,
-      ...(files.length ? { attachments: files.map((file) => ({ name: file.name, type: file.type, data: file.data })) } : {}),
+      ...(files.length || (start.proposal && askedAttachments) ? {
+        attachments: [
+          // The agent's own files, by their place in what it asked: the server has them, the page never did.
+          ...(start.proposal ? askedFiles.map((file) => ({ fromProposal: file.index })) : []),
+          ...files.map((file) => ({ name: file.name, type: file.type, data: file.data })),
+        ],
+      } : {}),
       ...(start.mode === 'forward'
         ? { forward: start.messageId, includeAttachments: chosen, ...(from ? { from } : {}) }
         : start.mode === 'new' ? { account: from } : { replyTo: start.messageId, replyAll: start.mode === 'replyAll', quote: withQuote && Boolean(quoted) }),
@@ -331,7 +343,7 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
             onInput={(event) => setText((event.target as HTMLTextAreaElement).value)}
           />
 
-          {(files.length > 0 || originals.length > 0) && (
+          {(files.length > 0 || originals.length > 0 || askedFiles.length > 0) && (
             <div style="margin-bottom:8px">
               {originals.length > 0 && <div class="t-micro" style="margin-bottom:6px">{t('write.original')}</div>}
               {originals.map((item) => (
@@ -339,6 +351,12 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
                   <input type="checkbox" checked={chosen.includes(item.partId)} onChange={() => setChosen(chosen.includes(item.partId) ? chosen.filter((part) => part !== item.partId) : [...chosen, item.partId])} />
                   <span class="clip">{item.filename}</span><span class="ink-3">{bytes(item.sizeBytes)}</span>
                 </label>
+              ))}
+              {askedFiles.map((file) => (
+                <span class="filechip" key={`asked-${file.index}`} title={t('write.askedFile', { agent: start.proposal?.agent ?? '' })}>
+                  <Icon name="clip" size={14} /><span class="clip">{file.name}</span>{file.size !== undefined && <span class="ink-3">{bytes(file.size)}</span>}
+                  <button class="iconbtn" style="width:24px;height:24px" aria-label={t('do.remove')} onClick={() => setAskedFiles(askedFiles.filter((other) => other.index !== file.index))}><Icon name="close" size={14} /></button>
+                </span>
               ))}
               {files.map((file, index) => (
                 <span class="filechip" key={`${file.name}-${index}`}>

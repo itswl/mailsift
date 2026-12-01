@@ -104,6 +104,22 @@ describe('the gate', () => {
     expect(work['decisions']).toEqual([expect.objectContaining({ proposal: asked!.id, status: 'approved' })]);
   });
 
+  it('writes the owner’s yes beside an approved act that writes its own line in the ledger', async () => {
+    const store = seeded();
+    await asAgent(store, APPRENTICE, 'hand_to_owner', { messageId: 'k3', reason: 'a contract to sign' }, { backend });
+    const [asked] = listProposals(store);
+    await asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'approve' }, { backend });
+    expect(store.getMail('k3')).toMatchObject({ handedBy: 'agent:trainee', handedReason: 'a contract to sign' });
+    const lines = activity(store).filter((entry) => entry.outcome === 'done');
+    expect(lines.map((entry) => [entry.actor, entry.op])).toEqual([['owner', 'decide_proposal'], ['agent:trainee', 'hand_to_owner']]);
+    expect(lines[0]).toMatchObject({ proposalId: asked!.id, detail: { decision: 'approve', of: 'hand_to_owner', agent: 'trainee' } });
+    // An act the gate writes itself carries the yes, and is not written twice.
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2' }, { backend });
+    const [second] = listProposals(store);
+    await asOwner(store, 'decide_proposal', { id: second!.id, decision: 'approve' }, { backend });
+    expect(activity(store).filter((entry) => entry.proposalId === second!.id && entry.outcome === 'done').map((entry) => entry.op)).toEqual(['mark_handled']);
+  });
+
   it('writes an approved act in the name of the agent that asked, even one no longer in the list', async () => {
     const store = seeded();
     await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2', reason: 'paid' }, { backend });
@@ -124,6 +140,42 @@ describe('the gate', () => {
     expect(getProposal(store, first!.id)!.status).toBe('withdrawn');
     expect(getProposal(store, second!.id)!.status).toBe('withdrawn');
     expect(await refusalOf(asOwner(store, 'decide_proposal', { id: first!.id, decision: 'approve' }, { backend }))).toMatchObject({ code: 'ACTION_REFUSED' });
+  });
+
+  it('shows the owner everything a proposal would do: files by name and size, secrets masked, the messages it names', async () => {
+    const store = seeded();
+    const data = Buffer.from('%PDF-1.7 a report').toString('base64');
+    await asAgent(store, APPRENTICE, 'send_mail', {
+      account: 'me@qq.com', to: ['a@b.example'], bcc: ['quiet@c.example'], subject: 'the report', text: 'Attached.',
+      attachments: [{ name: 'report.pdf', type: 'application/pdf', data }], reason: 'they asked',
+    }, { backend });
+    await asAgent(store, agent('tuner', { settings: 'ask' }), 'update_settings', { values: { DIGEST_HOUR: '7', LLM_API_KEY: 'sk-agent-1' } });
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageIds: ['k1', 'k2', 'k3'] }, { backend });
+    const listed = (await asOwner(store, 'list_proposals'))['proposals'] as Array<Record<string, any>>;
+    const letter = listed.find((proposal) => proposal['op'] === 'send_mail')!;
+    expect(letter['args']).toMatchObject({ bcc: ['quiet@c.example'], attachments: [{ index: 0, name: 'report.pdf', type: 'application/pdf', size: 17 }] });
+    expect(JSON.stringify(letter)).not.toContain(data);
+    const settings = listed.find((proposal) => proposal['op'] === 'update_settings')!;
+    expect(settings['args']['values']).toEqual({ DIGEST_HOUR: '7', LLM_API_KEY: { secret: true } });
+    expect(JSON.stringify(listed)).not.toContain('sk-agent-1');
+    const bulk = listed.find((proposal) => proposal['op'] === 'mark_handled')!;
+    expect(bulk['targets']).toMatchObject({ count: 3, mail: [{ messageId: 'k1', subject: 'subject k1', sender: 'billing@vendor.com' }, { messageId: 'k2' }, { messageId: 'k3' }] });
+    // The page's overview gives the same card.
+    const overview = await asOwner(store, 'overview', { queue: 20 });
+    expect(JSON.stringify(overview['waiting'])).not.toContain(data);
+
+    // A letter the owner changes keeps the agent's file it did not take off, which the page only ever saw by name.
+    const sent: Array<Record<string, any>> = [];
+    const mailbox = {
+      ...backend, sending: () => ({ available: true }), savesSentCopy: () => false, appendSent: async () => 'Sent',
+      send: async (_account: unknown, mail: Record<string, any>) => { sent.push(mail); return { messageId: '<sent@x>', raw: Buffer.from('r'), copy: Buffer.from('r'), accepted: mail['to'], rejected: [] }; },
+    } as unknown as Partial<WebBackend>;
+    const decided = await asOwner(store, 'decide_proposal', {
+      id: letter['id'], decision: 'approve',
+      changes: { text: 'Attached, with mine.', attachments: [{ fromProposal: 0 }, { name: 'mine.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') }] },
+    }, { backend: mailbox });
+    expect(decided['proposal']).toMatchObject({ status: 'approved' });
+    expect(sent[0]!['attachments'].map((file: { filename: string }) => file.filename)).toEqual(['report.pdf', 'mine.txt']);
   });
 
   it('carries out a letter the owner changed in the owner’s own name', async () => {
@@ -321,6 +373,25 @@ describe('the queue, with agents at work', () => {
     // Reading it, and the star, are no claim on it.
     expect(await asAgent(store, OPERATOR, 'manage_mail', { messageId: 'k1', action: 'mark_read' }, { backend })).toMatchObject({ success: true });
     expect(await asOwner(store, 'mark_handled', { messageId: 'k1' }, { backend })).toMatchObject({ handled: true });
+  });
+
+  it('lets no agent answer or forward what was handed to the owner or taken by another agent, which would settle it', async () => {
+    const store = seeded();
+    store.handOver('k1', 'agent:hermes', 'needs your signature', false);
+    await asAgent(store, agent('scout', ROLES.operator), 'take_mail', { messageId: 'k2', reason: 'checking' });
+    let sent = 0;
+    const mailbox = { ...backend, send: async () => { sent += 1; throw new Error('nothing is sent here'); } } as Partial<WebBackend>;
+    for (const args of [
+      { replyTo: 'k1', to: ['billing@vendor.com'], text: 'done', quote: false },
+      { forward: 'k1', to: ['accounts@else.example'], text: 'fyi' },
+      { replyTo: 'k2', to: ['billing@vendor.com'], text: 'done', quote: false },
+    ]) {
+      const refusal = await refusalOf(asAgent(store, OPERATOR, 'send_mail', { ...args, account: 'me@qq.com' }, { backend: mailbox }));
+      expect(refusal.code, JSON.stringify(args)).toBe('ACTION_REFUSED');
+      expect(refusal.message).toMatch(/waits_for_owner|taken/);
+    }
+    expect(sent).toBe(0);
+    expect(store.getMail('k1')!.handledAt).toBeNull();
   });
 
   it('leaves what one agent took to that agent, and lets the owner take it over', async () => {

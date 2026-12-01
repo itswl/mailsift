@@ -3,8 +3,8 @@ import './setup.js';
 import { ROLES } from '../src/agents/grants.js';
 import { activity, record, storyOf, tally } from '../src/agents/ledger.js';
 import {
-  decisionsFor, expireProposals, fileProposal, getProposal, hasUntoldDecisions, listProposals, MAX_PENDING_PER_AGENT,
-  pendingCount, ProposalError, settleProposal, withdrawProposal,
+  decisionsFor, expireProposals, fileProposal, getProposal, hasUntoldDecisions, listProposals, MAX_FILED_PER_DAY, MAX_PENDING_PER_AGENT,
+  pendingCount, ProposalError, settleProposal, withdrawAllOf, withdrawProposal,
 } from '../src/agents/proposals.js';
 import {
   adoptLegacyTokens, AgentError, agentByToken, agentNameProblem, forgetAgent, getAgent, listAgents, makeAgent, noteWake,
@@ -242,6 +242,50 @@ describe('proposals', () => {
     expect(fileProposal(store, { agent: 'calm', op: 'mark_handled', args: { messageId: 'k' }, title: 't' }).again).toBe(false);
     expect(() => fileProposal(store, { agent: 'calm', op: 'send_mail', args: { data: 'x'.repeat(3 * 1024 * 1024 + 1) }, title: 't' }))
       .toThrow(/too large/);
+  });
+
+  it('are bounded in what one agent’s waiting proposals come to, and in how many it files a day', () => {
+    const store = new StateStore(':memory:');
+    const big = 'x'.repeat(3 * 1024 * 1024 - 100);
+    let filed = 0;
+    expect(() => {
+      for (; filed < 20; filed += 1) fileProposal(store, { agent: 'heavy', op: 'send_mail', args: { text: `${filed}${big}` }, title: 't' });
+    }).toThrow(/more than it may keep waiting/);
+    expect(filed).toBe(10);
+    // Taking back what waits makes room again, since nothing of it is carried out.
+    for (const asked of listProposals(store, { agent: 'heavy' })) withdrawProposal(store, asked.id, 'heavy');
+    expect(fileProposal(store, { agent: 'heavy', op: 'send_mail', args: { text: `again${big}` }, title: 't' }).again).toBe(false);
+    // A day's worth of asking is the most there is, however much was taken back.
+    const quick = new StateStore(':memory:');
+    for (let n = 0; n < MAX_FILED_PER_DAY; n += 1) {
+      const { proposal } = fileProposal(quick, { agent: 'chatty', op: 'mark_handled', args: { messageId: `k${n}` }, title: 't' });
+      withdrawProposal(quick, proposal.id, 'chatty');
+    }
+    expect(() => fileProposal(quick, { agent: 'chatty', op: 'mark_handled', args: { messageId: 'one more' }, title: 't' }))
+      .toThrow(expect.objectContaining({ code: 'too_often' }));
+  });
+
+  it('keep what was asked and not what it carried once nothing will be carried out of them', () => {
+    const store = new StateStore(':memory:');
+    const letter = {
+      to: ['a@b.example'], subject: 'the report', text: 'y'.repeat(50_000),
+      attachments: [{ name: 'report.pdf', type: 'application/pdf', data: 'z'.repeat(100_000) }],
+    };
+    const ask = (agent: string) => fileProposal(store, { agent, op: 'send_mail', args: letter, title: 'send a new message' }).proposal;
+    const rejected = settleProposal(store, ask('a').id, { status: 'rejected', by: 'owner' });
+    const withdrawn = withdrawProposal(store, ask('b').id, 'b');
+    const lapsed = ask('c');
+    expireProposals(store, lapsed.expiresAt);
+    const revoked = ask('d');
+    withdrawAllOf(store, 'd', 'the agent was revoked');
+    for (const id of [rejected.id, withdrawn.id, lapsed.id, revoked.id]) {
+      const kept = getProposal(store, id)!;
+      expect(kept.args, String(id)).toMatchObject({ to: ['a@b.example'], subject: 'the report', attachments: [{ name: 'report.pdf', type: 'application/pdf' }] });
+      expect(JSON.stringify(kept.args).length, String(id)).toBeLessThan(2_500);
+    }
+    // What the owner said yes to, or what failed and may be tried again, is kept whole.
+    const approved = settleProposal(store, ask('e').id, { status: 'approved', by: 'owner' });
+    expect(getProposal(store, approved.id)!.args).toEqual(letter);
   });
 
   it('are decided once; one that failed may be tried again or turned down after all', () => {

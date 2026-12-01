@@ -21,7 +21,7 @@
 import { McpToolError } from '../mcp-errors.js';
 import { agentPrincipal, may, owner, standing, type Principal } from '../agents/principal.js';
 import { record, type Outcome } from '../agents/ledger.js';
-import { fileProposal, getProposal, ProposalError, settleProposal, type Proposal } from '../agents/proposals.js';
+import { fileProposal, getProposal, ProposalError, settleProposal, withAskedFiles, type Proposal } from '../agents/proposals.js';
 import { getAgent } from '../agents/registry.js';
 import { requestWake } from '../agents/wake.js';
 import { auditTarget, buildCatalogue, type Catalogue, type Env } from './catalogue.js';
@@ -211,7 +211,9 @@ function propose(env: Env, name: string, rule: Standing, args: Record<string, un
     if (error instanceof ProposalError) {
       throw new McpToolError('ACTION_REFUSED', error.message, error.code === 'too_many'
         ? 'Wait for the owner to decide what already waits, or take back what is no longer wanted with withdraw_proposal.'
-        : 'Ask for less in one call: fewer or smaller files.');
+        : error.code === 'too_often'
+          ? 'Ask for nothing more today: the owner decides what already waits, and tomorrow you may ask again.'
+          : 'Ask for less in one call: fewer or smaller files.');
     }
     throw error;
   }
@@ -272,12 +274,21 @@ export async function decide(
     ? owner(env.principal.via)
     : agentPrincipal(before.agent, getAgent(store, before.agent)?.grants ?? {}, env.principal.via);
   const runEnv: Env = { ...env, principal: actor };
-  const args = { ...before.args, ...(changed ? changes : {}), ...(before.reason ? { reason: before.reason } : {}) };
+  const args = { ...before.args, ...(changed ? withAskedFiles(changes, before.args) : {}), ...(before.reason ? { reason: before.reason } : {}) };
   try {
     const result = await invoke(runEnv, before.op, args, { approved: { proposalId: id, by } });
     const proposal = settleProposal(store, id, {
       status: 'approved', by, note: note ?? (changed ? 'carried out with the owner\'s changes' : undefined), result,
     });
+    // An operation that writes its own line in the ledger (taking, handing over) writes it without the
+    // owner's yes: that is written beside it, so the ledger says who let it through.
+    const noted = store.sql.prepare("SELECT 1 FROM ledger WHERE proposal_id = ? AND op = ? AND outcome = 'done' LIMIT 1").get(id, before.op);
+    if (!noted) {
+      record(store, {
+        actor: by, op: 'decide_proposal', outcome: 'done', key: proposal.key, account: proposal.account, via: env.principal.via,
+        proposalId: id, detail: { decision: 'approve', of: proposal.op, agent: proposal.agent, ...(changed ? { changed: true } : {}) },
+      });
+    }
     requestWake('decision', proposal.agent);
     return { proposal, result };
   } catch (error) {

@@ -48,6 +48,12 @@ export const PROPOSAL_DAYS = 7;
 export const MAX_PENDING_PER_AGENT = 200;
 /** A proposal carries its arguments whole; a letter with files of its own stays under this. */
 export const MAX_PROPOSAL_BYTES = 3 * 1024 * 1024;
+/** What all of one agent's waiting proposals may come to: a few letters with files, not a disk's worth. */
+export const MAX_PENDING_BYTES_PER_AGENT = 32 * 1024 * 1024;
+/** How many proposals one agent may file in a day, whatever became of them. */
+export const MAX_FILED_PER_DAY = 500;
+/** A value of a decided proposal's arguments longer than this is cut: what it was is kept, not what it carried. */
+const KEPT_VALUE_CHARS = 2_000;
 
 const now = (): string => new Date().toISOString();
 
@@ -80,7 +86,7 @@ const COLUMNS =
 
 export class ProposalError extends Error {
   override readonly name = 'ProposalError';
-  constructor(readonly code: 'too_many' | 'too_large' | 'no_proposal' | 'decided' | 'not_yours', message: string) {
+  constructor(readonly code: 'too_many' | 'too_often' | 'too_large' | 'no_proposal' | 'decided' | 'not_yours', message: string) {
     super(message);
   }
 }
@@ -102,10 +108,19 @@ export function fileProposal(
     `SELECT ${COLUMNS} FROM proposals WHERE agent = ? AND op = ? AND status = 'pending' AND args = ? LIMIT 1`,
   ).get(input.agent, input.op, args) as Record<string, unknown> | undefined;
   if (same) return { proposal: toProposal(same), again: true };
-  const waiting = store.sql.prepare(`SELECT COUNT(*) AS n FROM proposals WHERE agent = ? AND status = 'pending'`)
-    .get(input.agent) as Record<string, unknown>;
+  const waiting = store.sql.prepare(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(length(CAST(args AS BLOB))), 0) AS bytes FROM proposals WHERE agent = ? AND status = 'pending'`,
+  ).get(input.agent) as Record<string, unknown>;
   if (Number(waiting['n'] ?? 0) >= MAX_PENDING_PER_AGENT) {
     throw new ProposalError('too_many', `${input.agent} already has ${MAX_PENDING_PER_AGENT} proposals waiting for the owner`);
+  }
+  if (Number(waiting['bytes'] ?? 0) + Buffer.byteLength(args, 'utf8') > MAX_PENDING_BYTES_PER_AGENT) {
+    throw new ProposalError('too_many', `what ${input.agent} has waiting for the owner already comes to more than it may keep waiting`);
+  }
+  const today = store.sql.prepare('SELECT COUNT(*) AS n FROM proposals WHERE agent = ? AND created_at > ?')
+    .get(input.agent, new Date(Date.now() - 86_400_000).toISOString()) as Record<string, unknown>;
+  if (Number(today['n'] ?? 0) >= MAX_FILED_PER_DAY) {
+    throw new ProposalError('too_often', `${input.agent} has asked for ${MAX_FILED_PER_DAY} things in a day, the most an agent may`);
   }
   const at = now();
   const result = store.sql.prepare(
@@ -176,8 +191,109 @@ export function settleProposal(
     outcome.status, now(), outcome.by, outcome.note ? outcome.note.slice(0, 500) : null,
     outcome.result === undefined ? null : JSON.stringify(outcome.result).slice(0, 20_000), id,
   );
+  if (CLOSED.has(outcome.status)) slimArguments(store, [id]);
   store.touch();
   return getProposal(store, id)!;
+}
+
+/** What nothing will be carried out of: turned down, taken back, or let lapse. */
+const CLOSED = new Set<ProposalStatus>(['rejected', 'withdrawn', 'expired']);
+
+/**
+ * What is kept of a proposal's arguments once nothing will be carried out of
+ * it: what it was, and not what it carried. A long text is cut, and a file's
+ * bytes are dropped with its name and type kept, so that an agent asking for
+ * a great deal and taking it back cannot fill the disk.
+ */
+export function slimmed(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (key === 'attachments' && Array.isArray(value)) {
+      out[key] = value.slice(0, 50).map((file) => {
+        const named = file && typeof file === 'object' ? file as Record<string, unknown> : {};
+        return { name: String(named['name'] ?? ''), ...(named['type'] ? { type: String(named['type']) } : {}) };
+      });
+      continue;
+    }
+    const kept = JSON.stringify(value) ?? '';
+    if (kept.length <= KEPT_VALUE_CHARS) out[key] = value;
+    else if (typeof value === 'string') out[key] = `${value.slice(0, KEPT_VALUE_CHARS)}…`;
+    else out[key] = `(${kept.length} characters, not kept)`;
+  }
+  return out;
+}
+
+/** About how many bytes a file given in base64 holds. */
+const decodedBytes = (data: unknown): number => (typeof data === 'string' ? Math.floor((data.replace(/=+$/, '').length * 3) / 4) : 0);
+
+/**
+ * A proposal's arguments as they are shown, to the owner deciding it and to
+ * the agent that asked: every one that says what would be done, with a file
+ * given as its name, type and size rather than its bytes, and a secret or a
+ * password as only that one was given.
+ */
+export function argsInView(op: string, args: Record<string, unknown>, secret: (key: string) => boolean): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...args };
+  if (Array.isArray(args['attachments'])) {
+    out['attachments'] = args['attachments'].map((file, index) => {
+      const named = file && typeof file === 'object' ? file as Record<string, unknown> : {};
+      return {
+        index, name: String(named['name'] ?? ''), ...(named['type'] ? { type: String(named['type']) } : {}),
+        ...(typeof named['data'] === 'string' ? { size: decodedBytes(named['data']) } : {}),
+      };
+    });
+  }
+  if (op === 'update_settings' && args['values'] && typeof args['values'] === 'object') {
+    out['values'] = Object.fromEntries(Object.entries(args['values'] as Record<string, unknown>).map(([key, value]) => [
+      key, secret(key) && typeof value === 'string' && value !== '' ? { secret: true } : value,
+    ]));
+  }
+  if (op === 'manage_mailbox' && args['mailbox'] && typeof args['mailbox'] === 'object') {
+    const mailbox = { ...(args['mailbox'] as Record<string, unknown>) };
+    if (typeof mailbox['password'] === 'string' && mailbox['password']) mailbox['password'] = { secret: true };
+    out['mailbox'] = mailbox;
+  }
+  return out;
+}
+
+/**
+ * The files of an owner's changed letter, where it keeps some of those the
+ * agent attached: each `{ fromProposal: n }` stands for the agent's file n,
+ * which the page never held, being shown it only by name.
+ */
+export function withAskedFiles(changes: Record<string, unknown>, asked: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(changes['attachments'])) return changes;
+  const theirs = Array.isArray(asked['attachments']) ? asked['attachments'] : [];
+  const files = changes['attachments'].map((file) => {
+    const index = file && typeof file === 'object' ? (file as Record<string, unknown>)['fromProposal'] : undefined;
+    return typeof index === 'number' ? theirs[index] : file;
+  }).filter((file) => file !== undefined);
+  return { ...changes, attachments: files };
+}
+
+function slimArguments(store: StateStore, ids: number[]): void {
+  const read = store.sql.prepare('SELECT args FROM proposals WHERE id = ?');
+  const write = store.sql.prepare('UPDATE proposals SET args = ? WHERE id = ?');
+  for (const id of ids) {
+    const row = read.get(id) as Record<string, unknown> | undefined;
+    if (!row || typeof row['args'] !== 'string' || row['args'].length <= KEPT_VALUE_CHARS) continue;
+    let args: Record<string, unknown>;
+    try { args = JSON.parse(row['args']) as Record<string, unknown>; } catch { args = {}; }
+    write.run(JSON.stringify(slimmed(args)), id);
+  }
+}
+
+/** Close an agent's proposals that wait or failed, as a revoked agent's are: taken back, and slimmed. Returns how many. */
+export function withdrawAllOf(store: StateStore, agent: string, note: string): number {
+  const ids = (store.sql.prepare(`SELECT id FROM proposals WHERE agent = ? AND status IN ('pending', 'failed')`).all(agent) as Array<Record<string, unknown>>)
+    .map((row) => Number(row['id']));
+  if (!ids.length) return 0;
+  store.sql.prepare(
+    `UPDATE proposals SET status = 'withdrawn', decided_at = ?, decided_by = 'mailsift', decision_note = ?
+     WHERE agent = ? AND status IN ('pending', 'failed')`,
+  ).run(now(), note, agent);
+  slimArguments(store, ids);
+  return ids.length;
 }
 
 /** The agent takes back what it asked for, while nobody has decided it. */
@@ -191,12 +307,15 @@ export function withdrawProposal(store: StateStore, id: number, agent: string): 
 
 /** Drop the proposals nobody decided in their week. Returns how many. */
 export function expireProposals(store: StateStore, at: string = now()): number {
-  const result = store.sql.prepare(
+  const ids = (store.sql.prepare(`SELECT id FROM proposals WHERE status = 'pending' AND expires_at <= ?`).all(at) as Array<Record<string, unknown>>)
+    .map((row) => Number(row['id']));
+  if (!ids.length) return 0;
+  store.sql.prepare(
     `UPDATE proposals SET status = 'expired', decided_at = ?, decided_by = 'mailsift' WHERE status = 'pending' AND expires_at <= ?`,
   ).run(at, at);
-  const changed = Number(result.changes);
-  if (changed > 0) store.touch();
-  return changed;
+  slimArguments(store, ids);
+  store.touch();
+  return ids.length;
 }
 
 /**

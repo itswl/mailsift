@@ -17,7 +17,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { toNodeHandler, type NodeIncomingMessageLike } from '@modelcontextprotocol/node';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { agentPrincipal } from './agents/principal.js';
-import { adoptLegacyTokens, agentByToken, sawAgent } from './agents/registry.js';
+import { adoptLegacyTokens, agentByToken, sawAgent, tokenDigest } from './agents/registry.js';
 import { createServer } from './mcp.js';
 import { skillCatalogOrNone, SKILL_URI } from './mcp-skills.js';
 import { MCP_MAX_REQUEST_BODY_BYTES, type InFlight } from './ops/catalogue.js';
@@ -46,7 +46,7 @@ function rateLimit(): number {
 export const RATE_TABLE_MAX = 10_000;
 
 /** A per-client budget over a one-minute window, in a table that does not grow without end. */
-function rateLimiter(limit: () => number): { allow: (client: string, now?: number) => boolean; size: () => number } {
+function rateLimiter(limit: () => number): { allow: (client: string, now?: number) => boolean; size: () => number; clear: () => void } {
   // In the order each client's minute began, which is the order they run out in.
   const windows = new Map<string, { startedAt: number; count: number }>();
   return {
@@ -69,10 +69,21 @@ function rateLimiter(limit: () => number): { allow: (client: string, now?: numbe
       return true;
     },
     size: () => windows.size,
+    clear: () => windows.clear(),
   };
 }
 
+/** One agent's budget, wherever it calls from: what MCP_RATE_LIMIT_PER_MINUTE says, counted by its name. */
 const agentRate = rateLimiter(rateLimit);
+/**
+ * What one address may send with tokens, whosever they are: a ceiling over
+ * all the agents behind it, ten times one agent's, counted before any token
+ * is looked up, so that a flood costs no lookups.
+ */
+const addressRate = rateLimiter(() => rateLimit() * 10);
+/** What one address may try with tokens that name no agent: few a minute, so that guessing one is slow. */
+const strangerRate = rateLimiter(() => STRANGER_PER_MINUTE);
+export const STRANGER_PER_MINUTE = 30;
 /**
  * The page's own budget, ten times an agent's. A page reading quickly makes
  * a request or two a message, and an agent on the same machine is the same
@@ -80,18 +91,74 @@ const agentRate = rateLimiter(rateLimit);
  */
 const pageRate = rateLimiter(() => rateLimit() * 10);
 
-/** The budget of a caller that presents a token: an agent, on /mcp or under /v1. */
-export function allowMcpRequest(client: string, now = Date.now()): boolean {
-  return agentRate.allow(client, now);
+/** The budget of one agent, by the key it is counted under (`agent:<name>`), on /mcp or under /v1. */
+export function allowMcpRequest(key: string, now = Date.now()): boolean {
+  return agentRate.allow(key, now);
+}
+
+/** The ceiling of one address over every token it presents. */
+export function allowAddressRequest(client: string, now = Date.now()): boolean {
+  return addressRate.allow(client, now);
+}
+
+/** The budget of one address for tokens that name nobody, or none at all on /mcp. */
+export function allowStrangerRequest(client: string, now = Date.now()): boolean {
+  return strangerRate.allow(client, now);
 }
 
 export function allowWebRequest(client: string, now = Date.now()): boolean {
   return pageRate.allow(client, now);
 }
 
-/** How many clients the two budget tables hold between them. */
+/** How many clients the budget tables hold between them. */
 export function rateTableSize(): number {
-  return agentRate.size() + pageRate.size();
+  return agentRate.size() + addressRate.size() + strangerRate.size() + pageRate.size();
+}
+
+/** Every budget whole again, and no token remembered: for a server started anew in the same process (the tests). */
+export function forgetBudgets(): void {
+  for (const table of [agentRate, addressRate, strangerRate, pageRate]) table.clear();
+  namedTokens.clear();
+}
+
+/** Who a token names, remembered for a few seconds so that counting a request costs no lookup each time. */
+const namedTokens = new Map<string, { name: string | null; at: number }>();
+const NAMED_FOR_MS = 10_000;
+
+/**
+ * The agent a token names, for its budget: the request itself is refused or
+ * admitted by the lookup its route makes, so a name remembered a moment too
+ * long only counts against an agent that is already refused.
+ */
+function tokenOwner(token: string, now = Date.now()): string | undefined {
+  if (!token || token.length > 512) return undefined;
+  const digest = tokenDigest(token);
+  const known = namedTokens.get(digest);
+  if (known && now - known.at < NAMED_FOR_MS) return known.name ?? undefined;
+  let name: string | null = null;
+  const store = new StateStore();
+  try {
+    name = agentByToken(store, token)?.name ?? null;
+  } finally {
+    store.close();
+  }
+  if (namedTokens.size >= 1_000) namedTokens.clear();
+  namedTokens.set(digest, { name, at: now });
+  return name ?? undefined;
+}
+
+/**
+ * Whether a request is within its budget, and if not, which one it ran out
+ * of. With a token, an address has a ceiling over all its tokens; then the
+ * agent its token names has its own budget, wherever it calls from; a token
+ * that names nobody shares a small one per address. Without, it is the page.
+ */
+export function overBudget(client: string, token: string, mcp: boolean, asset: boolean, now = Date.now()): string | undefined {
+  if (!mcp && !token) return asset || allowWebRequest(client, now) ? undefined : 'too many requests from this address; wait a moment';
+  if (!allowAddressRequest(client, now)) return 'too many requests from this address; wait a moment';
+  const name = tokenOwner(token, now);
+  if (name) return allowMcpRequest(`agent:${name}`, now) ? undefined : `too many requests from ${name} this minute; wait a moment`;
+  return allowStrangerRequest(client, now) ? undefined : 'too many attempts with a token that names no agent; wait a minute';
 }
 
 function clientFingerprint(value: string): string {
@@ -255,13 +322,13 @@ export async function startHttp(options: ListenOptions = {}): Promise<Server> {
         res.writeHead(refused.status, { 'content-type': refused.contentType, 'cache-control': 'no-store' }).end(refused.body);
         return;
       }
-      // A caller with a token is an agent, wherever it calls: held to an agent's budget. The shell, its
-      // files, the icons and the worker come from memory and cost nothing: outside the page's budget, so
-      // the page still opens when the budget is spent and says so in its own words.
-      const withToken = forMcp || bearerToken(req) !== '';
-      if (!(withToken ? allowMcpRequest(client) : publicAsset(path) || allowWebRequest(client))) {
+      // A caller with a token is an agent, wherever it calls: held to its own budget, by its name. The
+      // shell, its files, the icons and the worker come from memory and cost nothing: outside the page's
+      // budget, so the page still opens when the budget is spent and says so in its own words.
+      const over = overBudget(client, bearerToken(req), forMcp, publicAsset(path));
+      if (over) {
         res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '60', 'cache-control': 'no-store' })
-          .end('{"ok":false,"error":{"code":"ACTION_REFUSED","message":"too many requests from this address; wait a moment"}}');
+          .end(JSON.stringify({ ok: false, error: { code: 'ACTION_REFUSED', message: over } }));
         return;
       }
       try {

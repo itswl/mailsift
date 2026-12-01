@@ -2163,6 +2163,12 @@ export function buildCatalogue(env: Env): Catalogue {
 
         const key = args.replyTo ? refOf(args.replyTo, args.account) : undefined;
         const forwardKey = args.forward ? refOf(args.forward, args.account) : undefined;
+        // An answer or a forward settles the message it is about, which an agent may not do to one
+        // handed to the owner or taken by another agent. The owner's send takes it over afterwards.
+        if (principal.kind !== 'owner') {
+          if (key) queueGuard(key);
+          if (forwardKey) queueGuard(forwardKey);
+        }
         // A stored record, or for a live handle the stored record of that very message when there is one
         // (never another that only shares its Message-ID): what an answer that cannot read it is titled from.
         const original = key ? (handleShaped(key) ? storedOfHandle(key) : store.getMail(key)) : undefined;
