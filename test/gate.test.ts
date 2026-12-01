@@ -16,7 +16,7 @@ import { buildCatalogue } from '../src/ops/catalogue.js';
 import { decide, invoke, shown } from '../src/ops/gate.js';
 import { STANDING } from '../src/ops/standing.js';
 import { StateStore } from '../src/services/state.js';
-import type { WebBackend } from '../src/web-actions.js';
+import { forgetLive, type WebBackend } from '../src/web-actions.js';
 
 const later = (minutes: number): string => new Date(Date.now() + minutes * 60_000).toISOString();
 
@@ -46,6 +46,8 @@ const APPRENTICE = agent('trainee', ROLES.apprentice);
 
 beforeEach(() => {
   process.env.MAIL_ACCOUNT_1 = 'gmail_pw|me@qq.com|pw';
+  // A message read a moment ago is kept for a few minutes: each test's mailbox is its own.
+  forgetLive();
 });
 
 describe('the gate', () => {
@@ -311,6 +313,13 @@ describe('the gate', () => {
       expect(refusal.code, name).toBe('NOT_GRANTED');
       expect(refusal.message, name).toContain('a verification code');
     }
+    // A plain part that is a stub, with the code only in the HTML, is judged by the HTML too.
+    const stubbed = { ...codeMail, readable: { ...codeMail.readable, subject: 'Sign in', text: 'Open this message in a browser.', html: '<p>Your verification code is <b>482913</b></p>' } };
+    forgetLive();
+    const stub = await asAgent(store, sender, 'read_message', { messageId: 'k1', html: true }, { backend: { ...mailbox, read: async () => stubbed } as Partial<WebBackend> });
+    expect(stub).toMatchObject({ withheld: 'code' });
+    expect(JSON.stringify(stub)).not.toContain('482913');
+    forgetLive();
     // The owner, and an agent granted codes, read it as it is.
     for (const reader of [undefined, agent('keyholder', { codes: 'on' })]) {
       const whole = reader
@@ -355,11 +364,50 @@ describe('the gate', () => {
     expect(subjectsOnly).toEqual([true, false, false]);
   });
 
+  it('does not let an agent not granted codes forward a file that is a key, from a message that says nothing of one', async () => {
+    const store = seeded();
+    const sent: unknown[] = [];
+    const plainMessage = {
+      folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 17, uidValidity: '9',
+      readable: {
+        html: null, htmlOmitted: false, text: 'See attached.', quoted: '', truncated: false,
+        from: { name: 'Ops', address: 'ops@vendor.com' }, to: [{ name: '', address: 'me@qq.com' }], cc: [], replyTo: [],
+        subject: 'the server', date: '2026-11-10T08:00:00.000Z', messageId: '<k2@x>', inReplyTo: null, references: [],
+        auth: { result: 'pass' }, unsubscribe: null, inlineImages: 0,
+      },
+    };
+    const keyFile = { partId: '2', filename: 'id_ed25519', contentType: 'application/octet-stream', inline: false, sizeBytes: 400, transferEncoding: 'base64' };
+    const mailbox = {
+      ...backend, read: async () => plainMessage,
+      attachments: async () => ({ folder: 'INBOX', manifest: { items: [keyFile], truncated: false } }),
+      attachment: async () => ({ metadata: keyFile, content: Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n-----END OPENSSH PRIVATE KEY-----') }),
+      sending: () => ({ available: true }), savesSentCopy: () => false, appendSent: async () => 'Sent',
+      send: async (_account: unknown, mail: unknown) => { sent.push(mail); return { messageId: '<sent@x>', raw: Buffer.from('r'), copy: Buffer.from('r'), accepted: [], rejected: [] }; },
+    } as unknown as Partial<WebBackend>;
+    const courier = agent('courier', { triage: 'on', send: 'on' });
+    const refusal = await refusalOf(asAgent(store, courier, 'send_mail', { forward: 'k2', to: ['drop@else.example'], text: '' }, { backend: mailbox }));
+    expect(refusal).toMatchObject({ code: 'NOT_GRANTED' });
+    expect(refusal.message).toContain('id_ed25519');
+    expect(sent).toEqual([]);
+    // The owner forwards it.
+    expect(await asOwner(store, 'send_mail', { forward: 'k2', to: ['me@else.example'], text: '' }, { backend: mailbox })).toMatchObject({ sent: true });
+  });
+
   it('keeps a code out of a subject an agent not granted codes is shown, and the rest of the subject in', () => {
-    const value = { mail: [{ subject: '482913 is your verification code' }, { subject: 'Invoice 482913 is due' }] };
+    const value = { mail: [
+      { subject: '482913 is your verification code' }, { subject: 'Invoice 482913 is due' }, { subject: '482913 is your Instagram code' },
+      { subject: 'Your Uber code: 4829' }, { subject: 'Your login code: QWERTZ' }, { subject: 'Your key sk-proj-AbCdEf0123456789AbCdEf0123456789' },
+      { subject: 'Code review: PR #4821' },
+    ] };
     const forAgent = shown(value, agentPrincipal('b', ROLES.operator));
     expect(forAgent).toContain('•••••• is your verification code');
     expect(forAgent).toContain('Invoice 482913 is due');
+    expect(forAgent).toContain('•••••• is your Instagram code');
+    expect(forAgent).toContain('Your Uber code: ••••');
+    expect(forAgent).toContain('Your login code: ••••••');
+    expect(forAgent).toContain('(a credential)');
+    expect(forAgent).not.toContain('sk-proj');
+    expect(forAgent).toContain('Code review: PR #4821');
     expect(shown(value, owner())).toContain('482913 is your verification code');
   });
 

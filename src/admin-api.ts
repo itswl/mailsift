@@ -326,6 +326,14 @@ function passwordMoved(existing: MailboxSettings | undefined, raw: unknown, mail
     return zh ? '邮箱的登录方式只能由主人在设置页修改。' : 'How a mailbox signs in is the owner\'s to change, at the settings page.';
   }
   if (oauthNow) {
+    // A sign-in's token is kept by address: the address of a mailbox that signs in with a provider is the
+    // owner's to change, and a new one is not made for an address whose token is kept already, which would
+    // send that token, perhaps the other provider's, wherever this mailbox signs in.
+    if (existing ? existing.username.toLowerCase() !== mailbox.username.toLowerCase() : authorizedUsernames().has(mailbox.username.toLowerCase())) {
+      return zh
+        ? '用 Google 或 Microsoft 登录的邮箱地址只能由主人在设置页修改或重新添加。'
+        : 'The address of a mailbox that signs in with Google or Microsoft is the owner\'s to change or add again, at the settings page.';
+    }
     // Compared only with this very sign-in as it is stored, never with servers an agent set on the way.
     const same = existing && existing.provider === mailbox.provider ? existing : undefined;
     const moved = same

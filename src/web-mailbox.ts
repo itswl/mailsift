@@ -20,7 +20,7 @@ import {
   firstKey, SearchCancelled, SearchTimedOut, LIVE_PAGE_MAX, useHandleKey, type FirstAsked, type FirstOf, type LiveItem,
 } from './imap/mailbox.js';
 import { NOBODYS, type MailRow, type StateStore } from './services/state.js';
-import { containsSensitiveVerificationContent } from './imap/message.js';
+import { subjectCarriesSecret } from './imap/message.js';
 import { getLogger } from './logger.js';
 import {
   configuredAccounts, fileBeforeMoving, keepBooks, mailAudit, mailboxFailure, newlyMuted, quietly, readOnly, record, recordOf, resolveTarget,
@@ -262,7 +262,7 @@ export async function mailboxSearch(
       return json(504, { error: 'the mailbox did not answer the search in time', code: 'searchTimeout' });
     }
     audit(true);
-    const items = withoutCodes ? page.items.filter((item) => !containsSensitiveVerificationContent(item.subject, '')) : page.items;
+    const items = withoutCodes ? page.items.filter((item) => !subjectCarriesSecret(item.subject)) : page.items;
     return json(200, {
       account: account.username, query: page.query, folders: page.folders, total: withoutCodes ? null : page.total, next: page.next,
       ...(page.limited ? { limited: page.limited } : {}),

@@ -399,6 +399,13 @@ describe('the bytes of one attachment', () => {
     store.rememberUid('quote-1', 'INBOX', 22, '9');
     const quoted = await api(READER, '/v1/attachment?id=quote-1&part=2');
     expect(quoted.json).toMatchObject({ ok: false, error: { code: 'NOT_GRANTED' } });
+    // A plain message whose file is itself the secret: a key by its name, or a message forwarded as a file that carries a code.
+    vi.mocked(imap.fetchAttachmentByMessageId).mockResolvedValue({ metadata: { ...pdf, filename: 'id_ed25519', contentType: 'application/octet-stream' }, content: Buffer.from('opaque') });
+    expect((await api(READER, '/v1/attachment?id=k1&part=2')).json).toMatchObject({ ok: false, error: { code: 'NOT_GRANTED' } });
+    const eml = 'From: bank@bank.example\r\nTo: me@qq.com\r\nSubject: Sign in\r\nMessage-ID: <inner@bank.example>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nYour verification code is 482913.\r\n';
+    vi.mocked(imap.fetchAttachmentByMessageId).mockResolvedValue({ metadata: { ...pdf, filename: 'fwd.eml', contentType: 'message/rfc822' }, content: Buffer.from(eml) });
+    expect((await api(READER, '/v1/attachment?id=k1&part=2')).json).toMatchObject({ ok: false, error: { code: 'NOT_GRANTED' } });
+    expect((await api(OWNER, '/v1/attachment?id=k1&part=2')).answer.status).toBe(200);
   });
 
   it('needs the message and the part, and is read with GET', async () => {

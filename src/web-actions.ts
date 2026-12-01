@@ -59,7 +59,8 @@ import {
 import type { Language } from './lang.js';
 import { getLogger } from './logger.js';
 import { suppressSelfForwards } from './services/triage.js';
-import { SENSITIVE_WORDS, sensitiveKindOf, type SensitiveKind } from './imap/message.js';
+import { htmlToText, SENSITIVE_WORDS, sensitiveKindOf, type SensitiveKind } from './imap/message.js';
+import { parseReadable } from './imap/readable.js';
 
 const log = getLogger('web');
 
@@ -587,10 +588,40 @@ export async function secretVerdict(target: MailTarget, backend: WebBackend): Pr
     if (timedOut(live)) return 'unknown';
     if (!live) return 'gone';
     const r = live.readable;
-    return sensitiveKindOf(r.subject || target.view.subject || '', `${r.text}\n${r.quoted}`) ? 'secret' : 'clear';
+    return sensitiveKindOf(r.subject || target.view.subject || '', everythingSaid(r)) ? 'secret' : 'clear';
   } catch (error) {
     return error instanceof LiveMailError ? 'gone' : 'unknown';
   }
+}
+
+/**
+ * All a message read live says, for judging whether it carries a code, a
+ * sign-in link or a credential: its text, what it quotes, and its HTML as
+ * text, which may say what a stub of a plain part does not.
+ */
+export function everythingSaid(r: { text: string; quoted: string; html?: string | null }): string {
+  return `${r.text}\n${r.quoted}${r.html ? `\n${htmlToText(r.html)}` : ''}`;
+}
+
+/** Files that are a key or a certificate by their name alone, whatever bytes they hold. */
+const KEY_FILE = /(?:^|[\\/])(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/]*\.(?:pem|key|p12|pfx|ppk|kdbx|jks|keystore|asc|gpg|ovpn))$/i;
+
+/**
+ * Whether a file carries a code, a sign-in link or a credential: a key by its
+ * name, a message forwarded as a file by what it says, any other by its first
+ * 256 KiB read as text. Decides what a caller who may not see codes is given.
+ */
+export async function fileCarriesSecret(filename: string, contentType: string, content: Buffer): Promise<boolean> {
+  if (KEY_FILE.test(filename.trim())) return true;
+  if (contentType.toLowerCase().startsWith('message/rfc822')) {
+    try {
+      const inner = await parseReadable(content);
+      return Boolean(sensitiveKindOf(inner.subject ?? '', everythingSaid(inner)));
+    } catch {
+      return true;
+    }
+  }
+  return Boolean(sensitiveKindOf(filename, content.subarray(0, 256 * 1024).toString('utf8')));
 }
 
 /** The subjects a sensitive message is stored under in place of its own (see the watcher). */
@@ -606,9 +637,9 @@ const SENSITIVE_CARRIES: Record<SensitiveKind, string> = {
  * sign-in link or a credential, to a caller who is not shown those: either
  * would put it in a letter. Undefined for any other message or caller.
  */
-function notQuoted(ctx: ActionContext, subject: string, text: string, quoted: string): WebResponse | undefined {
+function notQuoted(ctx: ActionContext, subject: string, r: { text: string; quoted: string; html?: string | null }): WebResponse | undefined {
   if (ctx.codes !== false) return undefined;
-  const kind = sensitiveKindOf(subject, `${text}\n${quoted}`);
+  const kind = sensitiveKindOf(subject, everythingSaid(r));
   if (!kind) return undefined;
   return json(403, {
     error: `this message carries ${SENSITIVE_CARRIES[kind]}, which this caller is not shown, so it is neither quoted nor forwarded`,
@@ -1235,7 +1266,7 @@ export async function replyDraft(
   if ('refused' in read) return read.refused;
   const live = read.live;
   const r = live.readable;
-  const withheld = notQuoted(ctx, r.subject || row.subject || '', r.text, r.quoted);
+  const withheld = notQuoted(ctx, r.subject || row.subject || '', r);
   if (withheld) return withheld;
   const self = configuredAccounts().map((candidate) => candidate.username);
   const envelope = replyEnvelope(
@@ -1326,7 +1357,7 @@ export async function forwardDraft(
   if ('refused' in read) return read.refused;
   const live = read.live;
   const r = live.readable;
-  const withheld = notQuoted(ctx, r.subject || row.subject || '', r.text, r.quoted);
+  const withheld = notQuoted(ctx, r.subject || row.subject || '', r);
   if (withheld) return withheld;
   const lang: Language = asked.language === 'en' || asked.language === 'zh-CN' ? asked.language : ctx.lang;
   const envelope = forwardEnvelope({
@@ -1787,6 +1818,18 @@ export async function sendMessage(
         // Nothing was sent: asking again is a new attempt.
         if (sendId) sendJobs.delete(sendId);
         return gathered.refused;
+      }
+      // A file that is a key, or carries a code, goes on only from a caller who may see such things.
+      if (ctx.codes === false) {
+        for (const file of gathered.files) {
+          if (await fileCarriesSecret(file.filename, file.contentType, file.content)) {
+            if (sendId) sendJobs.delete(sendId);
+            return json(403, {
+              error: `the file ${file.filename} is a key, or carries a verification code, a sign-in link or a credential, which this caller is not shown, so it is not forwarded`,
+              code: 'sensitive',
+            });
+          }
+        }
       }
       mail.attachments = [...(mail.attachments ?? []), ...gathered.files];
       pace.until = Date.now() + SEND_TIMEOUT_MS + travel(mail.attachments);

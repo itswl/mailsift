@@ -28,7 +28,7 @@ import { invoke, shown } from './ops/gate.js';
 import { standingOf } from './ops/standing.js';
 import type { StateStore } from './services/state.js';
 import type { PollStats } from './services/watcher.js';
-import { defaultBackend, mailboxFailure, resolveTarget, secretVerdict, sendBodyLimit, type WebBackend } from './web-actions.js';
+import { defaultBackend, fileCarriesSecret, mailboxFailure, resolveTarget, secretVerdict, sendBodyLimit, type WebBackend } from './web-actions.js';
 import { BodyTooLargeError, crossSite, json, readBody, timedOut, within, type WebResponse } from './web-http.js';
 import { liveHub } from './web-live.js';
 import type { Language } from './lang.js';
@@ -132,6 +132,11 @@ async function attachment(params: URLSearchParams, env: Env): Promise<WebRespons
     if (timedOut(found)) {
       catalogue.audited('attachment', false, target);
       return failed(new McpToolError('MAILBOX_UNAVAILABLE', 'the mailbox did not return this attachment in time'));
+    }
+    if (found && !seesCodes && await fileCarriesSecret(found.metadata.filename ?? '', found.metadata.contentType, found.content)) {
+      catalogue.audited('attachment', false, target);
+      return failed(new McpToolError('NOT_GRANTED', 'this file is a key, or carries a verification code, a sign-in link or a credential, and needs the codes grant',
+        'Leave it to the owner, or hand the message to them with hand_to_owner.'));
     }
     catalogue.audited('attachment', Boolean(found), target);
     if (!found) return failed(new McpToolError('NOT_FOUND', 'the message is no longer where it was filed'));

@@ -508,6 +508,40 @@ export function containsSignInLink(subject: string, body: string): boolean {
   return false;
 }
 
+/**
+ * Words that say a subject is about a code, a password or signing in. With
+ * one of them, a subject's code-shaped tokens are taken for a code: a subject
+ * read alone has no body to make the call surer, and "482913 is your
+ * Instagram code" or "Your Uber code: 4829" must not pass for news.
+ */
+const SUBJECT_CODE_WORDS = /\b(?:codes?|passcodes?|otp|pin|verif(?:y|ication)|log[ -]?in|sign[ -]?in|password|2fa|mfa|one[- ]time)\b|验证|校验|动态码|口令|密码|登录|安全码|代码|码/i;
+/** A code as subjects carry them: four to eight digits, or five to ten capitals and digits. */
+const SUBJECT_CODE_TOKEN = /(?<![\p{L}\p{N}])(?:\p{Nd}{4,8}|[A-Z0-9]{5,10})(?![\p{L}\p{N}])/gu;
+
+/**
+ * A subject as it may be shown to a caller who may not see codes: a
+ * credential in it hides the whole of it, and in a subject about a code or a
+ * sign-in, every code-shaped token is put out of sight. Anything else is left
+ * as it was written.
+ */
+export function subjectWithoutSecrets(subject: string): string {
+  if (!subject) return subject;
+  if (containsCredentialMaterial(subject, '')) return '(a credential)';
+  // Codes that are no secret, and "code" in another sense, say nothing of signing in.
+  const plain = subject.replace(/\b(?:code reviews?|source code|code of conduct|(?:zip|postal|promo|discount|coupon|referral|gift) codes?)\b/gi, ' ');
+  const about = SUBJECT_CODE_WORDS.test(plain) || containsSensitiveVerificationContent(subject, '');
+  if (!about) return subject;
+  let masked = subject.replace(SUBJECT_CODE_TOKEN, (token) => '•'.repeat(Math.min(token.length, 8)));
+  const code = extractVerificationCode(subject, '');
+  if (code) masked = masked.split(code).join('•'.repeat(Math.min(code.length, 8)));
+  return masked;
+}
+
+/** Whether a subject, read alone, says its message carries a code, a sign-in link or a credential. */
+export function subjectCarriesSecret(subject: string): boolean {
+  return Boolean(subject) && (subjectWithoutSecrets(subject) !== subject || containsSensitiveVerificationContent(subject, '') || containsSignInLink(subject, ''));
+}
+
 /** Which kind of sensitive mail this is, if any. A code wins when a message offers both. */
 export function sensitiveKindOf(subject: string, body: string): SensitiveKind | undefined {
   if (containsSensitiveVerificationContent(subject, body)) return 'code';

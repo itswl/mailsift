@@ -56,7 +56,8 @@ import { bootId, restartState, serverMode, startedAt } from '../services/runtime
 import {
   actOnMail, asWriteSession, awaitEarlierSend, configuredAccounts, defaultBackend, earlierSend, forwardDraft,
   forgetLive, handlePush, letterText, routeActions,
-  liveRead, markHandled, rememberWhereabouts, replyDraft, requestTimeoutMs, resolveTarget, saveSignature, secretVerdict, sendMessage,
+  everythingSaid, fileCarriesSecret, liveRead, markHandled, rememberWhereabouts, replyDraft, requestTimeoutMs, resolveTarget,
+  saveSignature, secretVerdict, sendMessage,
   SIGNATURE_MAX_CHARS, signatureOf, snoozeMail, webPushEnabled, whereabouts, type WebBackend,
 } from '../web-actions.js';
 import { timedOut, within, type WebResponse } from '../web-http.js';
@@ -307,6 +308,9 @@ const WITHHELD: Record<SensitiveKind, { subject: string; text: string }> = {
       + 'who sent it, when, and the stored record are here. The owner reads it in the page.',
   },
 };
+
+/** A Message-ID as it is written: angle brackets round a left and a right part, with nothing a search could match words in. */
+const MESSAGE_ID_SHAPE = /^<[^<>\s@]{1,900}@[^<>\s@]{1,900}>$/;
 
 function pageAnswer(answer: WebResponse): Record<string, unknown> {
   let body: Record<string, unknown> = {};
@@ -927,7 +931,16 @@ export function buildCatalogue(env: Env): Catalogue {
     }
     const mine = unambiguous(messageId).find((record) => record.account === account);
     const row = mine ? store.getMail(mine.dedupKey) : undefined;
-    if (!row?.messageId) return { messageId };
+    if (!row?.messageId) {
+      // An id nothing is stored about is looked for by the mailbox's own search, which on some servers matches
+      // inside the text of messages: whether it finds anything would say whether a message holds those characters,
+      // a code among them. For a caller who may not see codes it must be a Message-ID, <left@right>, as it is written.
+      if (!seesCodes && !MESSAGE_ID_SHAPE.test(messageId.trim())) {
+        throw new McpToolError('INVALID_ARGUMENT', 'a message mailsift never stored is named by its handle, or by its Message-ID as <left@right>',
+          'browse_folder and search_mailbox give a handle for each message they list; use that.');
+      }
+      return seesCodes ? { messageId } : { messageId, hint: { headerOnly: true } };
+    }
     const hint = whereabouts(store, row);
     return { messageId: row.messageId, ...(hint ? { hint } : {}) };
   };
@@ -1244,7 +1257,7 @@ export function buildCatalogue(env: Env): Catalogue {
       const text = r.text.slice(0, cap);
       const quoted = r.quoted.slice(0, Math.max(0, cap - text.length));
       // A code, a sign-in link or a credential is the owner's to read, and an agent's granted codes.
-      const kind = withheldKind(r.subject || row.subject || '', `${r.text}\n${r.quoted}`);
+      const kind = withheldKind(r.subject || row.subject || '', everythingSaid(r));
       return json({
         messageId: r.messageId ?? row.messageId, account: row.account, folder: live.folder, flags: live.flags,
         ...(target.handle ? { handle: target.ref } : {}),
@@ -1450,7 +1463,7 @@ export function buildCatalogue(env: Env): Catalogue {
       if (timedOut(live)) return 'unknown';
       if (!live) return 'gone';
       const r = live.readable;
-      return sensitiveKindOf(r.subject ?? '', `${r.text}\n${r.quoted}`) ? 'secret' : 'clear';
+      return sensitiveKindOf(r.subject ?? '', everythingSaid(r)) ? 'secret' : 'clear';
     } catch (error) {
       return error instanceof LiveMailError ? 'gone' : 'unknown';
     }
@@ -1665,6 +1678,11 @@ export function buildCatalogue(env: Env): Catalogue {
       });
       store.recordMcpAudit('resource:mail-attachment', client, Boolean(downloaded), `${accountName}|${messageId}|${partId}`);
       if (!downloaded) throw new McpToolError('NOT_FOUND', 'message not found in configured read-only folders');
+      // The file itself may be one: a key, or a message forwarded as a file that carries a code.
+      if (!seesCodes && await fileCarriesSecret(downloaded.metadata.filename ?? '', downloaded.metadata.contentType, downloaded.content)) {
+        throw new McpToolError('NOT_GRANTED', 'this file is a key, or carries a verification code, a sign-in link or a credential, and needs the codes grant',
+          'Leave it to the owner, or hand the message to them with hand_to_owner.');
+      }
       return {
         contents: [{
           uri: uri.href,

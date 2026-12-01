@@ -26,7 +26,7 @@ import { getAgent } from '../agents/registry.js';
 import { requestWake } from '../agents/wake.js';
 import { auditTarget, buildCatalogue, type Catalogue, type Env } from './catalogue.js';
 import { grantFor, standingOf, type Standing } from './standing.js';
-import { containsSensitiveVerificationContent, extractVerificationCode } from '../imap/message.js';
+import { subjectWithoutSecrets } from '../imap/message.js';
 import type { MailRow } from '../services/state.js';
 import { resolveTarget, withLink } from '../web-actions.js';
 import { handleShaped, useHandleKey } from '../imap/mailbox.js';
@@ -316,14 +316,9 @@ export function shown(value: unknown, principal: Principal, space?: number): str
   return JSON.stringify(value, seesCodes ? undefined : (key, inner: unknown) => {
     if (key === 'verificationCode') return undefined;
     // A sender may put the code in the subject itself ("123456 is your code"): the subject is kept, and the code is not.
-    if (key === 'subject' && typeof inner === 'string') return withoutCode(inner);
+    if (key === 'subject' && typeof inner === 'string') return subjectWithoutSecrets(inner);
     return inner;
   }, space);
 }
 
-/** A subject with the verification code it carries, when it carries one, put out of sight. */
-function withoutCode(subject: string): string {
-  if (!subject || !containsSensitiveVerificationContent(subject, '')) return subject;
-  const code = extractVerificationCode(subject, '');
-  return code ? subject.split(code).join('•'.repeat(Math.min(code.length, 8))) : subject;
-}
+

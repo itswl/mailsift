@@ -278,6 +278,9 @@ describe('the settings tools', () => {
     // Nor from one provider's sign-in to the other's, which would send Google's token to Microsoft.
     const across = await refusal(holder, 'manage_mailbox', { action: 'save', id: gmailId, mailbox: { provider: 'outlook', username: 'me@gmail.com' } });
     expect(String(across['message'])).toContain('How a mailbox signs in is the owner');
+    // A sign-in's token is kept by address: the address is the owner's to change too.
+    const renamed = await refusal(holder, 'manage_mailbox', { action: 'save', id: gmailId, mailbox: { provider: 'gmail', username: 'other@gmail.com' } });
+    expect(String(renamed['message'])).toContain('address of a mailbox that signs in');
     expect(readSettings().mailboxes.find((entry) => entry.id === gmailId)).toMatchObject({ provider: 'gmail' });
     await asOwner(store, 'manage_mailbox', { action: 'delete', id: gmailId });
     // A stored password goes only to the server it was given for: an agent moves it only by giving it again.

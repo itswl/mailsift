@@ -162,6 +162,13 @@ export interface MessageHint {
   uid?: number;
   uidValidity?: string;
   /**
+   * Look for the Message-ID in the header alone, never in the text of the
+   * messages: on servers whose text search matches parts of words, whether
+   * such a search finds anything says whether some message holds those
+   * characters (a code, a digit at a time). For a caller who may not see codes.
+   */
+  headerOnly?: boolean;
+  /**
    * The message is exactly there or nowhere: a live handle names one UID in
    * one folder, as the mailbox listed it. The folder must still exist, its
    * UIDVALIDITY must be the one the handle has and the UID must still carry
@@ -609,7 +616,8 @@ async function searchMessageUids(
 
   // 3. A text search, for servers without a header search. A short answer is
   //    taken as it is; every caller checks the Message-ID of what it fetches.
-  const textFound = await client.search({ text: messageId }, { uid: true });
+  //    Not for a caller who may not see codes (see MessageHint.headerOnly).
+  const textFound = hint.headerOnly ? [] : await client.search({ text: messageId }, { uid: true });
   let candidates = Array.isArray(textFound) ? textFound : [];
   if (candidates.length > 0 && candidates.length <= TRUSTED_SEARCH_HITS) return fromRecordSender(candidates);
 
@@ -923,7 +931,8 @@ async function findLiveSource(
       if (hint.exact && remembered !== undefined) throw new LiveMailError('moved', 'the message is no longer where the folder listed it');
       // The remembered place was tried just above when reading slim; otherwise the search starts with it.
       const foundUids = await searchMessageUids(
-        client, account, messageId, folder, slim && !hint.exact ? (hint.sender ? { sender: hint.sender } : {}) : hint,
+        client, account, messageId, folder,
+        slim && !hint.exact ? { ...(hint.sender ? { sender: hint.sender } : {}), ...(hint.headerOnly ? { headerOnly: true } : {}) } : hint,
       );
       if (!foundUids.length) continue;
       // Collected before anything else is asked of the server: a command

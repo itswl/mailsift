@@ -106,9 +106,16 @@ describe('the files of a message that carries a credential', () => {
     const refused = await resourceFailure(client, 'mailsift://imap/me%40qq.com/%3Cnever%40x%3E/attachment/2');
     expect(refused).toMatchObject({ code: 'NOT_GRANTED' });
     expect(vi.mocked(imap.fetchAttachmentByMessageId)).not.toHaveBeenCalled();
-    // A plain message, never stored either, gives its file.
+    // A plain message, never stored either, gives a plain file; and refuses one that is a key by its name.
+    vi.mocked(imap.fetchAttachmentByMessageId).mockResolvedValue({
+      metadata: { partId: '2', filename: 'notes.txt', contentType: 'text/plain', inline: false }, content: Buffer.from('agenda'),
+    });
     const plain = await client.readResource({ uri: 'mailsift://imap/me%40qq.com/%3Cplain%40x%3E/attachment/2' });
-    expect(plain.contents[0]).toMatchObject({ mimeType: 'application/octet-stream' });
+    expect(plain.contents[0]).toMatchObject({ mimeType: 'text/plain' });
+    vi.mocked(imap.fetchAttachmentByMessageId).mockResolvedValue({
+      metadata: { partId: '2', filename: 'id_ed25519', contentType: 'application/octet-stream', inline: false }, content: Buffer.from('opaque'),
+    });
+    expect(await resourceFailure(client, 'mailsift://imap/me%40qq.com/%3Cplain%40x%3E/attachment/2')).toMatchObject({ code: 'NOT_GRANTED' });
   });
 });
 
@@ -153,10 +160,17 @@ describe('where the files of a message are looked for', () => {
     for (const call of vi.mocked(imap.fetchAttachmentManifestByMessageId).mock.calls) {
       expect(call.slice(1)).toEqual(['<inv@x>', { folder: 'INBOX', uid: 17, uidValidity: '9', sender: 'billing@vendor.com' }]);
     }
-    // An id nothing is stored about is looked for as it is, in the folders that are watched.
+    // An id nothing is stored about is looked for as it is, in the folders that are watched: by its header alone for
+    // a caller who may not see codes (this one), since a server's text search could tell whether a code is there.
     vi.mocked(imap.fetchAttachmentManifestByMessageId).mockResolvedValue(undefined);
     expect(await answer(client, 'list_attachments', { account: 'me@qq.com', messageId: '<unknown@x>' })).toMatchObject({ found: false });
-    expect(vi.mocked(imap.fetchAttachmentManifestByMessageId).mock.calls.at(-1)!.slice(1)).toEqual(['<unknown@x>', undefined]);
+    expect(vi.mocked(imap.fetchAttachmentManifestByMessageId).mock.calls.at(-1)!.slice(1)).toEqual(['<unknown@x>', { headerOnly: true }]);
+    // And it must be a Message-ID as written: words, or digits, are no message's name.
+    const calls = vi.mocked(imap.fetchAttachmentManifestByMessageId).mock.calls.length;
+    for (const messageId of ['code is 48', '482913', '<code is 48@x>']) {
+      expect(await answer(client, 'list_attachments', { account: 'me@qq.com', messageId }), messageId).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    }
+    expect(vi.mocked(imap.fetchAttachmentManifestByMessageId).mock.calls).toHaveLength(calls);
   });
 
   it('is nowhere for a mailbox that is not configured, or a handle of another mailbox, and the mailbox is not asked', async () => {
