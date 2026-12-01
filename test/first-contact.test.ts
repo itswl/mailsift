@@ -20,27 +20,42 @@ const INBOX: Folder = { path: 'INBOX', rawPath: 'INBOX', flags: new Set(), isSpa
 
 /**
  * A folder holding `uids`, whose look back finds `recent` (nothing unless given; false is a refusal). The server
- * gives UIDNEXT only when `uidNext` is given, and its newest message only when `last` is not false.
+ * gives UIDNEXT only when `uidNext` is given; asked for its newest message, it answers with the last UID it holds
+ * at that moment, or false, or fails (`last`). `arrives` lands in the folder while the look back runs, and imapflow's
+ * mailbox object is updated for it, as the library does when the server reports it.
  */
 function folder(
-  uids: number[], uidNext?: number, options: { recent?: number[] | false; last?: false } = {},
+  uids: number[], uidNext?: number,
+  options: { recent?: number[] | false; last?: false | 'fails'; arrives?: number; exists?: number } = {},
 ): { client: ImapFlow; searches: unknown[]; asked: () => number; fetched: () => number } {
   const searches: unknown[] = [];
+  const held = [...uids];
   let fetches = 0;
   let asks = 0;
+  const mailbox: Record<string, unknown> = {
+    path: 'INBOX', uidValidity: 9n, exists: options.exists ?? held.length, ...(uidNext !== undefined ? { uidNext } : {}),
+  };
   const client = {
-    mailbox: { path: 'INBOX', uidValidity: 9n, exists: uids.length, ...(uidNext !== undefined ? { uidNext } : {}) },
+    mailbox,
     getMailboxLock: async () => ({ path: 'INBOX', release: () => undefined }),
     // imapflow answers a search the server refused with false.
     search: async (query: Record<string, unknown>) => {
       searches.push(query);
-      if ('since' in query) return options.recent ?? [];
+      if ('since' in query) {
+        if (options.arrives !== undefined) {
+          held.push(options.arrives);
+          mailbox['exists'] = held.length;
+          if (uidNext !== undefined) mailbox['uidNext'] = options.arrives + 1;
+        }
+        return options.recent ?? [];
+      }
       const from = Number(String(query['uid']).split(':')[0]);
-      return uids.filter((uid) => uid >= from);
+      return held.filter((uid) => uid >= from);
     },
     fetchOne: async () => {
       asks += 1;
-      return options.last === false || !uids.length ? false : { uid: Math.max(...uids) };
+      if (options.last === 'fails') throw new Error('read ECONNRESET');
+      return options.last === false || !held.length ? false : { uid: Math.max(...held) };
     },
     fetch: async function* () { fetches += 1; },
   };
@@ -88,7 +103,29 @@ describe('a folder with nothing new on its first check', () => {
 
   it('fails rather than start at 0 when the folder will not say where it ends', async () => {
     const { client } = folder([3, 17, 50], undefined, { last: false });
-    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow('would not say which message is its newest');
+    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow('did not say which message is its newest');
+  });
+
+  it('starts where the folder ended as it was opened, so mail arriving during the look back is read next', async () => {
+    // With UIDNEXT, with none, and in a folder that was empty: the message that came meanwhile is past the cursor.
+    for (const [box, expected] of [
+      [folder([3, 17, 50], 51, { arrives: 51 }), 50],
+      [folder([3, 17, 50], undefined, { arrives: 51 }), 50],
+      [folder([], undefined, { arrives: 1 }), 0],
+    ] as const) {
+      expect((await fetchNew(box.client, ACCOUNT, INBOX, undefined)).cursor).toEqual({ uidValidity: '9', lastUid: expected });
+    }
+  });
+
+  it('does not trust a UIDNEXT too small for the messages the folder holds', async () => {
+    const { client, asked } = folder([3, 17, 50], 1);
+    expect((await fetchNew(client, ACCOUNT, INBOX, undefined)).cursor).toEqual({ uidValidity: '9', lastUid: 50 });
+    expect(asked()).toBe(1);
+  });
+
+  it('fails, saying why, when asking for the newest message fails and the look back found nothing', async () => {
+    const { client } = folder([3, 17, 50], undefined, { last: 'fails' });
+    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow(/newest: read ECONNRESET/);
   });
 
   it('keeps the cursor it was given when a later check finds nothing', async () => {

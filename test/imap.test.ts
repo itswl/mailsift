@@ -218,9 +218,10 @@ const fake = vi.hoisted(() => {
 
 vi.mock('imapflow', () => ({ ImapFlow: fake.ImapFlow }));
 // A mailbox that signs in with a token gets one here without a token file or a provider.
+const tokens = vi.hoisted(() => ({ asked: 0 }));
 vi.mock('../src/imap/auth.js', async (original) => ({
   ...(await original<typeof import('../src/imap/auth.js')>()),
-  getAccessToken: async () => 'access-token',
+  getAccessToken: async () => { tokens.asked += 1; return 'access-token'; },
 }));
 
 import {
@@ -1227,6 +1228,10 @@ describe('being told to stop', () => {
     await expect(connect(ME)).rejects.toThrow(/shutting down/);
     await expect(connect(ME)).rejects.toBeInstanceOf(ShuttingDownError);
     await expect(connectInteractive(ME)).rejects.toThrow(/shutting down/);
+    // A mailbox that signs in with a token does not have one refreshed for a connection that will not be made.
+    const asked = tokens.asked;
+    await expect(connect({ ...ME, provider: 'outlook', auth: 'outlook_oauth', username: 'me@outlook.com' })).rejects.toBeInstanceOf(ShuttingDownError);
+    expect(tokens.asked).toBe(asked);
   });
 
   it('closes the reader\'s kept connections too', async () => {

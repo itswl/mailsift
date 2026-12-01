@@ -751,20 +751,26 @@ async function toMailMessage(
 }
 
 /**
- * The UID of the newest message in the open folder, or 0 when it is empty:
- * from the UIDNEXT the server gave as the folder was opened (1 in a folder
- * that never held a message), or from its message count and the last
- * message's UID when it gave none.
+ * Where the folder ended as it was opened: the UID of its newest message then,
+ * or 0 when it was empty. imapflow keeps its mailbox object up to date as the
+ * server reports mail arriving, so this is worked out from what it said at the
+ * opening, before a first check looks back: mail that arrives meanwhile is
+ * then past it, and read as new. UIDNEXT less one, when that holds at least as
+ * many UIDs as the folder had messages; a folder that had none, 0; else the
+ * last message's UID, asked for. A failure to say is returned, not thrown:
+ * it matters only when the look back finds nothing.
  */
-async function newestUid(client: ImapFlow, mailbox: ImapFlow['mailbox']): Promise<number> {
-  const opened = typeof mailbox === 'object' && mailbox ? mailbox : undefined;
-  const next = Number(opened?.uidNext ?? 0);
-  if (Number.isSafeInteger(next) && next >= 1) return next - 1;
-  if (opened?.exists === 0) return 0;
-  // Not answered, it is not taken for an empty folder (cursor 0 is what let old mail through): the check fails instead.
-  const last = await client.fetchOne('*', { uid: true }).catch(() => false as const);
-  if (!last) throw new Error('the server would not say which message is its newest');
-  return last.uid;
+async function folderEnd(client: ImapFlow, opened: { uidNext?: number; exists?: number }): Promise<number | Error> {
+  const { uidNext, exists } = opened;
+  if (uidNext !== undefined && Number.isSafeInteger(uidNext) && uidNext >= 1 && uidNext - 1 >= (exists ?? 0)) return uidNext - 1;
+  if (exists === 0) return 0;
+  try {
+    const last = await client.fetchOne('*', { uid: true });
+    if (last && Number.isSafeInteger(last.uid) && last.uid >= 1) return last.uid;
+    return new Error('the server did not say which message is its newest');
+  } catch (error) {
+    return new Error(`the server did not say which message is its newest: ${imapErrorText(error)}`, { cause: error });
+  }
 }
 
 /** Fetch messages after the folder cursor and return the messages plus new cursor. */
@@ -787,12 +793,19 @@ export async function fetchNew(
     if (cursor && fresh) {
       log.warn(`UIDVALIDITY changed (${cursor.uidValidity} -> ${uidValidity}); using date lookback`);
     }
+    // On a first check, where the folder ended as it was opened (see folderEnd), before anything else is asked.
+    const end = fresh
+      ? await folderEnd(client, typeof mailbox === 'object' && mailbox
+        ? { ...(typeof mailbox.uidNext === 'number' ? { uidNext: mailbox.uidNext } : {}), ...(typeof mailbox.exists === 'number' ? { exists: mailbox.exists } : {}) }
+        : {})
+      : 0;
 
     const floor = fresh ? 0 : cursor.lastUid;
     const since = new Date(Date.now() - lookbackDays * 86_400_000);
     const found = await client.search(fresh ? { since } : { uid: `${floor + 1}:*` }, { uid: true });
-    // Refused, a first look back has said nothing: no cursor is made from it, and the next poll looks again.
-    if (found === false && fresh) throw new Error('the look back for recent mail was refused or went unanswered');
+    // Refused (or asked of no open folder), a first look back has said nothing: no cursor is made from it, and the
+    // next poll looks again.
+    if (!Array.isArray(found) && fresh) throw new Error('the look back for recent mail was refused');
     const foundUids = found || [];
 
     // `UID n:*` can include the last message as a fallback. Filter again here.
@@ -816,9 +829,10 @@ export async function fetchNew(
       // Mail in the look back, and none of it taken (the poll's budget ran out meanwhile): no cursor, so the next
       // poll looks back again instead of starting past mail never read.
       if (foundUids.length > 0) return { messages: [], cursor: undefined, failures: [] };
-      // Nothing in the look back: the cursor starts at the folder's newest message, not at 0, or the next
+      // Nothing in the look back: the cursor starts where the folder ended as it was opened, not at 0, or the next
       // `UID 1:*` search would take the folder's oldest mail for new, a batch a poll, through its history.
-      return { messages: [], cursor: { uidValidity, lastUid: await newestUid(client, mailbox) }, failures: [] };
+      if (end instanceof Error) throw end;
+      return { messages: [], cursor: { uidValidity, lastUid: end }, failures: [] };
     }
 
     const messages: MailMessage[] = [];
