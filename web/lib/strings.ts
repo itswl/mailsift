@@ -864,7 +864,7 @@ const zh: Record<Key, string> = {
   'ask.field.files': '附件',
   'ask.field.originals': '原邮件附件',
   'ask.field.action': '操作',
-  'ask.toSender': '发件人',
+  'ask.toSender': '原发件人',
   'ask.toAll': '回复所有人',
   'ask.noQuote': '不引用原文',
   'ask.originals.all': '全部',

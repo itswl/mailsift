@@ -214,8 +214,12 @@ function settingValue(value: unknown): string {
  * settings, rules, signature or mailbox would put in place. The owner says
  * yes to all of it, so all of it is in front of them.
  */
+/** How many of the messages an action on several names are listed before the rest is asked for. */
+const TARGETS_AT_FIRST = 3;
+
 function AskDetails(props: { proposal: Proposal }): JSX.Element | null {
   const { proposal } = props;
+  const [allTargets, setAllTargets] = useState(false);
   const args = proposal.args ?? {};
   const rows: Array<[string, string]> = [];
   const add = (label: string, value: string): void => { if (value) rows.push([label, value]); };
@@ -273,10 +277,15 @@ function AskDetails(props: { proposal: Proposal }): JSX.Element | null {
       )}
       {targets && targets.mail.length > 0 && (
         <ul class="ask-targets">
-          {targets.mail.map((mail) => (
+          {(allTargets ? targets.mail : targets.mail.slice(0, TARGETS_AT_FIRST)).map((mail) => (
             <li key={mail.messageId} class="clip">{mail.subject !== undefined ? `${senderOf({ senderName: mail.senderName ?? null, sender: mail.sender ?? null })} · ${mail.subject ?? ''}` : mail.messageId}</li>
           ))}
-          {targets.count > targets.mail.length && <li class="ink-3">{t('ask.more', { n: targets.count - targets.mail.length })}</li>}
+          {!allTargets && targets.mail.length > TARGETS_AT_FIRST && (
+            <li><button class="linkbtn" onClick={() => setAllTargets(true)}>{t('ask.more', { n: targets.count - TARGETS_AT_FIRST })}</button></li>
+          )}
+          {(allTargets || targets.mail.length <= TARGETS_AT_FIRST) && targets.count > targets.mail.length && (
+            <li class="ink-3">{t('ask.more', { n: targets.count - targets.mail.length })}</li>
+          )}
         </ul>
       )}
     </>
