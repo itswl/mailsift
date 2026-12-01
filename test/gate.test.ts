@@ -313,6 +313,21 @@ describe('the gate', () => {
       expect(refusal.code, name).toBe('NOT_GRANTED');
       expect(refusal.message, name).toContain('a verification code');
     }
+    // A subject that says it carries a code decides, where the text alone would not.
+    forgetLive();
+    const uber = { ...codeMail, readable: { ...codeMail.readable, subject: 'Your Uber code: 4829', text: 'Use 4829 to verify your account.', html: null } };
+    const bySubject = await asAgent(store, sender, 'read_message', { messageId: 'k1' }, { backend: { ...mailbox, read: async () => uber } as Partial<WebBackend> });
+    expect(bySubject).toMatchObject({ withheld: 'code' });
+    expect(JSON.stringify(bySubject)).not.toContain('4829');
+    // A sign-in link only in the HTML's links is one.
+    forgetLive();
+    const linkOnly = {
+      ...codeMail, readable: { ...codeMail.readable, subject: 'Sign in to Medium', text: 'Click below to sign in.',
+        html: '<p>Click below to sign in.</p><a href="https://medium.com/m/callback/email?token=f3a9c2e7b1d84a6f9e2c5b7d1a3f8e6c&operation=login">Sign in</a>' },
+    };
+    const byLink = await asAgent(store, sender, 'read_message', { messageId: 'k1', html: true }, { backend: { ...mailbox, read: async () => linkOnly } as Partial<WebBackend> });
+    expect(byLink).toMatchObject({ withheld: 'link' });
+    expect(JSON.stringify(byLink)).not.toContain('f3a9c2e7');
     // A plain part that is a stub, with the code only in the HTML, is judged by the HTML too.
     const stubbed = { ...codeMail, readable: { ...codeMail.readable, subject: 'Sign in', text: 'Open this message in a browser.', html: '<p>Your verification code is <b>482913</b></p>' } };
     forgetLive();
@@ -397,7 +412,8 @@ describe('the gate', () => {
     const value = { mail: [
       { subject: '482913 is your verification code' }, { subject: 'Invoice 482913 is due' }, { subject: '482913 is your Instagram code' },
       { subject: 'Your Uber code: 4829' }, { subject: 'Your login code: QWERTZ' }, { subject: 'Your key sk-proj-AbCdEf0123456789AbCdEf0123456789' },
-      { subject: 'Code review: PR #4821' },
+      { subject: 'Code review: PR #4821' }, { subject: 'Slack confirmation code: KQM-RWX' }, { subject: '[acme/api] Fix login redirect (#4821)' },
+      { subject: 'Your Uber code: 4829', snippet: 'Use 4829 to verify your account.', summary: 'A code to sign in.' },
     ] };
     const forAgent = shown(value, agentPrincipal('b', ROLES.operator));
     expect(forAgent).toContain('•••••• is your verification code');
@@ -408,6 +424,13 @@ describe('the gate', () => {
     expect(forAgent).toContain('(a credential)');
     expect(forAgent).not.toContain('sk-proj');
     expect(forAgent).toContain('Code review: PR #4821');
+    expect(forAgent).toContain('Slack confirmation code: •••-•••');
+    expect(forAgent).toContain('[acme/api] Fix login redirect (#4821)');
+    // What is said of a message whose subject carries a code is shown with the code out of sight.
+    expect(forAgent).toContain('Use •••• to verify your account.');
+    expect(forAgent).toContain('A code to sign in.');
+    expect(forAgent).not.toContain('code: 4829');
+    expect(forAgent).not.toContain('Use 4829');
     expect(shown(value, owner())).toContain('482913 is your verification code');
   });
 

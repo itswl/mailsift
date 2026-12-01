@@ -406,6 +406,17 @@ describe('the bytes of one attachment', () => {
     vi.mocked(imap.fetchAttachmentByMessageId).mockResolvedValue({ metadata: { ...pdf, filename: 'fwd.eml', contentType: 'message/rfc822' }, content: Buffer.from(eml) });
     expect((await api(READER, '/v1/attachment?id=k1&part=2')).json).toMatchObject({ ok: false, error: { code: 'NOT_GRANTED' } });
     expect((await api(OWNER, '/v1/attachment?id=k1&part=2')).answer.status).toBe(200);
+    // A message by its name, whatever type it was sent as; text in UTF-16; and what is no secret, which goes.
+    const kinds: Array<[string, string, Buffer, number]> = [
+      ['fwd.eml', 'application/octet-stream', Buffer.from(eml), 403],
+      ['code.txt', 'text/plain; charset=utf-16le', Buffer.from('Your verification code is 482913.', 'utf16le'), 403],
+      ['signature.asc', 'application/pgp-signature', Buffer.from('-----BEGIN PGP SIGNATURE-----\niQEzBAEBCAAdFiEE\n-----END PGP SIGNATURE-----'), 200],
+      ['talk.key', 'application/x-iwork-keynote-sffkey', Buffer.from('PK\u0003\u0004 slides'), 200],
+    ];
+    for (const [filename, contentType, content, status] of kinds) {
+      vi.mocked(imap.fetchAttachmentByMessageId).mockResolvedValue({ metadata: { ...pdf, filename, contentType }, content });
+      expect((await api(READER, '/v1/attachment?id=k1&part=2')).answer.status, filename).toBe(status);
+    }
   });
 
   it('needs the message and the part, and is read with GET', async () => {

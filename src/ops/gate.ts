@@ -26,7 +26,7 @@ import { getAgent } from '../agents/registry.js';
 import { requestWake } from '../agents/wake.js';
 import { auditTarget, buildCatalogue, type Catalogue, type Env } from './catalogue.js';
 import { grantFor, standingOf, type Standing } from './standing.js';
-import { subjectWithoutSecrets } from '../imap/message.js';
+import { sayingWithoutSecrets, subjectCarriesSecret, subjectWithoutSecrets } from '../imap/message.js';
 import type { MailRow } from '../services/state.js';
 import { resolveTarget, withLink } from '../web-actions.js';
 import { handleShaped, useHandleKey } from '../imap/mailbox.js';
@@ -313,12 +313,21 @@ export async function decide(
  */
 export function shown(value: unknown, principal: Principal, space?: number): string {
   const seesCodes = principal.kind === 'owner' || may(principal, 'codes');
-  return JSON.stringify(value, seesCodes ? undefined : (key, inner: unknown) => {
+  return JSON.stringify(value, seesCodes ? undefined : function hide(this: unknown, key: string, inner: unknown) {
     if (key === 'verificationCode') return undefined;
     // A sender may put the code in the subject itself ("123456 is your code"): the subject is kept, and the code is not.
     if (key === 'subject' && typeof inner === 'string') return subjectWithoutSecrets(inner);
+    // And what is said of a message whose subject says it carries one is not given either: its preview, its summary,
+    // its text, which say the same code again.
+    if (typeof inner === 'string' && SAID_OF_A_MESSAGE.has(key) && this && typeof this === 'object') {
+      const subject = (this as Record<string, unknown>)['subject'];
+      if (typeof subject === 'string' && subjectCarriesSecret(subject)) return sayingWithoutSecrets(inner, subject);
+    }
     return inner;
   }, space);
 }
+
+/** The fields of an answer that say what a message says, beside its subject. */
+const SAID_OF_A_MESSAGE = new Set(['snippet', 'preview', 'summary', 'reason', 'text', 'quoted', 'html', 'body', 'forwarded']);
 
 

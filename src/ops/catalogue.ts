@@ -74,7 +74,7 @@ import type { Language } from '../lang.js';
 import { conversationOf, digestView, runRefresh } from '../reads.js';
 import { may, standing, type Principal } from '../agents/principal.js';
 import type { Grant } from '../agents/grants.js';
-import { sensitiveKindOf, type SensitiveKind } from '../imap/message.js';
+import { sayingWithoutSecrets, secretKindOf, subjectCarriesSecret, subjectWithoutSecrets, type SensitiveKind } from '../imap/message.js';
 import { defineWork } from './work.js';
 import { defineLeash } from './leash.js';
 import { definePage } from './page.js';
@@ -617,11 +617,24 @@ export function buildCatalogue(env: Env): Catalogue {
    */
   const seesCodes = principal.kind === 'owner' || may(principal, 'codes');
   /**
+   * A stored record as a page a model reads (the MCP resources, which are
+   * text rather than an answer shown() goes through) is shown to this caller:
+   * for one not granted codes, a subject that carries a code with the code out
+   * of sight, and nothing more of what such a message says.
+   */
+  const veiled = <R extends { subject: string | null; snippet?: string | null; summary?: string | null; reason?: string | null }>(row: R): R => {
+    if (seesCodes || !row.subject) return row;
+    const subject = subjectWithoutSecrets(row.subject);
+    if (!subjectCarriesSecret(row.subject)) return subject === row.subject ? row : { ...row, subject };
+    const said = (text: string | null | undefined): string | null | undefined => (text ? sayingWithoutSecrets(text, row.subject!) : text);
+    return { ...row, subject, snippet: said(row.snippet), summary: said(row.summary), reason: said(row.reason) };
+  };
+  /**
    * The kind of sensitive message this is, when it is one and this caller is
    * not shown such: its subject and text are then given as WITHHELD says.
    */
   const withheldKind = (subject: string, text: string): SensitiveKind | undefined =>
-    (seesCodes ? undefined : sensitiveKindOf(subject, text));
+    (seesCodes ? undefined : secretKindOf(subject, text));
   /** The mailbox as the page reaches it; a test stands in for parts of it. */
   const pageBackend: WebBackend = { ...defaultBackend, ...(options.backend ?? {}) };
   /**
@@ -1463,7 +1476,7 @@ export function buildCatalogue(env: Env): Catalogue {
       if (timedOut(live)) return 'unknown';
       if (!live) return 'gone';
       const r = live.readable;
-      return sensitiveKindOf(r.subject ?? '', everythingSaid(r)) ? 'secret' : 'clear';
+      return secretKindOf(r.subject ?? '', everythingSaid(r)) ? 'secret' : 'clear';
     } catch (error) {
       return error instanceof LiveMailError ? 'gone' : 'unknown';
     }
@@ -1487,7 +1500,7 @@ export function buildCatalogue(env: Env): Catalogue {
       list: async () => ({
         resources: store.queryMail({ sinceHours: 24, limit: 20 }).map((row) => ({
           uri: `mailsift://mail/${encodeURIComponent(row.dedupKey)}`,
-          name: `${row.subject || '(no subject)'} · ${row.sender ?? 'unknown sender'}`,
+          name: `${veiled(row).subject || '(no subject)'} · ${row.sender ?? 'unknown sender'}`,
         })),
       }),
     }),
@@ -1510,7 +1523,7 @@ export function buildCatalogue(env: Env): Catalogue {
       store.recordMcpAudit('resource:mail-record', client, Boolean(found), messageId);
       if (!found) throw new McpToolError('NOT_FOUND', 'mail record not found');
       return {
-        contents: [{ uri: uri.href, mimeType: 'text/markdown', text: mailRecordToMarkdown(found) }],
+        contents: [{ uri: uri.href, mimeType: 'text/markdown', text: mailRecordToMarkdown(veiled(found)) }],
       };
     },
   );
@@ -1524,7 +1537,7 @@ export function buildCatalogue(env: Env): Catalogue {
         resources: store.queryThreads({ sinceHours: 24, limit: 40 }).filter((thread) => thread.latest.threadKey).slice(0, 20)
           .map((thread) => ({
             uri: `mailsift://thread/${encodeURIComponent(thread.threadKey)}`,
-            name: `${thread.latest.subject || '(no subject)'} · ${thread.latest.sender ?? 'unknown sender'} · ${thread.messageCount}`,
+            name: `${veiled(thread.latest).subject || '(no subject)'} · ${thread.latest.sender ?? 'unknown sender'} · ${thread.messageCount}`,
           })),
       }),
     }),
@@ -1545,7 +1558,7 @@ export function buildCatalogue(env: Env): Catalogue {
       store.recordMcpAudit('resource:mail-thread', client, window.entries.length > 0, threadKey);
       if (window.entries.length === 0) throw new McpToolError('NOT_FOUND', 'no stored messages for that thread key');
       return {
-        contents: [{ uri: uri.href, mimeType: 'text/markdown', text: threadToMarkdown(threadKey!, rows, sent, window.omitted) }],
+        contents: [{ uri: uri.href, mimeType: 'text/markdown', text: threadToMarkdown(threadKey!, rows.map(veiled), sent, window.omitted) }],
       };
     },
   );
@@ -1676,10 +1689,12 @@ export function buildCatalogue(env: Env): Catalogue {
         store.recordMcpAudit('resource:mail-attachment', client, false, `${accountName}|${messageId}|${partId}`);
         throw liveFailure(error, `could not read ${accountName}`);
       });
-      store.recordMcpAudit('resource:mail-attachment', client, Boolean(downloaded), `${accountName}|${messageId}|${partId}`);
-      if (!downloaded) throw new McpToolError('NOT_FOUND', 'message not found in configured read-only folders');
       // The file itself may be one: a key, or a message forwarded as a file that carries a code.
-      if (!seesCodes && await fileCarriesSecret(downloaded.metadata.filename ?? '', downloaded.metadata.contentType, downloaded.content)) {
+      const refused = Boolean(downloaded) && !seesCodes
+        && await fileCarriesSecret(downloaded!.metadata.filename ?? '', downloaded!.metadata.contentType, downloaded!.content);
+      store.recordMcpAudit('resource:mail-attachment', client, Boolean(downloaded) && !refused, `${accountName}|${messageId}|${partId}`);
+      if (!downloaded) throw new McpToolError('NOT_FOUND', 'message not found in configured read-only folders');
+      if (refused) {
         throw new McpToolError('NOT_GRANTED', 'this file is a key, or carries a verification code, a sign-in link or a credential, and needs the codes grant',
           'Leave it to the owner, or hand the message to them with hand_to_owner.');
       }

@@ -1728,6 +1728,20 @@ describe('resources', () => {
     expect(await call(client, 'get_mail', { messageId: '<one@x>' })).toMatchObject({ messageId: '<one@x>' });
   });
 
+  it('keeps a code out of a page a model reads, its subject, what it says and its name in the list', async () => {
+    const state = seeded();
+    state.markSeen('uber', 'me@qq.com', 'Your Uber code: 4829');
+    state.recordOutcome('uber', 'info', false, { messageId: '<uber@x>', sender: 'uber@uber.example', snippet: 'Use 4829 to verify your account.', folder: 'INBOX' });
+    const client = await connect(state);
+    const { contents } = await client.readResource({ uri: 'mailsift://mail/%3Cuber%40x%3E' });
+    const text = (contents as Array<{ text: string }>)[0]!.text;
+    expect(text).toContain('Your Uber code: ••••');
+    expect(text).toContain('Use •••• to verify');
+    expect(text).not.toContain('4829');
+    const listed = await client.listResources();
+    expect(JSON.stringify(listed)).not.toContain('4829');
+  });
+
   it('fails a read for a record that does not exist', async () => {
     const client = await connect(seeded());
     await expect(client.readResource({ uri: 'mailsift://mail/%3Cabsent%40x%3E' })).rejects.toThrow(/NOT_FOUND/);

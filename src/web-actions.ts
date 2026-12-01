@@ -59,7 +59,7 @@ import {
 import type { Language } from './lang.js';
 import { getLogger } from './logger.js';
 import { suppressSelfForwards } from './services/triage.js';
-import { htmlToText, SENSITIVE_WORDS, sensitiveKindOf, type SensitiveKind } from './imap/message.js';
+import { htmlToText, secretKindOf, SENSITIVE_WORDS, type SensitiveKind } from './imap/message.js';
 import { parseReadable } from './imap/readable.js';
 
 const log = getLogger('web');
@@ -588,7 +588,7 @@ export async function secretVerdict(target: MailTarget, backend: WebBackend): Pr
     if (timedOut(live)) return 'unknown';
     if (!live) return 'gone';
     const r = live.readable;
-    return sensitiveKindOf(r.subject || target.view.subject || '', everythingSaid(r)) ? 'secret' : 'clear';
+    return secretKindOf(r.subject || target.view.subject || '', everythingSaid(r)) ? 'secret' : 'clear';
   } catch (error) {
     return error instanceof LiveMailError ? 'gone' : 'unknown';
   }
@@ -600,11 +600,21 @@ export async function secretVerdict(target: MailTarget, backend: WebBackend): Pr
  * text, which may say what a stub of a plain part does not.
  */
 export function everythingSaid(r: { text: string; quoted: string; html?: string | null }): string {
-  return `${r.text}\n${r.quoted}${r.html ? `\n${htmlToText(r.html)}` : ''}`;
+  if (!r.html) return `${r.text}\n${r.quoted}`;
+  // What the links point at, which the text of an HTML part does not show: a sign-in link is often only there.
+  const targets = [...r.html.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)].map((match) => match[1] ?? match[2] ?? match[3] ?? '');
+  return `${r.text}\n${r.quoted}\n${htmlToText(r.html)}\n${targets.join('\n')}`;
 }
 
-/** Files that are a key or a certificate by their name alone, whatever bytes they hold. */
-const KEY_FILE = /(?:^|[\\/])(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/]*\.(?:pem|key|p12|pfx|ppk|kdbx|jks|keystore|asc|gpg|ovpn))$/i;
+/**
+ * Files that are a key by their name alone, whatever bytes they hold: an SSH
+ * key, and the containers of keys that cannot be read as text. A `.pem`, a
+ * `.key` or an `.asc` is judged by what it holds instead (a certificate, a
+ * Keynote file or a PGP signature is no secret; a private key in one is).
+ */
+const KEY_FILE = /(?:^|[\\/])(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/]*\.(?:p12|pfx|ppk|kdbx|jks|keystore|ovpn))$/i;
+/** A message carried as a file, by its type or its name. */
+const MESSAGE_FILE = /^message\/(?:rfc822|global)\b/i;
 
 /**
  * Whether a file carries a code, a sign-in link or a credential: a key by its
@@ -613,15 +623,16 @@ const KEY_FILE = /(?:^|[\\/])(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/]*\.(?
  */
 export async function fileCarriesSecret(filename: string, contentType: string, content: Buffer): Promise<boolean> {
   if (KEY_FILE.test(filename.trim())) return true;
-  if (contentType.toLowerCase().startsWith('message/rfc822')) {
-    try {
-      const inner = await parseReadable(content);
-      return Boolean(sensitiveKindOf(inner.subject ?? '', everythingSaid(inner)));
-    } catch {
-      return true;
-    }
+  if (MESSAGE_FILE.test(contentType) || /\.eml$/i.test(filename.trim())) {
+    const inner = await parseReadable(content);
+    if (secretKindOf(inner.subject ?? '', everythingSaid(inner))) return true;
   }
-  return Boolean(sensitiveKindOf(filename, content.subarray(0, 256 * 1024).toString('utf8')));
+  // Read as text three ways: UTF-8; with the zero bytes of UTF-16 taken out, which leaves its ASCII as it was;
+  // and as GB18030, in which Chinese mail around a code is often written.
+  const head = content.subarray(0, 256 * 1024);
+  const readings = [head.toString('utf8'), head.toString('latin1').replace(/\u0000/g, '')];
+  try { readings.push(new TextDecoder('gb18030').decode(head)); } catch { /* no such decoder here: two readings */ }
+  return readings.some((text) => Boolean(secretKindOf(filename, text)));
 }
 
 /** The subjects a sensitive message is stored under in place of its own (see the watcher). */
@@ -639,7 +650,7 @@ const SENSITIVE_CARRIES: Record<SensitiveKind, string> = {
  */
 function notQuoted(ctx: ActionContext, subject: string, r: { text: string; quoted: string; html?: string | null }): WebResponse | undefined {
   if (ctx.codes !== false) return undefined;
-  const kind = sensitiveKindOf(subject, everythingSaid(r));
+  const kind = secretKindOf(subject, everythingSaid(r));
   if (!kind) return undefined;
   return json(403, {
     error: `this message carries ${SENSITIVE_CARRIES[kind]}, which this caller is not shown, so it is neither quoted nor forwarded`,

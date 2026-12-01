@@ -509,37 +509,78 @@ export function containsSignInLink(subject: string, body: string): boolean {
 }
 
 /**
- * Words that say a subject is about a code, a password or signing in. With
- * one of them, a subject's code-shaped tokens are taken for a code: a subject
- * read alone has no body to make the call surer, and "482913 is your
- * Instagram code" or "Your Uber code: 4829" must not pass for news.
+ * Words that say a subject is about a code to sign in with. With one of them,
+ * a subject's code-shaped tokens are taken for a code: a subject read alone
+ * has no body to make the call surer, and "482913 is your Instagram code" or
+ * "Your Uber code: 4829" must not pass for news. Words that merely mention
+ * signing in or verifying ("Fix login redirect (#4821)", "verify your
+ * account") are not among them: they carry no code.
  */
-const SUBJECT_CODE_WORDS = /\b(?:codes?|passcodes?|otp|pin|verif(?:y|ication)|log[ -]?in|sign[ -]?in|password|2fa|mfa|one[- ]time)\b|验证|校验|动态码|口令|密码|登录|安全码|代码|码/i;
-/** A code as subjects carry them: four to eight digits, or five to ten capitals and digits. */
-const SUBJECT_CODE_TOKEN = /(?<![\p{L}\p{N}])(?:\p{Nd}{4,8}|[A-Z0-9]{5,10})(?![\p{L}\p{N}])/gu;
+const SUBJECT_CODE_WORDS = /\b(?:codes?|passcodes?|otp|pins?|2fa|mfa|one[- ]time (?:code|password|passcode|pin))\b|验证码|校验码|动态码|动态密码|安全码|登录码|确认码|授权码|驗證碼|安全碼|動態碼/i;
+/** "Code" in senses that are no secret, taken out before the words above are looked for. */
+const NOT_A_SECRET_CODE = /\b(?:code reviews?|source code|code of conduct|qr codes?|(?:zip|postal|promo|promotion(?:al)?|discount|coupon|referral|gift|voucher|tracking|country|area|error|status|dress) codes?)\b/gi;
+/**
+ * What a code in a subject looks like: three to eight digits, or capitals and
+ * digits from four to ten, either of them perhaps in two groups split by a
+ * space or a hyphen ("123 456", "KQM-RWX").
+ */
+const SUBJECT_CODE_TOKEN = /(?<![\p{L}\p{N}])(?:\p{Nd}{2,4}[ -]\p{Nd}{2,4}|[A-Z0-9]{3,5}-[A-Z0-9]{3,5}|\p{Nd}{3,8}|[A-Z0-9]{4,10})(?![\p{L}\p{N}])/gu;
+
+/** Whether a subject reads as one about a code to sign in with (see SUBJECT_CODE_WORDS). */
+function aboutACode(subject: string): boolean {
+  return SUBJECT_CODE_WORDS.test(subject.replace(NOT_A_SECRET_CODE, ' ')) || containsSensitiveVerificationContent(subject, '');
+}
 
 /**
  * A subject as it may be shown to a caller who may not see codes: a
- * credential in it hides the whole of it, and in a subject about a code or a
- * sign-in, every code-shaped token is put out of sight. Anything else is left
- * as it was written.
+ * credential in it hides the whole of it, and in a subject about a code,
+ * every code-shaped token is put out of sight. Anything else is left as it
+ * was written.
  */
 export function subjectWithoutSecrets(subject: string): string {
   if (!subject) return subject;
   if (containsCredentialMaterial(subject, '')) return '(a credential)';
-  // Codes that are no secret, and "code" in another sense, say nothing of signing in.
-  const plain = subject.replace(/\b(?:code reviews?|source code|code of conduct|(?:zip|postal|promo|discount|coupon|referral|gift) codes?)\b/gi, ' ');
-  const about = SUBJECT_CODE_WORDS.test(plain) || containsSensitiveVerificationContent(subject, '');
-  if (!about) return subject;
-  let masked = subject.replace(SUBJECT_CODE_TOKEN, (token) => '•'.repeat(Math.min(token.length, 8)));
+  if (!aboutACode(subject)) return subject;
+  let masked = subject.replace(SUBJECT_CODE_TOKEN, (token) => token.replace(/[\p{L}\p{N}]/gu, '•'));
   const code = extractVerificationCode(subject, '');
   if (code) masked = masked.split(code).join('•'.repeat(Math.min(code.length, 8)));
   return masked;
 }
 
-/** Whether a subject, read alone, says its message carries a code, a sign-in link or a credential. */
+/** What stands for what a message says when that cannot be shown at all: a credential, a sign-in link. */
+export const WITHHELD_SAYING = '(withheld: this message carries a code or a credential, and you are not granted codes)';
+
+/**
+ * What a message whose subject says it carries a code says, as it may be
+ * shown to a caller who may not see codes: every code-shaped token out of
+ * sight, and nothing at all of it when it carries a credential or a sign-in
+ * link. Words around the code are left: "Use •••••• to sign in".
+ */
+export function sayingWithoutSecrets(text: string, subject = ''): string {
+  if (!text) return text;
+  if (containsCredentialMaterial(subject, text) || containsSignInLink(subject, text)) return WITHHELD_SAYING;
+  let masked = text.replace(SUBJECT_CODE_TOKEN, (token) => token.replace(/[\p{L}\p{N}]/gu, '•'));
+  const code = extractVerificationCode(subject, text);
+  if (code) masked = masked.split(code).join('•'.repeat(Math.min(code.length, 8)));
+  return masked;
+}
+
+/** Whether a subject, read alone, says its message carries a code or a credential. */
 export function subjectCarriesSecret(subject: string): boolean {
-  return Boolean(subject) && (subjectWithoutSecrets(subject) !== subject || containsSensitiveVerificationContent(subject, '') || containsSignInLink(subject, ''));
+  return Boolean(subject) && (subjectWithoutSecrets(subject) !== subject || containsSensitiveVerificationContent(subject, ''));
+}
+
+/**
+ * What a caller who may not see codes is kept from: a message that carries a
+ * code, a sign-in link or a credential as triage judges it, or one whose
+ * subject alone says it carries a code or a credential. The protection's own
+ * judgement, broader than triage's, which decides only how mail is notified.
+ */
+export function secretKindOf(subject: string, said: string): SensitiveKind | undefined {
+  const kind = sensitiveKindOf(subject, said);
+  if (kind) return kind;
+  if (containsCredentialMaterial(subject, '')) return 'secret';
+  return subjectCarriesSecret(subject) ? 'code' : undefined;
 }
 
 /** Which kind of sensitive mail this is, if any. A code wins when a message offers both. */
