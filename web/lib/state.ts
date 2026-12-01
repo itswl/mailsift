@@ -60,13 +60,19 @@ export interface Proposal {
   note?: string; error?: { code?: string; message?: string }; decidedAt?: string; decidedBy?: string;
 }
 
+export type MailboxFix = 'google' | 'outlook' | 'authorize' | 'password' | 'folders' | 'setup' | 'connection';
+
 export interface Overview {
   now: string; version: string; mode: string; setupFinished: boolean;
   needsYou: number; handed: number; held: number; taken: number; proposals: number; snoozed: number; doneRecently: number;
   queue: MailRow[]; waiting: Proposal[]; codes: MailRow[];
   summary: { total?: number; pushed?: number; critical?: number; warning?: number; spam?: number; spamRescued?: number; byCategory?: Record<string, number> };
   accounts: Array<{ address: string; name: string; provider: string; canSend: boolean; sendReason?: string; signature?: string }>;
-  mailboxes: Array<{ account: string; name?: string; ok?: boolean; failing?: boolean; lastSuccessAt?: string | null; lastError?: string | null; failures?: number }>;
+  /** Each mailbox as the poller last found it (src/services/health.ts mailboxStatuses): `fix` names what to do, only while failing. */
+  mailboxes: Array<{
+    name: string; address: string; consecutiveFailures: number; failing: boolean;
+    lastSuccessAt: string | null; lastFailureAt: string | null; fix?: MailboxFix;
+  }>;
   lastPollAt: string | null; pollIntervalSeconds: number; outboxPending: number;
   digest: { enabled: boolean; nextAt: string | null; pending: number };
   firstLook: { holdSeconds: number; held: boolean };

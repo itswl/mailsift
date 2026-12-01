@@ -142,8 +142,8 @@ export function Inbox(): JSX.Element {
       {(failing.length > 0 || now.outboxPending > 0) && (
         <div class="stack">
           {failing.map((mailbox) => (
-            <Notice tone="warn" key={mailbox.account}>
-              {t('inbox.health.failing', { name: mailbox.name || mailbox.account })}
+            <Notice tone="warn" key={mailbox.address}>
+              {t('inbox.health.failing', { name: mailbox.name || mailbox.address })}
               {mailbox.lastSuccessAt ? ` · ${t('inbox.health.failingSince', { when: ago(mailbox.lastSuccessAt) })}` : ''}{' '}
               <a class="linkbtn" href="#/settings/system">{t('inbox.health.open')}</a>
             </Notice>

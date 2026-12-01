@@ -262,7 +262,7 @@ Settings lists, first, **Mailboxes** (with how many need attention), **Agents** 
 - **AI model** and **Two-stage decision model** are each an address, a key and a model, and each has a test: **Test the model** asks the summary model for one word, **Test the decision model** asks the decision model the questions triage asks of every message, with what is typed and not yet saved; a refusal is said in the service's own words.
 - **Notifications** ends with the **Delivery log**: the latest notifications by day, each with its subject, sender and level, and whether it was delivered and when, is waiting, or is being tried again, with the attempts, the next try and the last error.
 - **Password and sessions** changes the administrator password, which asks for the current one and signs every other browser out, and has **Sign out other browsers**.
-- **System** says which version runs, when mail was last checked and how often, whether the model answers, how many notifications wait to be delivered, when the next digest goes out and how much waits for it, how each mailbox stands with its last error, and the messages that could not be read, each with **Retry**.
+- **System** says which version runs, when mail was last checked and how often, whether the model answers, how many notifications wait to be delivered, when the next digest goes out and how much waits for it, how each mailbox stands (for a failing one, what to do about it: sign in again, check the password or the folder names, or wait out an unreachable server), and the messages that could not be read, each with **Retry**.
 
 Until setup is finished every place is the setup: three steps (a mailbox, which is required, a model and where to be told, which are not) and **Start mailsift**; see [First start](deployment.md#first-start).
 
@@ -307,7 +307,7 @@ The keys for a message act on the one open in the reader. None of them acts whil
 
 ## Mailboxes that cannot be read
 
-A mailbox that cannot be read says so instead of looking quiet. Once one has failed `ACCOUNT_ALERT_AFTER_FAILURES` polls in a row, the inbox says, above everything else, that it is not answering and since when, with **See what is wrong**, which opens Settings → System: every mailbox with its last good check and, for a failing one, its last error. Settings → Mailboxes marks it Not answering. Notifications still waiting in the outbox are counted there too, and said in the inbox.
+A mailbox that cannot be read says so instead of looking quiet. Once one has failed `ACCOUNT_ALERT_AFTER_FAILURES` polls in a row, the inbox says, above everything else, that it is not answering and since when, with **See what is wrong**, which opens Settings → System: every mailbox with its last good check and, for a failing one, what to do about it. Settings → Mailboxes marks it Not answering. Notifications still waiting in the outbox are counted there too, and said in the inbox.
 
 ## Refreshing
 

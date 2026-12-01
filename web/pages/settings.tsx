@@ -427,7 +427,8 @@ function MailboxSheet(props: { state: State; mailbox: Mailbox | 'new' | null; on
 
 function MailboxList(props: { state: State; reload: () => void; bare?: boolean }): JSX.Element {
   const [editing, setEditing] = useState<Mailbox | 'new' | null>(null);
-  const failing = new Set((overview.value?.mailboxes ?? []).filter((mailbox) => mailbox.failing).map((mailbox) => mailbox.account));
+  // The poller's word on each mailbox: a mailbox set up right can still stop answering.
+  const failing = new Set((overview.value?.mailboxes ?? []).filter((mailbox) => mailbox.failing).map((mailbox) => mailbox.address.toLowerCase()));
   // Back from the provider's sign-in, which sends the browser here with what became of it.
   useEffect(() => {
     const result = new URLSearchParams(location.search).get('oauth');
@@ -449,7 +450,7 @@ function MailboxList(props: { state: State; reload: () => void; bare?: boolean }
                   <span class="t-strong wrap">{mailbox.name || mailbox.username}</span>
                   <span class="t-meta wrap" style="display:block">{mailbox.username} · {PROVIDER_NAMES[mailbox.provider] ?? mailbox.provider}</span>
                 </span>
-                {failing.has(mailbox.username)
+                {mailbox.readiness === 'ready' && failing.has(mailbox.username.toLowerCase())
                   ? <span class="chip danger">{t('mb.failing')}</span>
                   : <span class={`chip${bad ? ' warn' : mailbox.readiness === 'ready' ? ' ok' : ''}`}>{t(`mb.state.${mailbox.readiness}` as Key)}</span>}
                 {mailbox.canSend === false && <span class="chip">{t('mb.cannotSend')}</span>}
@@ -683,11 +684,11 @@ function SystemPage(): JSX.Element {
         <div class="section-head"><h2 class="t-label">{t('sys.mailboxes')}</h2></div>
         <div class="list">
           {now.mailboxes.map((mailbox) => (
-            <div class="setrow" key={mailbox.account}>
+            <div class="setrow" key={mailbox.address}>
               <span class={`dot ${mailbox.failing ? 'critical' : 'ok'}`} />
               <span class="grow">
-                <span class="t-strong wrap">{mailbox.name || mailbox.account}</span>
-                {mailbox.failing && mailbox.lastError && <span class="t-meta wrap" style="display:block">{mailbox.lastError}</span>}
+                <span class="t-strong wrap">{mailbox.name || mailbox.address}</span>
+                {mailbox.failing && mailbox.fix && <span class="t-meta wrap" style="display:block">{t(`mb.fix.${mailbox.fix}` as Key)}</span>}
               </span>
               <span class="t-meta">{mailbox.lastSuccessAt ? ago(mailbox.lastSuccessAt) : ''}</span>
             </div>
