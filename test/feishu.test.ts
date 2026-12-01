@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup.js';
 import { makeMessage, makeResult } from './helpers.js';
 import { buildCard, FeishuSink, sign } from '../src/services/feishu.js';
-import { buildWebhookPayload, CompositeSink, type PushOutcome, type Sink } from '../src/services/sink.js';
+import { buildWebhookPayload, CompositeSink, WebhookSink, type PushOutcome, type Sink } from '../src/services/sink.js';
 import { buildLink } from '../src/links.js';
 
 function cardBody(card: Record<string, unknown>): string {
@@ -200,6 +200,24 @@ describe('delivery semantics', () => {
     process.env.FEISHU_MIN_IMPORTANCE = 'critical';
     const sink = new FeishuSink('https://example.invalid/hook');
     expect(await sink.push(makeMessage(), makeResult({ importance: 'warning' }))).toBe('declined');
+  });
+
+  it('declines a webhook message under its own threshold, and takes one at it', async () => {
+    process.env.WEBHOOK_MIN_IMPORTANCE = 'critical';
+    const sink = new WebhookSink('https://example.invalid/hook');
+    expect(await sink.push(makeMessage(), makeResult({ importance: 'warning' }))).toBe('declined');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
+    expect(await sink.push(makeMessage(), makeResult({ importance: 'critical' }))).toBe('delivered');
+  });
+
+  it('follows the global threshold when the webhook has none of its own, and exempts the digest', async () => {
+    process.env.PUSH_MIN_IMPORTANCE = 'warning';
+    const sink = new WebhookSink('https://example.invalid/hook');
+    expect(await sink.push(makeMessage(), makeResult({ importance: 'info' }))).toBe('declined');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
+    expect(await sink.push(makeMessage(), makeResult({ importance: 'warning' }))).toBe('delivered');
+    // A digest carries what was not pushed, so it is never declined.
+    expect(await sink.push(makeMessage({ extra: { digest: true } }), makeResult({ importance: 'info' }))).toBe('delivered');
   });
 
   it('compares the spam bonus against its own threshold, as the watcher does', async () => {

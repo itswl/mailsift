@@ -97,7 +97,7 @@ export function assistantConfigured(): boolean {
     resolveLlmBaseUrl();
     return true;
   } catch {
-    // An unknown LLM_PROVIDER: triage falls back to keywords, and there is no
+    // An address and a key are all an endpoint needs: there is no provider name to resolve.
     // such stand-in for a question.
     return false;
   }

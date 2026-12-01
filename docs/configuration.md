@@ -1,6 +1,6 @@
 # Configuration
 
-Everything is configured in the page, under **Settings**, signed in with the administrator password. Settings lists Mailboxes and This device, then the sections AI model, Notifications, Triage rules, Checking and digest, Privacy and retention, Web mail, Gmail and Outlook sign-in, Access and Advanced; the less common settings of a section are under its **More options**. Each field has its default and a line of help. The agents' own settings are on the Agents page (see [Agents](#agents)). This page explains what needs more than that. An agent granted `settings` reaches the same settings, each with its help and limits, through `get_settings` and `update_settings`, and one granted `rules` the four rules that decide mail without a model; see [MCP](mcp.md#rules-and-settings).
+Everything is configured in the page, under **Settings**, signed in with the administrator password. Settings lists Mailboxes and This device, then the sections AI model, Two-stage decision model, Notifications (with its delivery log), Triage rules, Checking and digest, Privacy and retention, Web mail, Gmail and Outlook sign-in, Access and Advanced; the less common settings of a section are under its **More options**. Each field has its default and a line of help. The agents' own settings are on the Agents page (see [Agents](#agents)). This page explains what needs more than that. An agent granted `settings` reaches the same settings, each with its help and limits, through `get_settings` and `update_settings`, and one granted `rules` the four rules that decide mail without a model; see [MCP](mcp.md#rules-and-settings).
 
 A setting is named here by its section and label. The key the code reads is given in backticks where it helps, because the log and `--check` use it. How a save is applied, and which saves restart the service, is in [Deployment](deployment.md#how-saved-settings-are-applied).
 
@@ -116,10 +116,10 @@ Turning it off stops reading Sent and stops storing what is sent from mailsift. 
 
 ## Outputs
 
-Settings → Notifications. External outputs are optional and can be used together. With neither, mail is still triaged and shown in the page, and browser notifications still work, but no daily digest is sent: the digest needs a destination outside mailsift. Browser notifications are turned on per device under Settings → This device (see [Notifications](web-view.md#notifications)); turning off **Browser notifications** here removes the feature.
+Settings → Notifications. External outputs are optional and can be used together. With neither, mail is still triaged and shown in the page, and browser notifications still work, but no daily digest is sent: the digest needs a destination outside mailsift. Browser notifications are turned on per device under Settings → This device (see [Notifications](web-view.md#notifications)), which also lists every device told about mail, marks the one the page is open on, and lets you rename any of them or end its notifications; turning off **Browser notifications** here removes the feature. Under the settings of Notifications, **Delivery log** lists the latest notifications by day: delivered, waiting or being retried, with the attempts, the next try and the last error.
 
 - **Feishu or Lark**: **Feishu / Lark bot webhook** is a custom bot's webhook (in the group: Group settings → Bots → Add bot → Custom bot). **Feishu signing secret** is needed only when the bot verifies signatures. **Feishu receives** (`FEISHU_MIN_IMPORTANCE`) raises the bar for Feishu alone.
-- **Webhook**: **Webhook address** is the complete endpoint each push is posted to as JSON. **Webhook token**, when set, is sent as a `token` header.
+- **Webhook**: **Webhook address** is the complete endpoint each push is posted to as JSON. **Webhook token**, when set, is sent as a `token` header. **Webhook receives** (`WEBHOOK_MIN_IMPORTANCE`) raises the bar for the webhook alone, as **Feishu receives** does for Feishu; the rest waits for the digest.
 
 **Send a test** sends a test notification with the values as typed, before they are saved.
 
@@ -135,7 +135,7 @@ The reference needs an agent's token as its bearer credential (Agents → Add ag
 
 A push that fails with a network error, a timeout, or HTTP 408/429/5xx is retried up to Settings → Notifications → More options → **Delivery attempts** times (`SINK_RETRY_ATTEMPTS`, default `3`, seconds apart) and then waits in the durable outbox. Outbox retries back off exponentially, and the backoff is kept in the database: the first waits a minute, and the wait doubles up to an hour, so a failed endpoint is not hammered on every poll. Once an endpoint has used up its retries, later pushes to it make a single attempt until one succeeds, so a dead endpoint does not stretch every poll. MCP `recovery_status` shows the next attempt time.
 
-Only real failures wait in the outbox. An output that declines a message under its own threshold, such as **Feishu receives**, settles it immediately and the digest carries it, so a pending count in MCP `health` always means something is genuinely undelivered.
+Only real failures wait in the outbox. An output that declines a message under its own threshold, such as **Feishu receives** or **Webhook receives**, settles it immediately and the digest carries it, so a pending count in MCP `health` always means something is genuinely undelivered.
 
 ## What gets pushed
 

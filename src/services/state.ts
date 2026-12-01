@@ -1205,6 +1205,38 @@ export class StateStore {
     return out;
   }
 
+  /**
+   * The latest notifications with how their delivery stands, newest first:
+   * delivered, waiting to be retried, or held for a message put off. For the
+   * settings page's log; the payload is read as pendingNotifications reads it.
+   */
+  recentNotifications(limit = 100): Array<NotificationOutboxRow & { deliveredAt: string | null }> {
+    const rows = this.db.prepare(
+      `SELECT notification_key, payload, attempts, last_error, next_attempt_at, created_at, delivered_at
+       FROM notification_outbox ORDER BY COALESCE(delivered_at, created_at) DESC LIMIT ?`,
+    ).all(Math.max(1, Math.min(limit, 500)));
+    const out: Array<NotificationOutboxRow & { deliveredAt: string | null }> = [];
+    for (const row of rows) {
+      try {
+        const payload = JSON.parse(String(row['payload'])) as { message: MailMessage; result: TriageResult };
+        if (!payload?.message?.account || !payload?.result?.importance) continue;
+        out.push({
+          notificationKey: String(row['notification_key']),
+          message: payload.message,
+          result: payload.result,
+          attempts: Number(row['attempts']),
+          lastError: (row['last_error'] as string) ?? null,
+          nextAttemptAt: (row['next_attempt_at'] as string) ?? null,
+          createdAt: String(row['created_at']),
+          deliveredAt: (row['delivered_at'] as string) ?? null,
+        });
+      } catch {
+        // A corrupt row is not the page's problem to show; the pending reader has said so.
+      }
+    }
+    return out;
+  }
+
   markNotificationDelivered(notificationKey: string): void {
     const row = this.db.prepare(
       'SELECT payload FROM notification_outbox WHERE notification_key = ?',
@@ -2318,6 +2350,11 @@ export class StateStore {
 
   deletePushSubscription(endpoint: string): boolean {
     return Number(this.db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint).changes) > 0;
+  }
+
+  /** A name the owner will know a device by; null leaves it unnamed. */
+  renamePushSubscription(endpoint: string, label: string | null): boolean {
+    return Number(this.db.prepare('UPDATE push_subscriptions SET label = ? WHERE endpoint = ?').run(label, endpoint).changes) > 0;
   }
 
   /**

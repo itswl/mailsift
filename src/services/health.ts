@@ -295,7 +295,7 @@ export async function recordLlmFailure(state: StateStore, sink: Sink, error: unk
     `**LLM unavailable; triage downgraded to keyword fallback** (${failures} consecutive failures)`,
     '',
     `**Model**: ${process.env.LLM_MODEL ?? '(not set)'}`,
-    `**Endpoint**: ${process.env.LLM_BASE_URL ?? process.env.LLM_PROVIDER ?? '(default)'}`,
+    `**Endpoint**: ${process.env.LLM_BASE_URL?.trim() || '(the default, DeepSeek)'}`,
     `**Error**: ${String(error).slice(0, 300)}`,
     '',
     '---',

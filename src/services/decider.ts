@@ -1,19 +1,25 @@
 /**
- * Decision stage for two-stage triage: a calibrated decision model (Cloudflare
- * Clef on Workers AI) judges importance, category, and the action flag first;
- * the text LLM stage then only explains each message. The single-LLm pipeline
- * stays the default — two-stage runs only when the DECIDER_* variables are set.
+ * Decision stage for two-stage triage: a decision model that answers typed
+ * questions judges importance, category, and the action flag first; the text
+ * LLM stage then only explains each message. The single-LLM pipeline stays
+ * the default: two-stage runs only when DECIDER_API_TOKEN and DECIDER_BASE_URL
+ * are both set.
  *
- * Clef answers typed questions instead of generating text, so the classification
- * cannot hallucinate a label outside the vocabulary and every answer carries a
- * confidence. It also costs ~2 neurons per message, roughly a quarter of the
- * cheapest text model, so screening bulk mail through it keeps the summary
- * stage small.
+ * The request is `{ model, state, questions }`, posted to DECIDER_BASE_URL as
+ * the address was given. That reaches Cloudflare Workers AI, where the address
+ * ends with the model (…/ai/run/@cf/cloudflare/clef-flash), and any gateway
+ * that speaks the protocol under a path of its own (…/v1/systemone). A
+ * decision model answers typed questions instead of generating text, so the
+ * classification cannot invent a label outside the vocabulary and every answer
+ * carries a confidence; screening a message through it also costs a fraction
+ * of the cheapest text model. Answers come back in Cloudflare's envelope
+ * (`result.answers`) or bare (`answers`), and both are read; a refusal is
+ * reported in the service's own words, whichever shape it came in.
  *
  * Environment:
- *   DECIDER_BASE_URL          e.g. https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/@cf/cloudflare
- *   DECIDER_MODEL             clef | clef-flash | clef-omni (default clef-flash)
- *   DECIDER_API_TOKEN         bearer token with Workers AI access
+ *   DECIDER_BASE_URL          the complete address the request is posted to
+ *   DECIDER_MODEL             clef-flash by default, or a decision model as the gateway names it
+ *   DECIDER_API_TOKEN         bearer token for that address
  *   DECIDER_TIMEOUT_SECONDS   per-request timeout (default 15)
  */
 import type { Rules } from '../config.js';
@@ -73,7 +79,8 @@ const actionQuestion = {
   },
 };
 
-const QUESTIONS = {
+/** The three typed questions asked for every message. */
+export const DECIDER_QUESTIONS = {
   importance: importanceQuestion,
   category: categoryQuestion,
   action_required: actionQuestion,
@@ -105,10 +112,9 @@ export function aiGatewayHeaders(): Record<string, string> {
   return gateway ? { 'cf-aig-gateway-id': gateway } : {};
 }
 
+/** The address the decision request is posted to, as it was set: trailing slashes off, nothing appended. */
 function deciderEndpoint(): string {
-  const base = process.env.DECIDER_BASE_URL?.trim().replace(/\/+$/, '');
-  if (!base) return '';
-  return `${base}/${(process.env.DECIDER_MODEL ?? 'clef-flash').trim()}`;
+  return process.env.DECIDER_BASE_URL?.trim().replace(/\/+$/, '') ?? '';
 }
 
 interface ClefChoice {
@@ -121,10 +127,74 @@ interface ClefNoul {
   type?: string;
   noul?: number;
 }
-interface ClefResponse {
-  result?: { answers?: Record<string, ClefChoice & ClefNoul>; usage?: { input_tokens?: number } };
+type Answers = Record<string, ClefChoice & ClefNoul>;
+/** What a decision service answers: Cloudflare's envelope, a gateway's bare answers, or a refusal in either's words. */
+interface DecisionResponse {
+  answers?: Answers;
+  result?: { answers?: Answers; usage?: { input_tokens?: number } };
+  usage?: { input_tokens?: number };
   success?: boolean;
   errors?: Array<{ message?: string }>;
+  error?: { message?: string; type?: string };
+}
+
+/**
+ * The answers in a decision response, wherever the service put them, with the
+ * tokens it counted. Throws, in the service's own words, when it refused or
+ * answered nothing.
+ */
+export function answersOf(response: DecisionResponse): { answers: Answers; inputTokens: number } {
+  const answers = response.result?.answers ?? response.answers;
+  if (answers && typeof answers === 'object') {
+    return { answers, inputTokens: response.result?.usage?.input_tokens ?? response.usage?.input_tokens ?? 0 };
+  }
+  if (response.error?.message) throw new Error(`decider refused: ${response.error.message}`);
+  if (response.errors?.length) throw new Error(`decider refused: ${response.errors.map((e) => e.message ?? JSON.stringify(e)).join('; ')}`);
+  throw new Error('decider returned no answers');
+}
+
+/** The service's own words for a refusal, when the body carries them in either shape; '' when it does not. */
+export function describeRefusal(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as DecisionResponse;
+    return parsed.error?.message ?? parsed.errors?.map((e) => e.message ?? '').filter(Boolean).join('; ') ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * One decision request, as triage sends it: typed questions and the state of
+ * one message, to the address that was set. Returns the answers and the time
+ * it took. `options` stand in for the environment, for a test from the page.
+ */
+export async function askDecision(
+  state: Record<string, unknown>,
+  questions: Record<string, unknown>,
+  options: { endpoint?: string; token?: string; model?: string; timeoutMs?: number; headers?: Record<string, string> } = {},
+): Promise<{ answers: Answers; inputTokens: number; ms: number }> {
+  const endpoint = (options.endpoint ?? deciderEndpoint()).trim().replace(/\/+$/, '');
+  const token = options.token ?? process.env.DECIDER_API_TOKEN ?? '';
+  const model = (options.model ?? process.env.DECIDER_MODEL ?? 'clef-flash').trim();
+  const timeout = options.timeoutMs ?? Number(process.env.DECIDER_TIMEOUT_SECONDS ?? 15) * 1000;
+  const started = Date.now();
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...aiGatewayHeaders(),
+      ...(options.headers ?? {}),
+    },
+    body: JSON.stringify({ model, state, questions }),
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!response.ok) {
+    const body = (await response.text()).slice(0, 400);
+    throw new Error(`decider HTTP ${response.status}: ${describeRefusal(body) || body.slice(0, 200)}`);
+  }
+  const { answers, inputTokens } = answersOf((await response.json()) as DecisionResponse);
+  return { answers, inputTokens, ms: Date.now() - started };
 }
 
 /**
@@ -197,40 +267,19 @@ export async function decideMessages(
   onFailure?: (error: unknown) => void,
 ): Promise<DeciderDecision[] | null> {
   if (messages.length === 0) return [];
-  const endpoint = deciderEndpoint();
-  const model = (process.env.DECIDER_MODEL ?? 'clef-flash').trim();
-  const timeout = Number(process.env.DECIDER_TIMEOUT_SECONDS ?? 15) * 1000;
 
   try {
     const responses = await Promise.all(
-      messages.map(async (message) => {
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${process.env.DECIDER_API_TOKEN ?? ''}`,
-            'Content-Type': 'application/json',
-            ...aiGatewayHeaders(),
-          },
-          body: JSON.stringify({ model, state: decisionState(message, rules), questions: QUESTIONS }),
-          signal: AbortSignal.timeout(timeout),
-        });
-        if (!response.ok) {
-          throw new Error(`decider HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`);
-        }
-        return (await response.json()) as ClefResponse;
-      }),
+      messages.map((message) => askDecision(decisionState(message, rules), DECIDER_QUESTIONS)),
     );
 
-    const decisions = responses.map((response, index) => {
-      if (!response.success || !response.result?.answers) {
-        throw new Error(`decider rejected message ${index}: ${JSON.stringify(response.errors ?? [])}`);
-      }
-      const decision = mapDeciderAnswers(response.result.answers);
+    const decisions = responses.map(({ answers }, index) => {
+      const decision = mapDeciderAnswers(answers);
       if (!decision) throw new Error(`decider returned unusable answers for message ${index}`);
       return decision;
     });
 
-    const inputTokens = responses.reduce((sum, r) => sum + (r.result?.usage?.input_tokens ?? 0), 0);
+    const inputTokens = responses.reduce((sum, r) => sum + r.inputTokens, 0);
     log.info(
       `Decider usage | ${messages.length} messages | ${inputTokens} input tokens | ` +
         decisions.map((d) => `${d.importance}(conf ${d.confidence.toFixed(2)})`).join(', '),

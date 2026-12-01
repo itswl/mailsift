@@ -44,6 +44,26 @@ function rawRows(): string {
 }
 
 describe('the settings document', () => {
+  it('completes a decision model address saved as a prefix, once, and leaves a complete address or a gateway\'s own path alone', () => {
+    updateSettings((doc) => {
+      doc.values['DECIDER_BASE_URL'] = 'https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/cloudflare';
+      doc.values['DECIDER_MODEL'] = 'clef-flash';
+    });
+    const completed = readSettings().values['DECIDER_BASE_URL'];
+    expect(completed).toBe('https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/cloudflare/clef-flash');
+    // Read again, it is not completed a second time; and written back as it now stands.
+    updateSettings((doc) => { doc.values['TZ'] = 'Europe/Berlin'; });
+    expect(readSettings().values['DECIDER_BASE_URL']).toBe(completed);
+    for (const address of [
+      'https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/cloudflare/clef-flash',
+      'https://magpie.example/v1/systemone',
+      'https://api.cloudflare.com/client/v4/accounts/acc/ai/v1',
+    ]) {
+      updateSettings((doc) => { doc.values['DECIDER_BASE_URL'] = address; });
+      expect(readSettings().values['DECIDER_BASE_URL'], address).toBe(address);
+    }
+  });
+
   it('is encrypted at rest under a key kept in its own file', () => {
     updateSettings((doc) => {
       doc.values['LLM_API_KEY'] = 'sk-very-secret-value';
@@ -167,9 +187,18 @@ describe('the field catalog', () => {
   });
 
   it('says when two settings do not fit together', () => {
-    expect(crossFieldProblems({ LLM_PROVIDER: 'custom' }).map((p) => p.key)).toEqual(['LLM_BASE_URL']);
-    expect(crossFieldProblems({ LLM_PROVIDER: 'custom', LLM_BASE_URL: 'https://x/v1' })).toEqual([]);
+    expect(crossFieldProblems({ DECIDER_API_TOKEN: 'k' }).map((p) => p.key)).toEqual(['DECIDER_BASE_URL']);
+    expect(crossFieldProblems({ DECIDER_API_TOKEN: 'k', DECIDER_BASE_URL: 'https://gateway.example/v1/systemone' })).toEqual([]);
     expect(crossFieldProblems({ IMAP_IDLE_FOLDERS: 'INBOX,all' }).map((p) => p.key)).toEqual(['IMAP_IDLE_FOLDERS']);
+  });
+
+  it('takes a model from an address and a key alone: there is no provider to choose', () => {
+    expect(FIELD_BY_KEY.has('LLM_PROVIDER')).toBe(false);
+    expect(FIELD_BY_KEY.get('LLM_BASE_URL')).toMatchObject({ section: 'ai', type: 'url' });
+    // The decision model has a section of its own, and its address is posted to as it is.
+    expect(FIELD_BY_KEY.get('DECIDER_BASE_URL')).toMatchObject({ section: 'decider', type: 'url' });
+    expect(FIELD_BY_KEY.get('DECIDER_BASE_URL')!.advanced).toBeUndefined();
+    expect(FIELD_BY_KEY.get('DECIDER_API_TOKEN')!.section).toBe('decider');
   });
 
   it('keeps every credential among the secrets, and the tokens and the rules out of the field list', () => {

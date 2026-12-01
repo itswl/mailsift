@@ -31,7 +31,7 @@ Both steps give the whole text back when they would leave nothing, and the signa
 
 ## The LLM
 
-In Settings → AI model, choose a **Provider**, and enter the **Model** and the **API key**; **Test** sends one short request with the values as typed. For another OpenAI-compatible endpoint, including a self-hosted one, choose **Custom endpoint** and enter its **Endpoint address**. Without an API key, mail is judged by your rules and keywords only.
+In Settings → AI model, enter the **Endpoint address**, the **API key** and the **Model**; **Test** sends one short request with the values as typed. Any OpenAI-compatible endpoint works, a gateway or a self-hosted one included: mailsift posts to `<address>/chat/completions`, and an address, a key and a model are the whole of the configuration — there is no provider to choose. Without an API key, mail is judged by your rules and keywords only.
 
 The LLM integration is OpenAI-compatible: mailsift posts to `<endpoint>/chat/completions` with `model`, `messages`, and (when enabled) `response_format: {"type":"json_object"}`. The response must provide JSON in `choices[0].message.content` with one result per input index. Turn off More options → **Ask for JSON output** (`LLM_JSON_MODE`) for providers that reject `response_format`; mailsift also retries once without it when the rejection is explicit.
 
@@ -51,11 +51,11 @@ The regression corpus in `test/fixtures/verification.ts` and `test/fixtures/reda
 
 ## Two-stage triage
 
-By default one batched LLM call decides everything: the level, the category, and the summary. Settings → AI model → More options → **Two-stage decision model token**, with its **Decision model endpoint**, splits that into two stages. A calibrated decision model (Cloudflare Clef on Workers AI) answers typed questions to decide `importance`, `category`, and `action_required` first, then the LLM above only writes the `summary`, `reason`, and `deadline`:
+By default one batched LLM call decides everything: the level, the category, and the summary. Settings → **Two-stage decision model** splits that into two stages, on once an **API key** and an **Endpoint address** are set there. A decision model answers typed questions to decide `importance`, `category`, and `action_required` first, then the model above only writes the `summary`, `reason`, and `deadline`. Any service that speaks the protocol works — Cloudflare Workers AI, or a gateway that fronts one:
 
-- **Decision model endpoint** (`DECIDER_BASE_URL`): `https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/run/@cf/cloudflare`
-- **Decision model** (`DECIDER_MODEL`): `clef-flash` by default
-- **Two-stage decision model token** (`DECIDER_API_TOKEN`): a Cloudflare API token for Workers AI
+- **Endpoint address** (`DECIDER_BASE_URL`): the complete address the request is posted to, exactly as given; the model travels in the request. On Cloudflare Workers AI it ends with the model — `https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/run/@cf/cloudflare/clef-flash`; a gateway names its own path, such as `https://gateway.example/v1/systemone`.
+- **Model** (`DECIDER_MODEL`): `clef-flash` by default, or a decision model as the gateway names it (for example `provider/@cf/cloudflare/clef-flash`).
+- **API key** (`DECIDER_API_TOKEN`): the bearer token for that address.
 
 Why: the decision model cannot invent a label outside the vocabulary (it answers a `choice`, not free text), returns a confidence with every answer, and screens a message for roughly a quarter of the tokens of the cheapest text model. The summary keeps the nuance only a generative model has.
 

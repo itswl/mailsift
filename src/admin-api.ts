@@ -33,7 +33,8 @@ import {
 } from './settings-catalog.js';
 import { sendTestNotification } from './services/sink.js';
 import { resolveLlmBaseUrl } from './services/triage.js';
-import { aiGatewayHeaders } from './services/decider.js';
+import { aiGatewayHeaders, askDecision, DECIDER_QUESTIONS } from './services/decider.js';
+import type { StateStore } from './services/state.js';
 import {
   bootId, restartState, requestRestart, serverMode, supervised, type RestartOutcome,
 } from './services/runtime-control.js';
@@ -68,6 +69,8 @@ export interface AdminContext {
   version: string;
   /** The signed-in administrator's session token, or '' for none. */
   admin: string;
+  /** The stored mail, for the pages that read it (the delivery log, the devices told); absent where there is none. */
+  store?: StateStore;
   /**
    * The call is an agent's, granted the settings: the settings that are the
    * owner's alone (ownerOnlySetting) are refused it, and so is sending a
@@ -150,7 +153,7 @@ function safeMailbox(mailbox: MailboxSettings, authorized: ReadonlySet<string>):
   };
 }
 
-function statePayload(req: IncomingMessage, doc: SettingsDocument): Record<string, unknown> {
+function statePayload(req: IncomingMessage, doc: SettingsDocument, store?: StateStore): Record<string, unknown> {
   const authorized = authorizedUsernames();
   const values: Record<string, string> = {};
   const secrets: Record<string, boolean> = {};
@@ -173,7 +176,31 @@ function statePayload(req: IncomingMessage, doc: SettingsDocument): Record<strin
     },
     channel: requestChannel(req),
     timeZone: process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone,
+    // The devices with browser notifications on, for the channels list.
+    devices: store ? store.listPushSubscriptions().length : 0,
   };
+}
+
+/**
+ * The latest notifications and how their delivery stands, for the settings
+ * page's log. A verification code is never carried: a delivered one was struck
+ * from its row, and one still waiting is left out here.
+ */
+function deliveriesPayload(store: StateStore | undefined): Record<string, unknown>[] {
+  if (!store) return [];
+  return store.recentNotifications(100).map((row) => ({
+    key: row.notificationKey,
+    createdAt: row.createdAt,
+    deliveredAt: row.deliveredAt,
+    attempts: row.attempts,
+    lastError: row.lastError,
+    nextAttemptAt: row.nextAttemptAt,
+    subject: row.message.subject ?? '',
+    from: row.message.fromName || row.message.fromAddr || '',
+    account: row.message.accountLabel ?? row.message.account,
+    importance: row.result.importance,
+    category: row.result.category,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -525,6 +552,45 @@ async function testModel(values: Record<string, string>, lang: Language): Promis
   }
 }
 
+/**
+ * One decision request, as triage sends it, to the address, key and model as
+ * typed: the answers prove that the service speaks the protocol, whichever
+ * shape it answers in. The sample is an invoice, so a working service says
+ * "warning" and the line can say so.
+ */
+async function testDecider(values: Record<string, string>, lang: Language): Promise<{ ok: boolean; message: string }> {
+  const zh = lang === 'zh-CN';
+  const token = values['DECIDER_API_TOKEN'] ?? '';
+  if (!token) return { ok: false, message: zh ? '请先填写 API Key。' : 'Enter an API key first.' };
+  if (!values['DECIDER_BASE_URL']) return { ok: false, message: zh ? '请先填写接口地址。' : 'Enter the endpoint address first.' };
+  try {
+    const { answers, ms } = await askDecision(
+      {
+        user_context: '(a test from the settings page)', subject: 'Your invoice #4821 is due in 3 days',
+        from: 'Billing <billing@example.com>', in_spam: false, is_bulk: true, to_account: 'you@example.com',
+        body: 'This is a reminder that invoice #4821 for $240.00 is due soon. Pay from the dashboard.',
+      },
+      DECIDER_QUESTIONS,
+      {
+        endpoint: values['DECIDER_BASE_URL'], token, timeoutMs: 25_000,
+        ...(values['DECIDER_MODEL'] ? { model: values['DECIDER_MODEL'] } : {}),
+        ...(values['AI_GATEWAY_ID'] ? { headers: { 'cf-aig-gateway-id': values['AI_GATEWAY_ID'] } } : {}),
+      },
+    );
+    const judged = (answers['importance'] as { choice?: string } | undefined)?.choice;
+    return {
+      ok: true,
+      message: zh
+        ? `判断模型已响应（${ms} 毫秒）${judged ? `，示例判定为 ${judged}` : ''}。`
+        : `The decision model answered in ${ms} ms${judged ? `, judging the sample ${judged}` : ''}.`,
+    };
+  } catch (error) {
+    let message = error instanceof Error ? error.message : String(error);
+    message = message.split(token).join('[key]').slice(0, 300);
+    return { ok: false, message: (zh ? '请求失败：' : 'The request failed: ') + message };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -571,7 +637,11 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
   }
 
   if (path === '/api/admin/state' && req.method === 'GET') {
-    return ok(statePayload(req, readSettings()));
+    return ok(statePayload(req, readSettings(), ctx.store));
+  }
+
+  if (path === '/api/admin/deliveries' && req.method === 'GET') {
+    return ok({ deliveries: deliveriesPayload(ctx.store) });
   }
   // The password, the sessions and the end of setup belong to the person at the page.
   if (ctx.byAgent && ['/api/admin/password', '/api/admin/sessions/end-others', '/api/admin/setup/finish'].includes(path)) {
@@ -599,7 +669,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
         return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors });
       }
       const applied = apply(doc, 'settings were saved');
-      return ok({ saved: true, applied, state: statePayload(req, doc) });
+      return ok({ saved: true, applied, state: statePayload(req, doc, ctx.store) });
     }
 
     case '/api/admin/mailboxes/save': {
@@ -625,7 +695,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
         return fail(400, 'invalid_mailbox', problem ?? 'invalid');
       }
       const applied = apply(doc, 'a mailbox was saved');
-      return ok({ saved: true, applied, mailbox: safeMailbox(saved!, authorizedUsernames()), state: statePayload(req, doc) });
+      return ok({ saved: true, applied, mailbox: safeMailbox(saved!, authorizedUsernames()), state: statePayload(req, doc, ctx.store) });
     }
 
     case '/api/admin/mailboxes/delete': {
@@ -642,7 +712,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
         await new TokenStore().remove(gone.username).catch(() => undefined);
       }
       const applied = apply(doc, 'a mailbox was removed');
-      return ok({ deleted: true, applied, state: statePayload(req, doc) });
+      return ok({ deleted: true, applied, state: statePayload(req, doc, ctx.store) });
     }
 
     case '/api/admin/mailboxes/test': {
@@ -748,6 +818,14 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       return result.ok ? ok({ ok: true, message: result.message }) : fail(400, 'model_failed', result.message);
     }
 
+    case '/api/admin/test/decider': {
+      if (!allowTest(ctx.client)) return fail(429, 'rate_limited', zh ? '测试太频繁，请稍后再试。' : 'Too many tests; wait a moment.');
+      const merged = mergeValues(readSettings().values, body['values'], lang, undefined, Boolean(ctx.byAgent));
+      if (Object.keys(merged.errors).length) return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors: merged.errors });
+      const result = await testDecider(merged.values, lang);
+      return result.ok ? ok({ ok: true, message: result.message }) : fail(400, 'decider_failed', result.message);
+    }
+
     case '/api/admin/password': {
       const current = typeof body['current'] === 'string' ? body['current'] as string : '';
       const next = typeof body['next'] === 'string' ? body['next'] as string : '';
@@ -776,7 +854,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       }
       const doc = updateSettings((d) => { d.setupCompletedAt ??= new Date().toISOString(); });
       const applied = requestRestart('setup was finished');
-      return ok({ finished: true, applied, state: statePayload(req, doc) });
+      return ok({ finished: true, applied, state: statePayload(req, doc, ctx.store) });
     }
 
     default:

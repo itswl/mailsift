@@ -1619,6 +1619,12 @@ describe('notifications to a device', () => {
     expect(JSON.stringify(listed.json)).not.toContain(keys().auth);
 
     const id = String(devices[1]!['id']);
+    // Only the owner may name a device, and the name stays on it.
+    const refusedRename = await post(store, '/api/push/rename', { id, label: 'Old phone' }, { as: 'read' });
+    expect(refusedRename.answer.status).toBe(403);
+    const renamed = await post(store, '/api/push/rename', { id, label: 'Old phone' }, { as: 'write' });
+    expect(renamed.json).toEqual({ renamed: true, label: 'Old phone' });
+    expect(store.listPushSubscriptions()[1]!.label).toBe('Old phone');
     const refused = await post(store, '/api/push/remove', { id }, { as: 'read' });
     expect(refused.answer.status).toBe(403);
     expect(store.listPushSubscriptions()).toHaveLength(2);
