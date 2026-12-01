@@ -9,6 +9,7 @@ import { t } from '../lib/i18n.ts';
 import type { Key } from '../lib/strings.ts';
 import { agentName, clock, stamp, when } from '../lib/util.ts';
 import { Actor } from './kit.tsx';
+import { askWords } from './mail.tsx';
 
 export interface Entry {
   id: number; at: string; actor: string; op: string; outcome: 'done' | 'asked' | 'refused' | 'failed';
@@ -41,10 +42,17 @@ export function didWords(entry: Entry): string {
       name: String(entry.target ?? detail['name'] ?? ''),
     })
     : fill('did.other', { op: entry.op.replace(/_/g, ' ') });
-  if (entry.outcome === 'asked') return fill('did.asked', { what: words });
-  if (entry.outcome === 'refused') return fill('did.refused', { what: words });
-  if (entry.outcome === 'failed') return fill('did.failed', { what: words });
-  return words;
+  if (entry.outcome === 'done') return words;
+  // What was wanted and not done is said as wanting: "asked to archive 6 messages".
+  const many = typeof detail['messages'] === 'number' ? detail['messages'] as number : 0;
+  const wanted = askWords({
+    id: 0, agent: '', op: entry.op, title: entry.op.replace(/_/g, ' '), reason: '', createdAt: entry.at, expiresAt: entry.at,
+    args: {
+      ...detail, ...(many ? { messageIds: Array.from({ length: many }) } : {}),
+      ...(detail['kind'] === 'reply' ? { replyTo: 'x' } : detail['kind'] === 'forward' ? { forward: 'x' } : {}),
+    },
+  });
+  return fill(entry.outcome === 'asked' ? 'did.asked' : entry.outcome === 'refused' ? 'did.refused' : 'did.failed', { what: wanted });
 }
 
 /** What it was done to, when that is a message: who it is from and what it is about. */

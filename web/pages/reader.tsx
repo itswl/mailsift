@@ -331,7 +331,7 @@ export function Reader(props: { id: string }): JSX.Element {
               {due && <><dt>{t('read.deadline')}</dt><dd class={due.late ? 'danger' : 'warn'}>{row.deadline} · {due.text}</dd></>}
             </dl>
           )}
-          {row.decidedBy !== 'rule' && row.decidedBy !== 'local' && (
+          {row.decidedBy !== 'rule' && row.decidedBy !== 'local' && !held && !taken && (
             <div class="verdict-ask">
               {judged ? <span>{t('read.fb.thanks')}</span> : (
                 <>

@@ -269,7 +269,7 @@ svg { display: block; flex: none; }
 .mail-who .when { margin-left: auto; font-weight: 500; font-size: 12.5px; color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mail-what { margin-top: 2px; color: var(--ink-2); font-size: 14px; line-height: 1.45; }
 .mail-meta { margin-top: 5px; font-size: 12.5px; color: var(--ink-3); display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
-.mail-meta > span:not(.chip):not(:last-child)::after { content: "·"; margin-left: 8px; color: var(--ink-4); }
+.mail-meta > span:not(.chip):has(+ span:not(.chip))::after { content: "·"; margin-left: 8px; color: var(--ink-4); }
 .rail-mark { position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; }
 .rail-mark.critical { background: var(--danger); }
 .rail-mark.warning { background: var(--warn); }

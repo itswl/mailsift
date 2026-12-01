@@ -190,7 +190,7 @@ function Bar(props: { onMenu: () => void }): JSX.Element {
   }, []);
   const title = t(`place.${now.place}` as Key);
   return (
-    <header class={`bar${scrolled ? ' scrolled' : ''}${back || now.place !== 'inbox' || scrolled ? ' titled' : ''}`}>
+    <header class={`bar${scrolled ? ' scrolled' : ''}${back || scrolled ? ' titled' : ''}`}>
       {back
         ? (
           <button
@@ -199,7 +199,8 @@ function Bar(props: { onMenu: () => void }): JSX.Element {
           ><Icon name="back" /></button>
         )
         : now.place === 'inbox' ? <Brand /> : null}
-      {(now.place !== 'inbox' || back) && <span class="bar-title clip">{back && now.message ? '' : title}</span>}
+      {!back && now.place !== 'inbox' && <span style="width:6px" />}
+      <span class="bar-title clip">{back && now.message ? '' : title}</span>
       <span class="grow" />
       <NeedsPill />
       <Freshness />

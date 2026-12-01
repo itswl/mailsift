@@ -18,7 +18,7 @@ import type { Key } from '../lib/strings.ts';
 import { go, hashOf, overview, refreshOverview, route, sayFailed, session, toast } from '../lib/state.ts';
 import { ago, isApple, isStandalone, stamp, tick } from '../lib/util.ts';
 import { Icon, type IconName } from '../ui/icons.tsx';
-import { Confirm, Do, Empty, Notice, Seg, Sheet, Spinner, Switch, useLoad } from '../ui/kit.tsx';
+import { Confirm, Do, Notice, Seg, Sheet, Spinner, Switch, useLoad } from '../ui/kit.tsx';
 
 interface Field {
   key: string; section: string; type: 'text' | 'secret' | 'number' | 'boolean' | 'textarea' | 'select' | 'url' | 'list'; label: string; help?: string;
@@ -687,7 +687,6 @@ export function Settings(props: { setup?: boolean }): JSX.Element {
         </div>
       </section>
       {now && <p class="t-micro" style="margin-top:16px;text-align:center">mailsift {now.version}</p>}
-      {state.mailboxes.length === 0 && <Empty icon="mail" title={t('settings.mailboxes.none')} />}
     </div>
   );
 }

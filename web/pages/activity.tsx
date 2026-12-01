@@ -13,7 +13,7 @@ import { call } from '../lib/api.ts';
 import { t } from '../lib/i18n.ts';
 import type { Key } from '../lib/strings.ts';
 import { go, hashOf, overview, route } from '../lib/state.ts';
-import { clock, dayKey, dayLabel } from '../lib/util.ts';
+import { agentName, clock, dayKey, dayLabel } from '../lib/util.ts';
 import { Actor, Empty, Notice, Spinner, useLoad } from '../ui/kit.tsx';
 import { aboutWords, didWords, type Entry } from '../ui/story.tsx';
 
@@ -46,7 +46,7 @@ export function Line(props: { fold: Fold }): JSX.Element {
       <Actor actor={first.actor} nameless />
       <div class="tl-body">
         <div class="tl-what">
-          <span class="t-strong"><Actor actor={first.actor} /></span>
+          <span class={`t-strong${first.actor.startsWith('agent:') ? ' agent' : ''}`}>{first.actor.startsWith('agent:') ? agentName(first.actor) : first.actor === 'owner' ? t('who.you') : t('who.service')}</span>
           <span class={tone}>{words}</span>
           {rest.length > 0 && <button class="chip" onClick={() => setOpen(!open)}>{t('activity.times', { n: all.length })}</button>}
           <span class="when">{clock(first.at)}</span>
@@ -54,7 +54,6 @@ export function Line(props: { fold: Fold }): JSX.Element {
         {rest.length === 0 && about && (first.key
           ? <a class="tl-mail clip" href={hashOf({ place: 'activity', message: first.key })}>{about}</a>
           : <span class="tl-mail clip">{about}</span>)}
-        {rest.length === 0 && !about && first.target && !first.key && first.op !== 'manage_mail' && !first.target.startsWith('{') && <span class="tl-mail clip">{first.target}</span>}
         {open && all.map((entry) => (
           entry.key
             ? <a class="tl-mail clip" key={entry.id} href={hashOf({ place: 'activity', message: entry.key })}>{aboutWords(entry) || entry.key}</a>
