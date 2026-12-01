@@ -31,7 +31,7 @@ import { transferAllowanceMs } from '../smtp.js';
 
 // Getting a connection lives in connection.ts; these names are still offered from here.
 export {
-  connect, connectAttempts, imapErrorText, isTransientConnectError, retryDelayMs, type ConnectOptions,
+  connect, connectAttempts, connectingStopped, imapErrorText, isTransientConnectError, retryDelayMs, type ConnectOptions,
 } from './connection.js';
 
 const log = getLogger('imap');
@@ -750,6 +750,18 @@ async function toMailMessage(
   };
 }
 
+/**
+ * The UID of the newest message in the open folder, or 0 when it is empty:
+ * from the UIDNEXT the server gave as the folder was opened, or else by asking
+ * for the last UID.
+ */
+async function newestUid(client: ImapFlow, mailbox: ImapFlow['mailbox']): Promise<number> {
+  const next = typeof mailbox === 'object' ? Number(mailbox.uidNext ?? 0) : 0;
+  if (Number.isSafeInteger(next) && next > 1) return next - 1;
+  const last = await client.search({ uid: '*' }, { uid: true }).catch(() => false as const);
+  return Array.isArray(last) && last.length ? Math.max(...last) : 0;
+}
+
 /** Fetch messages after the folder cursor and return the messages plus new cursor. */
 export async function fetchNew(
   client: ImapFlow,
@@ -793,7 +805,10 @@ export async function fetchNew(
     const uids = selectFetchUids(foundUids, floor, limit);
     if (budget) budget.remaining -= uids.length;
     if (uids.length === 0) {
-      return { messages: [], cursor: { uidValidity, lastUid: fresh ? 0 : cursor.lastUid }, failures: [] };
+      // Nothing in the lookback on first contact: the cursor starts at the folder's newest message, not at 0,
+      // or the next `UID 1:*` search would take the folder's oldest mail for new, a batch a poll, through its history.
+      const lastUid = fresh ? await newestUid(client, mailbox) : cursor.lastUid;
+      return { messages: [], cursor: { uidValidity, lastUid }, failures: [] };
     }
 
     const messages: MailMessage[] = [];
