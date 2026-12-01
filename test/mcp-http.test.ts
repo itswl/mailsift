@@ -201,13 +201,13 @@ describe('bearer credentials decide the tool set', () => {
     }
   });
 
-  it('takes the tokens out of the stored settings once they are agents, and goes on answering to them', async () => {
+  it('answers to the tokens of 0.3 as agents, and keeps them stored, so a server rolled back to 0.3 keeps its clients', async () => {
     // As a database from 0.3 has them: stored in the settings, and handed to the process as it starts.
     updateSettings((doc) => { doc.values['MCP_TOKEN'] = READ; doc.values['MCP_WRITE_TOKEN'] = WRITE; doc.values['DIGEST_HOUR'] = '8'; });
     process.env.MCP_TOKEN = READ;
     process.env.MCP_WRITE_TOKEN = WRITE;
     const url = await start({ adminAuth: true });
-    expect(readSettings().values).toEqual({ DIGEST_HOUR: '8' });
+    expect(readSettings().values).toEqual({ MCP_TOKEN: READ, MCP_WRITE_TOKEN: WRITE, DIGEST_HOUR: '8' });
     expect((await listTools(url, WRITE)).names).toContain('send_mail');
     // A token is kept only as its digest: neither value is anywhere in the agents' table.
     const store = new StateStore();
