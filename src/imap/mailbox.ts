@@ -696,7 +696,11 @@ const nonAscii = (value: string): boolean => /[^\x20-\x7e]/.test(value);
  */
 export async function searchMailbox(
   account: Account,
-  options: { query: string; folder?: string | null; before?: string | null; limit?: number; signal?: AbortSignal; firstOf?: FirstOf },
+  options: {
+    query: string; folder?: string | null; before?: string | null; limit?: number; signal?: AbortSignal; firstOf?: FirstOf;
+    /** Match subjects and senders and never the text of a message: for a caller who may not see codes, which text-matching could spell out. */
+    subjectsOnly?: boolean;
+  },
 ): Promise<SearchPage> {
   const query = options.query.trim();
   const limit = Math.max(1, Math.min(options.limit ?? LIVE_PAGE_DEFAULT, LIVE_PAGE_MAX));
@@ -731,7 +735,9 @@ export async function searchMailbox(
         let reason: SearchLimit | undefined = untrustedSearch(account) ? 'provider' : undefined;
         let hits: number[] = [];
         if (!reason) {
-          const criteria = isGmail(account) ? { gmraw: query } : { or: [{ subject: query }, { from: query }, { body: query }] };
+          const criteria = options.subjectsOnly
+            ? { or: [{ subject: query }, { from: query }] }
+            : isGmail(account) ? { gmraw: query } : { or: [{ subject: query }, { from: query }, { body: query }] };
           const answer = await client.search(criteria, { uid: true });
           check();
           if (answer === false) reason = 'refused';

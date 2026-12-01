@@ -2251,7 +2251,8 @@ describe('the rest of the mailbox, live', () => {
     expect(items[0]).not.toHaveProperty('key');
     expect(items[1]).toMatchObject({ handle: ONE, key: 'k1', stored: { importance: 'critical' } });
     const found = await call(client, 'search_mailbox', { account: 'me@qq.com', query: 'old' });
-    expect(found).toMatchObject({ total: 1, limited: { reason: 'provider', scanned: 2000 }, items: [{ handle: OLD }] });
+    // The read token is an agent not granted codes: it searches subjects and senders, and is not told how many matched.
+    expect(found).toMatchObject({ total: null, subjectsOnly: true, limited: { reason: 'provider', scanned: 2000 }, items: [{ handle: OLD }] });
     const folders = await call(client, 'list_folders', { account: 'me@qq.com' });
     expect(folders).toMatchObject({ count: 1, folders: [{ path: 'Archive', role: 'archive', messages: 2 }] });
     // Which folder was browsed is on record; the query is not.

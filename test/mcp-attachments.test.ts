@@ -18,7 +18,15 @@ vi.mock('../src/imap/client.js', async (original) => {
     ...real, fetchAttachmentByMessageId: vi.fn(), scanAttachmentByMessageId: vi.fn(),
     fetchAttachmentManifestByMessageId: vi.fn(), inspectMailSafety: vi.fn(),
     // Read as the reader reads it, for whether a file may go to an agent not granted codes: a plain message.
-    fetchReadableByMessageId: vi.fn(async (_account: unknown, messageId: string) => ({
+    fetchReadableByMessageId: vi.fn(async (_account: unknown, messageId: string) => (messageId === '<never@x>' ? {
+      folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 30, uidValidity: '9',
+      readable: {
+        html: null, htmlOmitted: false, text: 'Here it is again.', truncated: false,
+        quoted: '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUxOQAAACDx\n-----END OPENSSH PRIVATE KEY-----',
+        from: { name: 'Ops', address: 'ops@vendor.com' }, to: [], cc: [], replyTo: [], subject: 'Re: the server',
+        date: null, messageId, inReplyTo: null, references: [], auth: { result: 'none' }, unsubscribe: null, inlineImages: 0,
+      },
+    } : {
       folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 17, uidValidity: '9',
       readable: {
         html: null, htmlOmitted: false, text: 'The report is attached.', quoted: '', truncated: false,
@@ -85,6 +93,22 @@ describe('a file of a message that cannot be had', () => {
     // A mailbox that really could not be read is still said to be that.
     vi.mocked(imap.fetchAttachmentByMessageId).mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
     expect(await resourceFailure(client, uri('2'))).toMatchObject({ code: 'MAILBOX_UNAVAILABLE' });
+  });
+});
+
+describe('the files of a message that carries a credential', () => {
+  it('are kept from an agent not granted codes when the message, never stored, quotes one', async () => {
+    process.env.MAIL_ACCOUNT_1 = 'qq|me@qq.com|pw';
+    const client = await connect();
+    vi.mocked(imap.fetchAttachmentByMessageId).mockResolvedValue({
+      metadata: { partId: '2', filename: 'id_ed25519', contentType: 'application/octet-stream', inline: false }, content: Buffer.from('key'),
+    });
+    const refused = await resourceFailure(client, 'mailsift://imap/me%40qq.com/%3Cnever%40x%3E/attachment/2');
+    expect(refused).toMatchObject({ code: 'NOT_GRANTED' });
+    expect(vi.mocked(imap.fetchAttachmentByMessageId)).not.toHaveBeenCalled();
+    // A plain message, never stored either, gives its file.
+    const plain = await client.readResource({ uri: 'mailsift://imap/me%40qq.com/%3Cplain%40x%3E/attachment/2' });
+    expect(plain.contents[0]).toMatchObject({ mimeType: 'application/octet-stream' });
   });
 });
 

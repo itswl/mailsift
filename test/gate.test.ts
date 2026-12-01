@@ -324,11 +324,18 @@ describe('the gate', () => {
   it('keeps a search of the mailbox for a number to callers who may see codes, which it could spell out a digit at a time', async () => {
     const store = seeded();
     const searched: string[] = [];
+    const subjectsOnly: boolean[] = [];
+    const item = (uid: number, subject: string) => ({
+      account: 'me@qq.com', folder: 'INBOX', uid, uidValidity: '5', messageId: `<s${uid}@x>`, storedId: `<s${uid}@x>`, subject,
+      from: { name: 'Shop', address: 'news@shop.example' }, to: [], date: null, size: null,
+      flags: { seen: true, flagged: false, answered: false }, attachments: false,
+    });
     const mailbox = {
       ...backend,
-      search: async (_account: unknown, options: { query: string }) => {
+      search: async (_account: unknown, options: { query: string; subjectsOnly?: boolean }) => {
         searched.push(options.query);
-        return { account: 'me@qq.com', query: options.query, folders: ['INBOX'], items: [], total: 0, next: null };
+        subjectsOnly.push(Boolean(options.subjectsOnly));
+        return { account: 'me@qq.com', query: options.query, folders: ['INBOX'], items: [item(1, 'Your invoice'), item(2, 'Your verification code')], total: 2, next: null };
       },
     } as unknown as Partial<WebBackend>;
     // A digit in any form the search folds to one: plain, fullwidth, circled, another script's.
@@ -336,10 +343,16 @@ describe('the gate', () => {
       const refusal = await refusalOf(asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query }, { backend: mailbox }));
       expect(refusal.code, query).toBe('NOT_GRANTED');
     }
-    expect(await asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query: 'invoice' }, { backend: mailbox })).toMatchObject({ total: 0 });
-    expect(await asAgent(store, agent('keyholder', { codes: 'on' }), 'search_mailbox', { account: 'me@qq.com', query: 'invoice 4821' }, { backend: mailbox })).toMatchObject({ total: 0 });
-    expect(await asOwner(store, 'search_mailbox', { account: 'me@qq.com', query: 'code is 482' }, { backend: mailbox })).toMatchObject({ total: 0 });
+    // Words it may search for, in subjects and senders only: no message's text is matched, a message whose subject
+    // says it carries a code is left out, and how many matched in all is not said.
+    const words = await asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query: 'invoice' }, { backend: mailbox });
+    expect(words).toMatchObject({ total: null, subjectsOnly: true });
+    expect((words['items'] as Array<{ subject: string }>).map((entry) => entry.subject)).toEqual(['Your invoice']);
+    // An agent granted codes, and the owner, search as the page does.
+    expect(await asAgent(store, agent('keyholder', { codes: 'on' }), 'search_mailbox', { account: 'me@qq.com', query: 'invoice 4821' }, { backend: mailbox })).toMatchObject({ total: 2 });
+    expect(await asOwner(store, 'search_mailbox', { account: 'me@qq.com', query: 'code is 482' }, { backend: mailbox })).toMatchObject({ total: 2 });
     expect(searched).toEqual(['invoice', 'invoice 4821', 'code is 482']);
+    expect(subjectsOnly).toEqual([true, false, false]);
   });
 
   it('keeps a code out of a subject an agent not granted codes is shown, and the rest of the subject in', () => {

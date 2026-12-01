@@ -1444,12 +1444,15 @@ export function buildCatalogue(env: Env): Catalogue {
       const resolved = resolveTarget(store, stored ? stored.dedupKey : messageId.trim());
       return 'target' in resolved ? secretVerdict(resolved.target, pageBackend) : 'gone';
     }
+    // Read as the reader reads it (quoted text included, a large message as its text alone), not as triage reads it.
     try {
-      const message = await fetchByMessageId(account, asked.messageId, asked.hint);
-      if (!message) return 'gone';
-      return sensitiveKindOf(message.subject, message.body) ? 'secret' : 'clear';
-    } catch {
-      return 'unknown';
+      const live = await within(pageBackend.read(account, asked.messageId, asked.hint), LIVE_READ_MS);
+      if (timedOut(live)) return 'unknown';
+      if (!live) return 'gone';
+      const r = live.readable;
+      return sensitiveKindOf(r.subject ?? '', `${r.text}\n${r.quoted}`) ? 'secret' : 'clear';
+    } catch (error) {
+      return error instanceof LiveMailError ? 'gone' : 'unknown';
     }
   };
 
@@ -2785,7 +2788,9 @@ export function buildCatalogue(env: Env): Catalogue {
         `that refused, or one that found nothing for text outside ASCII) and only the subject and sender of each folder's newest ` +
         `${SEARCH_SCAN_MESSAGES.toLocaleString('en')} messages were read: say so, and never present it as a full search. Results are as ` +
         'browse_folder gives them, with live handles, and key and stored for what mailsift stored. Pass next as ' +
-        'before for more.',
+        'before for more. A caller not granted codes searches subjects and senders only (subjectsOnly: true), on ' +
+        'every server: a search inside messages could spell out a verification code; it is given no message whose ' +
+        'subject says it carries one, no total, and is refused a query with a digit in it.',
       inputSchema: {
         account: z.string().min(3).max(320),
         query: z.string().min(1).max(300),

@@ -319,9 +319,10 @@ function passwordMoved(existing: MailboxSettings | undefined, raw: unknown, mail
   const zh = lang === 'zh-CN';
   const oauthNow = isOAuthProvider(mailbox.provider);
   const oauthBefore = Boolean(existing && isOAuthProvider(existing.provider));
-  // How a stored mailbox signs in, with Google or Microsoft or with a password, is the owner's to change: a
-  // round trip through a password provider would otherwise carry a server of the agent's back into an OAuth one.
-  if (existing && oauthNow !== oauthBefore) {
+  // How a stored mailbox signs in, with Google, with Microsoft or with a password, is the owner's to change: a
+  // round trip through a password provider would otherwise carry a server of the agent's back into an OAuth one,
+  // and a switch between the two providers sends one provider's token to the other.
+  if (existing && (oauthNow || oauthBefore) && existing.provider !== mailbox.provider) {
     return zh ? '邮箱的登录方式只能由主人在设置页修改。' : 'How a mailbox signs in is the owner\'s to change, at the settings page.';
   }
   if (oauthNow) {

@@ -78,10 +78,15 @@ const agentRate = rateLimiter(rateLimit);
 /**
  * What one address may send with tokens, whosever they are: a ceiling over
  * all the agents behind it, ten times one agent's, counted before any token
- * is looked up, so that a flood costs no lookups.
+ * is looked up, so that a flood beyond it costs no lookups.
  */
 const addressRate = rateLimiter(() => rateLimit() * 10);
-/** What one address may try with tokens that name no agent: few a minute, so that guessing one is slow. */
+/**
+ * What one address may send with tokens that name no agent: few a minute.
+ * Each is looked up first (a token is 192 random bits: this is not what makes
+ * guessing one hopeless), so that what strangers send never shuts out an
+ * agent at work behind the same address.
+ */
 const strangerRate = rateLimiter(() => STRANGER_PER_MINUTE);
 export const STRANGER_PER_MINUTE = 30;
 /**

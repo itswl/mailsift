@@ -99,7 +99,7 @@ export interface WebBackend {
   /** A search of the mailbox, live. */
   search: (
     account: Account,
-    options: { query: string; folder?: string | null; before?: string | null; limit?: number; signal?: AbortSignal; firstOf?: FirstOf },
+    options: { query: string; folder?: string | null; before?: string | null; limit?: number; signal?: AbortSignal; firstOf?: FirstOf; subjectsOnly?: boolean },
   ) => Promise<SearchPage>;
   /**
    * A database handle for work that outlives its request. The one a request

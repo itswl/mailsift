@@ -20,6 +20,7 @@ import {
   firstKey, SearchCancelled, SearchTimedOut, LIVE_PAGE_MAX, useHandleKey, type FirstAsked, type FirstOf, type LiveItem,
 } from './imap/mailbox.js';
 import { NOBODYS, type MailRow, type StateStore } from './services/state.js';
+import { containsSensitiveVerificationContent } from './imap/message.js';
 import { getLogger } from './logger.js';
 import {
   configuredAccounts, fileBeforeMoving, keepBooks, mailAudit, mailboxFailure, newlyMuted, quietly, readOnly, record, recordOf, resolveTarget,
@@ -246,9 +247,14 @@ export async function mailboxSearch(
     if (ctx.origin !== 'mcp') store.recordMcpAudit('web:search', ctx.client, ok, `${account.username}|${asked.folder ?? ''}`.slice(0, 500));
   };
   try {
+    // A caller who may not see codes searches subjects and senders, never the text of a message, where a search
+    // could spell a code out a letter at a time; and is given no message whose subject says it carries one, nor
+    // how many matched in all.
+    const withoutCodes = ctx.codes === false;
     const page = await within(ctx.backend.search(account, {
       query, signal: controller.signal, firstOf: firstOfFor(store, account.username),
       ...(asked.folder ? { folder: asked.folder } : {}), ...(asked.before ? { before: asked.before } : {}), ...(limit ? { limit } : {}),
+      ...(withoutCodes ? { subjectsOnly: true } : {}),
     }), SEARCH_TIMEOUT_MS);
     if (timedOut(page)) {
       controller.abort();
@@ -256,10 +262,12 @@ export async function mailboxSearch(
       return json(504, { error: 'the mailbox did not answer the search in time', code: 'searchTimeout' });
     }
     audit(true);
+    const items = withoutCodes ? page.items.filter((item) => !containsSensitiveVerificationContent(item.subject, '')) : page.items;
     return json(200, {
-      account: account.username, query: page.query, folders: page.folders, total: page.total, next: page.next,
+      account: account.username, query: page.query, folders: page.folders, total: withoutCodes ? null : page.total, next: page.next,
       ...(page.limited ? { limited: page.limited } : {}),
-      items: withStored(page.items, store, ctx, account.username, page.firstUids),
+      ...(withoutCodes ? { subjectsOnly: true } : {}),
+      items: withStored(items, store, ctx, account.username, page.firstUids),
     });
   } catch (error) {
     if (error instanceof SearchCancelled) return json(409, { error: 'a newer search took the place of this one', code: 'superseded' });
