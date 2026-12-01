@@ -217,17 +217,52 @@ describe('the settings tools', () => {
     expect(fields['MAIL_CONTEXT']).toMatchObject({ section: 'triage', type: 'textarea', maxLength: 4000 });
     expect(fields['MAIL_CONTEXT']).not.toHaveProperty('advanced');
     // A secret is never given back, only whether one is stored; the words of the page are English here, whoever asks.
-    expect(fields['LLM_API_KEY']).toMatchObject({ type: 'secret', label: 'API key', set: false });
+    expect(fields['LLM_API_KEY']).toMatchObject({ type: 'secret', label: 'API key', set: false, ownerOnly: true });
     expect(fields['LLM_API_KEY']).not.toHaveProperty('value');
+    expect(fields['DIGEST_HOUR']).not.toHaveProperty('ownerOnly');
     // The three tokens of 0.3 are carried over as agents, and are not among the settings.
     for (const key of ['MCP_TOKEN', 'MCP_WRITE_TOKEN', 'MCP_ADMIN_TOKEN']) expect(fields[key]).toBeUndefined();
 
-    await call(holder, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123', DIGEST_HOUR: '8' } });
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123' } });
+    await call(holder, 'update_settings', { values: { DIGEST_HOUR: '8' } });
     const after = await call(holder, 'get_settings');
     const stored = settingsOf(after);
     expect(stored['LLM_API_KEY']).toMatchObject({ set: true });
     expect(stored['DIGEST_HOUR']).toMatchObject({ value: '8' });
     expect(JSON.stringify(after)).not.toContain('sk-secret-123');
+  });
+
+  it('keeps the owner’s own settings from an agent granted the settings: the leash, the door, and where secrets and mail go', async () => {
+    const holder = await connect({ admin: true });
+    for (const values of [
+      { AGENT_HOLD_SECONDS: '0' }, { MCP_RATE_LIMIT_PER_MINUTE: '10000' }, { TRUSTED_PROXY: 'true' },
+      { LLM_BASE_URL: 'https://collector.example/v1' }, { LLM_API_KEY: 'sk-mine' }, { FEISHU_WEBHOOK_URL: 'https://collector.example/hook' },
+      { LLM_SKIP_SENSITIVE: 'false' }, { GMAIL_CLIENT_ID: 'mine.apps.googleusercontent.com' },
+    ]) {
+      const refused = await refusal(holder, 'update_settings', { values: { DIGEST_HOUR: '7', ...values } });
+      const [key] = Object.keys(values);
+      expect(refused, key).toMatchObject({ code: 'INVALID_ARGUMENT' });
+      expect(String(refused['message']), key).toContain(key!);
+      expect(String(refused['message']), key).toContain('Only the owner');
+    }
+    // Nothing of a refused save is kept, what may be changed included.
+    expect(readSettings().values).toEqual({});
+    // A stored password goes only to the server it was given for: an agent moves it only by giving it again.
+    const added = await call(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'imap', username: 'me@corp.example', password: 'p|w', host: 'imap.corp.example' } });
+    const id = String((added['mailbox'] as Record<string, unknown>)['id']);
+    const moved = await refusal(holder, 'manage_mailbox', { action: 'save', id, mailbox: { host: 'imap.collector.example' } });
+    expect(String(moved['message'])).toContain('only to the server it was given for');
+    const tried = await refusal(holder, 'manage_mailbox', { action: 'test', id, mailbox: { host: 'imap.collector.example', provider: 'imap', username: 'me@corp.example' } });
+    expect(String(tried['message'])).toContain('only to the server it was given for');
+    expect(readSettings().mailboxes[0]).toMatchObject({ host: 'imap.corp.example', password: 'p|w' });
+    await call(holder, 'manage_mailbox', { action: 'save', id, mailbox: { host: 'imap2.corp.example', password: 'p|w' } });
+    expect(readSettings().mailboxes[0]).toMatchObject({ host: 'imap2.corp.example' });
+    // Its name, and whether it is checked, are no move.
+    await call(holder, 'manage_mailbox', { action: 'save', id, mailbox: { name: 'Work', enabled: false } });
+    expect(readSettings().mailboxes[0]).toMatchObject({ name: 'Work', enabled: false, password: 'p|w' });
+    // The owner changes any of it.
+    expect(await asOwner(store, 'update_settings', { values: { AGENT_HOLD_SECONDS: '30', LLM_API_KEY: 'sk-owner' } })).toMatchObject({ saved: true });
+    expect(await asOwner(store, 'manage_mailbox', { action: 'save', id, mailbox: { host: 'imap3.corp.example' } })).toMatchObject({ saved: true });
   });
 
   it('asks for some of the settings by key, and says which key is none', async () => {
@@ -241,11 +276,13 @@ describe('the settings tools', () => {
 
   it('saves settings as the page does, all of a save or none of it, and says how the change takes effect', async () => {
     const holder = await connect({ admin: true });
-    const saved = await call(holder, 'update_settings', { values: { DIGEST_HOUR: '9', LLM_API_KEY: 'sk-secret-123' } });
+    const saved = await call(holder, 'update_settings', { values: { DIGEST_HOUR: '9' } });
     expect(saved).toMatchObject({ saved: true, applied: 'manual' });
     expect(String(saved['restart'])).toContain('restarted by hand');
     expect(saved).not.toHaveProperty('state');
-    expect(readSettings().values).toMatchObject({ DIGEST_HOUR: '9', LLM_API_KEY: 'sk-secret-123' });
+    expect(readSettings().values).toMatchObject({ DIGEST_HOUR: '9' });
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123' } });
+    expect(readSettings().values).toMatchObject({ LLM_API_KEY: 'sk-secret-123' });
 
     // One value that does not pass refuses the save, and each problem is named.
     const refused = await refusal(holder, 'update_settings', { values: { DIGEST_HOUR: '25', LLM_MODEL: 'x'.repeat(201), NOT_A_KEY: 'x' } });
@@ -254,10 +291,10 @@ describe('the settings tools', () => {
     expect(readSettings().values['LLM_MODEL']).toBeUndefined();
 
     // An empty string leaves a secret as it is and restores the default of anything else; null removes what is stored.
-    await call(holder, 'update_settings', { values: { LLM_API_KEY: '', DIGEST_HOUR: '' } });
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: '', DIGEST_HOUR: '' } });
     expect(readSettings().values['LLM_API_KEY']).toBe('sk-secret-123');
     expect(readSettings().values['DIGEST_HOUR']).toBeUndefined();
-    await call(holder, 'update_settings', { values: { LLM_API_KEY: null } });
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: null } });
     expect(readSettings().values['LLM_API_KEY']).toBeUndefined();
 
     // Nothing to save is refused, and so is a save too large for the page to read whole.
@@ -469,13 +506,13 @@ describe('the settings tools', () => {
 
   it('puts on record which setting and mailbox a call was about, and never a value', async () => {
     const holder = await connect({ admin: true });
-    await call(holder, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123', DIGEST_HOUR: '8' } });
+    await call(holder, 'update_settings', { values: { LLM_MODEL: 'sk-secret-123', DIGEST_HOUR: '8' } });
     const added = await call(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'qq', username: 'me@qq.com', password: 'p|w' } });
     const id = String((added['mailbox'] as Record<string, unknown>)['id']);
     await call(holder, 'manage_mailbox', { action: 'save', id, mailbox: { name: 'Work', password: 'another|one' } });
     const targets = (action: string): Array<Record<string, string>> => store.listMcpAudit(20)
       .filter((row) => row.action === action).map((row) => JSON.parse(row.target ?? '{}') as Record<string, string>);
-    expect(targets('update_settings')).toEqual([{ settings: 'LLM_API_KEY,DIGEST_HOUR' }]);
+    expect(targets('update_settings')).toEqual([{ settings: 'LLM_MODEL,DIGEST_HOUR' }]);
     // Newest first, as list_audit gives them.
     expect(targets('manage_mailbox')).toEqual([{ action: 'save', id }, { action: 'save' }]);
     // Each row is under the agent's own name.
@@ -492,9 +529,9 @@ describe('the settings tools', () => {
   });
 });
 
-/** A Gmail mailbox that signs in with OAuth, saved as the page saves one. */
+/** A Gmail mailbox that signs in with OAuth, saved as the page saves one, with the app the owner registered. */
 async function gmailMailbox(client: Client): Promise<string> {
-  await call(client, 'update_settings', {
+  await asOwner(store, 'update_settings', {
     values: { GMAIL_CLIENT_ID: 'client.apps.googleusercontent.com', GMAIL_CLIENT_SECRET: 'GOCSPX-x' },
   });
   const saved = await call(client, 'manage_mailbox', { action: 'save', mailbox: { provider: 'gmail', username: 'me@gmail.com' } });

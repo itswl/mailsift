@@ -298,6 +298,32 @@ export const SECTION_TITLES: Record<SectionId, Words> = {
 
 export const FIELD_BY_KEY = new Map(SETTING_FIELDS.map((field) => [field.key, field]));
 
+/** Sections an agent granted the settings reads and does not change: how agents are held, who reaches mailsift, and as whom it signs in to providers. */
+const OWNER_SECTIONS = new Set<SectionId>(['agents', 'access', 'oauth']);
+/**
+ * Settings outside those an agent does not change either: where mailsift
+ * sends what it holds (the model's endpoints, the notifications, the
+ * heartbeat and the metrics) with the secrets sent there, and the switches
+ * that keep codes and identifiers from the model.
+ */
+const OWNER_KEYS = new Set([
+  'LLM_BASE_URL', 'LLM_API_KEY', 'DECIDER_BASE_URL', 'DECIDER_API_TOKEN',
+  'FEISHU_WEBHOOK_URL', 'FEISHU_WEBHOOK_SECRET', 'WEBHOOK_URL', 'WEBHOOK_TOKEN', 'HEARTBEAT_PING_URL',
+  'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT',
+  'LLM_SKIP_SENSITIVE', 'SENSITIVE_SECRET_MAIL', 'LLM_REDACT_PII',
+]);
+
+/**
+ * Whether a setting is the owner's to change, at the page, and no agent's
+ * whatever it is granted: an agent with the settings grant could otherwise
+ * loosen its own leash, or send a stored secret, or the mail and the codes
+ * the notifications carry, somewhere of its choosing.
+ */
+export function ownerOnlySetting(key: string): boolean {
+  const field = FIELD_BY_KEY.get(key);
+  return Boolean(field && (OWNER_SECTIONS.has(field.section) || OWNER_KEYS.has(field.key)));
+}
+
 /** Settings whose values are never sent back to the page. */
 export const SECRET_KEYS = new Set(SETTING_FIELDS.filter((field) => field.type === 'secret').map((field) => field.key));
 

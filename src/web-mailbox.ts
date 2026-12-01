@@ -123,6 +123,30 @@ function accountNamed(address: string): Account | undefined {
 
 const unconfigured = (): WebResponse => json(409, { error: 'this mailbox is not configured', code: 'unconfigured' });
 
+/**
+ * Whether a folder path of a mailbox is its bin or its spam folder, or a
+ * folder inside one of them: where a move takes mail as binning it does.
+ * Yes, too, when the mailbox cannot say in time what its folders are, so that
+ * a caller who may only file mail is never let bin it by a move. A mailbox
+ * that is not configured is no: the move itself is refused there.
+ */
+export async function binsOrSpams(address: string, destination: string, backend: Pick<ActionContext['backend'], 'folders'>): Promise<boolean> {
+  const account = accountNamed(address);
+  if (!account) return false;
+  try {
+    const folders = await within(backend.folders(account), BROWSE_TIMEOUT_MS);
+    if (timedOut(folders)) return true;
+    const path = destination.trim().toLowerCase();
+    return folders.some((folder) => {
+      if (folder.role !== 'trash' && folder.role !== 'junk') return false;
+      const own = folder.path.toLowerCase();
+      return path === own || (Boolean(folder.delimiter) && path.startsWith(`${own}${folder.delimiter}`));
+    });
+  } catch {
+    return true;
+  }
+}
+
 function limitOf(value: unknown): number | undefined {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), LIVE_PAGE_MAX) : undefined;

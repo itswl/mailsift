@@ -59,6 +59,7 @@ import {
 import type { Language } from './lang.js';
 import { getLogger } from './logger.js';
 import { suppressSelfForwards } from './services/triage.js';
+import { sensitiveKindOf, type SensitiveKind } from './imap/message.js';
 
 const log = getLogger('web');
 
@@ -553,6 +554,38 @@ export interface ActionContext {
   note?: string;
   /** Whether rows are given with their provider and link (see withLink): the owner's view. */
   links?: boolean;
+  /**
+   * Whether this caller's spam and not-spam votes count toward the sender
+   * rules: the owner's do, an agent's only while its rules grant stands.
+   * Absent, they count.
+   */
+  votes?: boolean;
+  /**
+   * Whether this caller is shown what a message carrying a verification code,
+   * a sign-in link or a credential says, and may quote or forward one: the
+   * owner, and an agent granted codes. Absent, it is.
+   */
+  codes?: boolean;
+}
+
+/** What each kind of sensitive message carries, as a refusal names it. */
+const SENSITIVE_CARRIES: Record<SensitiveKind, string> = {
+  code: 'a verification code', link: 'a sign-in link', secret: 'a credential',
+};
+
+/**
+ * The refusal of a quote or a forward of a message that carries a code, a
+ * sign-in link or a credential, to a caller who is not shown those: either
+ * would put it in a letter. Undefined for any other message or caller.
+ */
+function notQuoted(ctx: ActionContext, subject: string, text: string, quoted: string): WebResponse | undefined {
+  if (ctx.codes !== false) return undefined;
+  const kind = sensitiveKindOf(subject, `${text}\n${quoted}`);
+  if (!kind) return undefined;
+  return json(403, {
+    error: `this message carries ${SENSITIVE_CARRIES[kind]}, which this caller is not shown, so it is neither quoted nor forwarded`,
+    code: 'sensitive', kind,
+  });
 }
 
 const LIVE_TIMEOUT_MS = 25_000;
@@ -657,8 +690,8 @@ export function quietly(what: string, work: () => void): void {
 }
 
 /** Who is acting, for the row a message is settled on: the owner at the page, unless the context names an agent. */
-export const whoOf = (ctx: ActionContext): { actor: string; note?: string } =>
-  ({ actor: ctx.actor ?? 'owner', ...(ctx.note ? { note: ctx.note } : {}) });
+export const whoOf = (ctx: ActionContext): { actor: string; note?: string; votes?: boolean } =>
+  ({ actor: ctx.actor ?? 'owner', ...(ctx.note ? { note: ctx.note } : {}), ...(ctx.votes === false ? { votes: false } : {}) });
 
 export const readOnly = (): WebResponse =>
   json(403, { error: 'this session is read-only; sign in with the write token to act on mail', code: 'readOnly' });
@@ -717,7 +750,8 @@ const PAGE_ACTIONS = new Set<WebMailAction>(MAIL_ACTIONS);
  */
 export async function asWriteSession<T>(
   client: string, backend: Partial<WebBackend> | undefined, run: (ctx: ActionContext, life: Life) => Promise<T>,
-  lang: Language = 'en', who?: { actor: string; note?: string | undefined; owner?: boolean | undefined },
+  lang: Language = 'en',
+  who?: { actor: string; note?: string | undefined; owner?: boolean | undefined; votes?: boolean | undefined; codes?: boolean | undefined },
 ): Promise<T> {
   const life: Life = { over: false };
   const ctx: ActionContext = {
@@ -725,7 +759,10 @@ export async function asWriteSession<T>(
     // The owner is shown each message with its provider and its way out to the provider's own page.
     decorate: who?.owner ? withLink : (row) => ({ ...row }), mayMark: true, credential: who?.owner ? 'owner' : '', origin: 'mcp',
     ...(who?.owner ? { links: true } : {}),
-    ...(who ? { actor: who.actor, ...(who.note ? { note: who.note } : {}) } : {}),
+    ...(who ? {
+      actor: who.actor, ...(who.note ? { note: who.note } : {}),
+      ...(who.votes === false ? { votes: false } : {}), ...(who.codes === false ? { codes: false } : {}),
+    } : {}),
   };
   try {
     return await run(ctx, life);
@@ -964,7 +1001,7 @@ export function mailAudit(target: MailTarget, action: WebMailAction, client: str
  */
 export function keepBooks(
   db: StateStore, target: MailTarget, action: WebMailAction, result: WebMailActionResult, audit: ReturnType<typeof mailAudit>,
-  who: { actor?: string | undefined; note?: string | undefined } = {},
+  who: { actor?: string | undefined; note?: string | undefined; votes?: boolean | undefined } = {},
 ): { after?: MailRow; moved?: { folder: string; handle?: string } } {
   db.recordMailAction({
     ...audit, success: true, sourceFolder: result.sourceFolder,
@@ -996,7 +1033,7 @@ export function keepBooks(
   // Once per message: pressed again on a message already in spam, it is not a second vote against its sender.
   if (row && (action === 'spam' || action === 'not_spam') && !result.already) {
     // Against this record, by its key: its Message-ID alone could name another one.
-    db.recordFeedback(row.messageId ?? row.dedupKey, action, '', row.dedupKey);
+    db.recordFeedback(row.messageId ?? row.dedupKey, action, '', row.dedupKey, who.votes !== false);
   }
   // A message mailsift never stored, moved by the owner: where it lands it is not new mail to judge. Nor is a
   // stored one without a Message-ID, which the poller would know there by another made-up id (its new UID's).
@@ -1170,6 +1207,8 @@ export async function replyDraft(
   if ('refused' in read) return read.refused;
   const live = read.live;
   const r = live.readable;
+  const withheld = notQuoted(ctx, r.subject || row.subject || '', r.text, r.quoted);
+  if (withheld) return withheld;
   const self = configuredAccounts().map((candidate) => candidate.username);
   const envelope = replyEnvelope(
     {
@@ -1259,6 +1298,8 @@ export async function forwardDraft(
   if ('refused' in read) return read.refused;
   const live = read.live;
   const r = live.readable;
+  const withheld = notQuoted(ctx, r.subject || row.subject || '', r.text, r.quoted);
+  if (withheld) return withheld;
   const lang: Language = asked.language === 'en' || asked.language === 'zh-CN' ? asked.language : ctx.lang;
   const envelope = forwardEnvelope({
     from: r.from, to: r.to, cc: r.cc, subject: r.subject || row.subject || '', date: r.date ?? row.mailDate,

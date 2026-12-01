@@ -836,6 +836,15 @@ export class StateStore {
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_notify ON seen (notify_at) WHERE notify_at IS NOT NULL');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_taken ON seen (taken_until) WHERE taken_by IS NOT NULL');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_handed ON seen (handed_at) WHERE handed_at IS NOT NULL');
+    // Whether a feedback vote counts toward a sender rule: the owner's do, and an agent's only while it may change rules.
+    const feedbackColumns = this.db.prepare('PRAGMA table_info(feedback)').all() as Array<Record<string, unknown>>;
+    if (!feedbackColumns.some((column) => column['name'] === 'counts')) {
+      try {
+        this.db.exec('ALTER TABLE feedback ADD COLUMN counts INTEGER NOT NULL DEFAULT 1');
+      } catch (error) {
+        if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
+      }
+    }
     // When an agent last asked for work: what makes it one the first look is held for (added after the agents table).
     const agentColumns = this.db.prepare('PRAGMA table_info(agents)').all() as Array<Record<string, unknown>>;
     if (!agentColumns.some((column) => column['name'] === 'last_work_at')) {
@@ -1313,7 +1322,12 @@ export class StateStore {
     return Number(row['n'] ?? 0);
   }
 
-  recordFeedback(messageId: string, label: FeedbackLabel, note = '', dedupKey?: string): void {
+  /**
+   * Keep one judgement of a message. `counts` false keeps it on the record and
+   * out of the sender rules: two votes about one sender make a standing rule,
+   * which an agent may only bring about when it may change the rules.
+   */
+  recordFeedback(messageId: string, label: FeedbackLabel, note = '', dedupKey?: string, counts = true): void {
     // The caller may already know which stored copy it means; otherwise the id is looked up.
     const found = dedupKey
       ? (this.db.prepare('SELECT dedup_key FROM seen WHERE dedup_key = ?').get(dedupKey) as Record<string, unknown> | undefined)
@@ -1321,8 +1335,8 @@ export class StateStore {
     const key = dedupKey ? (found ? String(found['dedup_key']) : undefined) : this.keyOf(messageId);
     const row = key === undefined ? undefined : { dedup_key: key };
     this.db.prepare(
-      'INSERT INTO feedback (message_id, dedup_key, label, note, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).run(messageId, row ? String(row['dedup_key']) : null, label, note.slice(0, 1000), now());
+      'INSERT INTO feedback (message_id, dedup_key, label, note, created_at, counts) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(messageId, row ? String(row['dedup_key']) : null, label, note.slice(0, 1000), now(), counts ? 1 : 0);
     // "Handled" said through MCP takes the message off the page's queue too,
     // so an agent and the reader never disagree about what is still open.
     if (label === 'handled' && row) this.setHandled(String(row['dedup_key']), true);
@@ -1348,11 +1362,11 @@ export class StateStore {
       // The latest not_spam per sender is worked out once, not once per vote.
       `WITH cleared AS (
          SELECT lower(t.sender) AS sender, MAX(g.id) AS id FROM feedback g JOIN seen t ON t.dedup_key = g.dedup_key
-         WHERE g.label = 'not_spam' AND t.sender IS NOT NULL GROUP BY lower(t.sender))
+         WHERE g.label = 'not_spam' AND g.counts = 1 AND t.sender IS NOT NULL GROUP BY lower(t.sender))
        SELECT s.sender, CASE WHEN f.label = 'spam' THEN 'false_positive' ELSE f.label END AS vote, COUNT(DISTINCT f.dedup_key) AS n
        FROM feedback f JOIN seen s ON s.dedup_key = f.dedup_key
        LEFT JOIN cleared c ON c.sender = lower(s.sender)
-       WHERE s.sender IS NOT NULL AND s.sender != ''
+       WHERE s.sender IS NOT NULL AND s.sender != '' AND f.counts = 1
          AND (f.label IN ('missed', 'false_positive') OR (f.label = 'spam' AND (c.id IS NULL OR c.id < f.id)))
        GROUP BY s.sender, vote HAVING COUNT(DISTINCT f.dedup_key) >= ?`,
     ).all(Math.max(1, minSamples)) as Array<Record<string, unknown>>;

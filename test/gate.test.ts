@@ -177,6 +177,106 @@ describe('the gate', () => {
     expect(await asAgent(store, APPRENTICE, 'withdraw_proposal', { id: asked!.id })).toMatchObject({ withdrawn: true });
   });
 
+  it('takes a move into the bin or the spam folder, or a folder inside them, for binning, and a move it cannot place too', async () => {
+    const store = seeded();
+    const folder = (path: string, role: 'inbox' | 'trash' | 'junk' | null) => ({
+      path, name: path.split('/').at(-1)!, parent: null, depth: 0, delimiter: '/', flags: [], specialUse: null,
+      specialUseSource: null, role, selectable: true, subscribed: true,
+    });
+    const mailbox: Partial<WebBackend> = {
+      ...backend,
+      folders: async () => [folder('INBOX', 'inbox'), folder('Trash', 'trash'), folder('Trash/Old', null), folder('Junk', 'junk'), folder('Projects', null)],
+    };
+    // An agent that files on its own and asks before binning: the bin waits for the owner, the owner's folder is filed.
+    for (const destination of ['Trash', 'trash/old', 'Junk']) {
+      const answer = await asAgent(store, ASSISTANT, 'manage_mail', { messageId: 'k3', action: 'move', destination, reason: 'tidying' }, { backend: mailbox });
+      expect(answer, destination).toMatchObject({ applied: false, mode: 'ask', proposal: { op: 'manage_mail' } });
+    }
+    expect(await asAgent(store, ASSISTANT, 'manage_mail', { messageId: 'k3', action: 'move', destination: 'Projects' }, { backend: mailbox }))
+      .toMatchObject({ success: true });
+    // One that may not bin at all is refused, and so is any move while the mailbox cannot say where it goes.
+    const filer = agent('filer', { triage: 'on', organize: 'on' });
+    expect(await refusalOf(asAgent(store, filer, 'manage_mail', { messageId: 'k2', action: 'move', destination: 'Trash' }, { backend: mailbox })))
+      .toMatchObject({ code: 'NOT_GRANTED' });
+    const unreachable: Partial<WebBackend> = { ...backend, folders: async () => { throw new Error('offline'); } };
+    expect(await refusalOf(asAgent(store, filer, 'manage_mail', { messageId: 'k2', action: 'move', destination: 'Projects' }, { backend: unreachable })))
+      .toMatchObject({ code: 'NOT_GRANTED' });
+    // The owner's moves are the owner's: the folders are not even asked.
+    const asked = vi.fn(mailbox.folders!);
+    expect(await asOwner(store, 'manage_mail', { messageId: 'k2', action: 'move', destination: 'Trash' }, { backend: { ...mailbox, folders: asked } }))
+      .toMatchObject({ success: true });
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it('keeps an agent’s judgement of a sender, and lets it make a sender rule only while the agent may change the rules', async () => {
+    const store = seeded();
+    for (const key of ['k1', 'k2']) {
+      const answer = await asAgent(store, ASSISTANT, 'record_feedback', { messageId: key, label: 'false_positive', reason: 'a bill, not urgent' });
+      expect(answer).toMatchObject({ recorded: true, counted: false });
+      expect(answer).not.toHaveProperty('rule');
+    }
+    expect(store.feedbackRuleHints(2).neverImportant).toEqual([]);
+    // Nor through the spam button: two spam votes by an agent that may bin mail but not change the rules mute nobody.
+    const sweeper = agent('sweeper', { triage: 'on', organize: 'on', delete: 'on' });
+    for (const key of ['k1', 'k2']) {
+      expect(await asAgent(store, sweeper, 'manage_mail', { messageId: key, action: 'spam', reason: 'phishing' }, { backend })).toMatchObject({ success: true });
+    }
+    expect(store.sql.prepare("SELECT count(*) AS n FROM feedback WHERE label = 'spam' AND counts = 0").get()).toMatchObject({ n: 2 });
+    expect(store.feedbackRuleHints(2).neverImportant).toEqual([]);
+    // The owner's votes count, and so do those of an agent the owner lets change the rules.
+    expect(await asOwner(store, 'record_feedback', { messageId: 'k1', label: 'false_positive' })).not.toHaveProperty('counted');
+    expect(await asAgent(store, OPERATOR, 'record_feedback', { messageId: 'k2', label: 'false_positive', reason: 'same bill' }))
+      .toMatchObject({ recorded: true, rule: 'never', sender: 'billing@vendor.com' });
+    expect(store.feedbackRuleHints(2).neverImportant).toEqual(['billing@vendor.com']);
+  });
+
+  it('withholds what a code mail says from an agent not granted codes, read live, quoted or forwarded', async () => {
+    const store = seeded();
+    const codeMail = {
+      folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 17, uidValidity: '9',
+      readable: {
+        html: '<p>Your code is 482913</p>', htmlOmitted: false, text: 'Your verification code is 482913. It expires in 10 minutes.',
+        quoted: '', truncated: false, from: { name: 'Bank', address: 'no-reply@bank.example' }, to: [{ name: '', address: 'me@qq.com' }],
+        cc: [], replyTo: [], subject: '482913 is your verification code', date: '2026-11-10T08:00:00.000Z',
+        messageId: '<k1@x>', inReplyTo: null, references: [], auth: { result: 'pass' }, unsubscribe: null, inlineImages: 0,
+      },
+    };
+    const mailbox = {
+      ...backend, read: async () => codeMail, attachments: async () => ({ folder: 'INBOX', manifest: { items: [], truncated: false } }),
+      sending: () => ({ available: true }),
+    } as unknown as Partial<WebBackend>;
+    const sender = agent('courier', { triage: 'on', send: 'on' });
+    const read = await asAgent(store, sender, 'read_message', { messageId: 'k1', html: true }, { backend: mailbox });
+    expect(read).toMatchObject({ withheld: 'code', subject: '(a verification code)', quoted: '', from: { address: 'no-reply@bank.example' } });
+    expect(JSON.stringify(read)).not.toContain('482913');
+    expect(read).not.toHaveProperty('html');
+    for (const [name, args] of [
+      ['prepare_reply', { messageId: 'k1' }], ['prepare_forward', { messageId: 'k1' }],
+      ['send_mail', { forward: 'k1', to: ['someone@else.example'], text: 'fyi' }],
+      ['send_mail', { replyTo: 'k1', text: 'thanks' }],
+    ] as const) {
+      const refusal = await refusalOf(asAgent(store, sender, name, args, { backend: mailbox }));
+      expect(refusal.code, name).toBe('NOT_GRANTED');
+      expect(refusal.message, name).toContain('a verification code');
+    }
+    // The owner, and an agent granted codes, read it as it is.
+    for (const reader of [undefined, agent('keyholder', { codes: 'on' })]) {
+      const whole = reader
+        ? await asAgent(store, reader, 'read_message', { messageId: 'k1' }, { backend: mailbox })
+        : await asOwner(store, 'read_message', { messageId: 'k1' }, { backend: mailbox });
+      expect(whole['text']).toContain('482913');
+      expect(whole).not.toHaveProperty('withheld');
+    }
+  });
+
+  it('keeps a code out of a subject an agent not granted codes is shown, and the rest of the subject in', () => {
+    const value = { mail: [{ subject: '482913 is your verification code' }, { subject: 'Invoice 482913 is due' }] };
+    const forAgent = shown(value, agentPrincipal('b', ROLES.operator));
+    expect(forAgent).toContain('•••••• is your verification code');
+    expect(forAgent).toContain('Invoice 482913 is due');
+    expect(shown(value, owner())).toContain('482913 is your verification code');
+  });
+
   it('shows a verification code to the owner and to an agent granted codes, and to no other agent', () => {
     const value = { mail: [{ subject: 'Your code', verificationCode: '482913' }] };
     expect(shown(value, owner())).toContain('482913');

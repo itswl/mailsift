@@ -28,7 +28,7 @@ import { imapErrorText } from './imap/connection.js';
 import { getLogger } from './logger.js';
 import { scopeAllowsSending } from './smtp.js';
 import {
-  checkField, crossFieldProblems, FIELD_BY_KEY, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, words,
+  checkField, crossFieldProblems, FIELD_BY_KEY, ownerOnlySetting, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, words,
   type FieldProblem,
 } from './settings-catalog.js';
 import { sendTestNotification } from './services/sink.js';
@@ -68,6 +68,12 @@ export interface AdminContext {
   version: string;
   /** The signed-in administrator's session token, or '' for none. */
   admin: string;
+  /**
+   * The call is an agent's, granted the settings: the settings that are the
+   * owner's alone (ownerOnlySetting) are refused it, and so is sending a
+   * stored mailbox password to a server it was not given for.
+   */
+  byAgent?: boolean;
   /**
    * The caller presented the admin token (MCP_ADMIN_TOKEN): it may do what a
    * session may, with two differences that follow from having no session.
@@ -204,7 +210,7 @@ function fieldErrors(problems: FieldProblem[], lang: Language): Record<string, s
  * anything else is refused as a key that is no setting is.
  */
 function mergeValues(
-  current: Record<string, string>, changes: unknown, lang: Language, scope?: readonly string[],
+  current: Record<string, string>, changes: unknown, lang: Language, scope?: readonly string[], byAgent = false,
 ): { values: Record<string, string>; errors: Record<string, string> } {
   const values = { ...current };
   const problems: FieldProblem[] = [];
@@ -217,6 +223,10 @@ function mergeValues(
       }
       if (scope && !scope.includes(key)) {
         problems.push({ key, message: { en: 'This credential cannot change this setting.', zh: '这个凭证不能修改这一项。' } });
+        continue;
+      }
+      if (byAgent && ownerOnlySetting(key)) {
+        problems.push({ key, message: { en: 'Only the owner changes this, at the settings page.', zh: '这一项只能由主人在设置页修改。' } });
         continue;
       }
       if (raw === null) {
@@ -284,6 +294,27 @@ function mailboxFrom(raw: unknown, existing: MailboxSettings | undefined): Mailb
   set('fromName', text(m['fromName'], 160));
   set('authservId', text(m['authservId'], 255));
   return mailbox;
+}
+
+/** What decides which server a mailbox's password is sent to. */
+const CONNECTION_FIELDS = ['provider', 'username', 'host', 'port', 'ssl', 'smtpHost', 'smtpPort'] as const;
+
+/**
+ * For an agent's save or test of a stored mailbox: a stored password goes
+ * only to the server it was given for. A change of where it would be sent is
+ * refused unless the password is given again with it, which the agent can
+ * only do if it knows it already.
+ */
+function passwordMoved(existing: MailboxSettings | undefined, raw: unknown, mailbox: MailboxSettings, lang: Language): string | undefined {
+  if (!existing?.password) return undefined;
+  const typed = raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)['password'] === 'string'
+    && ((raw as Record<string, unknown>)['password'] as string).length > 0;
+  if (typed) return undefined;
+  const moved = CONNECTION_FIELDS.some((key) => String(existing[key] ?? '') !== String(mailbox[key] ?? ''));
+  if (!moved) return undefined;
+  return lang === 'zh-CN'
+    ? '已保存的密码只发往原来的服务器。要改服务器，请同时给出密码，或请主人在设置页修改。'
+    : 'The stored password is sent only to the server it was given for. Give the password with this change, or let the owner make it at the settings page.';
 }
 
 function mailboxProblem(mailbox: MailboxSettings, doc: SettingsDocument, lang: Language): string | undefined {
@@ -504,6 +535,10 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
   if (path === '/api/admin/state' && req.method === 'GET') {
     return ok(statePayload(req, readSettings()));
   }
+  // The password, the sessions and the end of setup belong to the person at the page.
+  if (ctx.byAgent && ['/api/admin/password', '/api/admin/sessions/end-others', '/api/admin/setup/finish'].includes(path)) {
+    return fail(403, 'owner_only', zh ? '这只能由主人在页面上完成。' : 'Only the owner does this, at the page.');
+  }
 
   if (req.method !== 'POST') return fail(404, 'not_found', 'not found');
   const body = await readJson(req, 64 * 1024);
@@ -516,7 +551,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       let doc: SettingsDocument;
       try {
         doc = updateSettings((d) => {
-          const merged = mergeValues(d.values, body['values'], lang, rulesOnly ? ctx.scope : undefined);
+          const merged = mergeValues(d.values, body['values'], lang, rulesOnly ? ctx.scope : undefined, Boolean(ctx.byAgent));
           errors = merged.errors;
           if (Object.keys(errors).length) throw new NotSaved();
           d.values = merged.values;
@@ -539,6 +574,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
           const existing = id ? d.mailboxes.find((m) => m.id === id) : undefined;
           if (id && !existing) problem = zh ? '找不到这个邮箱。' : 'That mailbox no longer exists.';
           const mailbox = mailboxFrom(body['mailbox'], existing);
+          if (ctx.byAgent) problem ??= passwordMoved(existing, body['mailbox'], mailbox, lang);
           problem ??= mailboxProblem(mailbox, d, lang);
           if (problem) throw new NotSaved();
           const index = d.mailboxes.findIndex((m) => m.id === mailbox.id);
@@ -578,7 +614,8 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       const existing = id ? current.mailboxes.find((m) => m.id === id) : undefined;
       if (id && !existing) return fail(404, 'no_mailbox', zh ? '找不到这个邮箱。' : 'That mailbox no longer exists.');
       const mailbox = mailboxFrom(body['mailbox'] ?? existing, existing);
-      const problem = mailboxProblem(mailbox, { ...current, mailboxes: current.mailboxes.filter((m) => m.id !== mailbox.id) }, lang);
+      const problem = (ctx.byAgent ? passwordMoved(existing, body['mailbox'] ?? existing, mailbox, lang) : undefined)
+        ?? mailboxProblem(mailbox, { ...current, mailboxes: current.mailboxes.filter((m) => m.id !== mailbox.id) }, lang);
       if (problem) return fail(400, 'invalid_mailbox', problem);
       if (isOAuthProvider(mailbox.provider) && !authorizedUsernames().has(mailbox.username.toLowerCase())) {
         return fail(400, 'sign_in_first', zh ? '请先登录授权这个邮箱，再测试连接。' : 'Sign in to this mailbox before testing it.');
@@ -727,6 +764,8 @@ export interface AdminCaller {
   adminByToken?: boolean;
   /** Holding only the write token: may save these settings, and nothing else. */
   scope?: readonly string[];
+  /** An agent granted the settings, not the owner: see AdminContext.byAgent. */
+  agent?: boolean;
 }
 
 /**
@@ -765,6 +804,7 @@ export async function callAdmin(path: string, body: unknown, caller: AdminCaller
     lang: caller.lang ?? 'en', nonce: '', client: caller.client, version: '', admin: '',
     ...(caller.adminByToken ? { adminByToken: true } : {}),
     ...(caller.scope ? { scope: caller.scope } : {}),
+    ...(caller.agent ? { byAgent: true } : {}),
   })) ?? fail(404, 'not_found', 'not found');
 }
 
@@ -793,6 +833,8 @@ export function settingsCatalog(lang: Language): Array<Record<string, unknown>> 
       choices: field.options.map((option) => ({ value: option.value, label: words(option.label, lang) })),
     } : {}),
     ...(field.live ? { live: true } : {}),
+    // Read by an agent, changed by the owner alone.
+    ...(ownerOnlySetting(field.key) ? { ownerOnly: true } : {}),
     sectionTitle: words(SECTION_TITLES[field.section], lang),
   }));
 }

@@ -39,7 +39,7 @@ import {
 import {
   exactHint, handleShaped, LIVE_PAGE_DEFAULT, LIVE_PAGE_MAX, parseLiveHandle, SEARCH_SCAN_MESSAGES, useHandleKey,
 } from '../imap/mailbox.js';
-import { BULK_MAX, bulkAct, folderList, folderPage, mailboxSearch, routeMailbox, type BulkAction } from '../web-mailbox.js';
+import { BULK_MAX, binsOrSpams, bulkAct, folderList, folderPage, mailboxSearch, routeMailbox, type BulkAction } from '../web-mailbox.js';
 import { CONVERSATION_LIMIT, doneListDays, MAX_CONTACTS, StateStore } from '../services/state.js';
 import type { FeedbackLabel, MailRow, NotificationOutboxRow } from '../services/state.js';
 import {
@@ -71,7 +71,9 @@ import { deciderConfigured } from '../services/decider.js';
 import { attachmentFilename, attachmentLimitBytes, describeBytes, MAX_ATTACHMENTS } from '../smtp.js';
 import type { Language } from '../lang.js';
 import { conversationOf, digestView, runRefresh } from '../reads.js';
-import { may, type Principal } from '../agents/principal.js';
+import { may, standing, type Principal } from '../agents/principal.js';
+import type { Grant } from '../agents/grants.js';
+import { sensitiveKindOf, type SensitiveKind } from '../imap/message.js';
 import { defineWork } from './work.js';
 import { defineLeash } from './leash.js';
 import { definePage } from './page.js';
@@ -283,6 +285,29 @@ function posted(body: unknown): IncomingMessage {
  * worked, and when it did not, the page's own code and words under the
  * nearest of this server's error codes.
  */
+/**
+ * What a caller not granted codes is given in place of the subject and the
+ * text of a message that carries a code, a sign-in link or a credential: what
+ * kind of message it is, and nothing of what it says.
+ */
+const WITHHELD: Record<SensitiveKind, { subject: string; text: string }> = {
+  code: {
+    subject: '(a verification code)',
+    text: 'This message carries a verification code. Its subject and text are withheld, since you are not granted codes; '
+      + 'who sent it, when, and the stored record are here. The owner reads it in the page.',
+  },
+  link: {
+    subject: '(a sign-in link)',
+    text: 'This message carries a sign-in or password-reset link. Its subject and text are withheld, since you are not '
+      + 'granted codes; who sent it, when, and the stored record are here. The owner reads it in the page.',
+  },
+  secret: {
+    subject: '(a credential)',
+    text: 'This message carries a credential or a key. Its subject and text are withheld, since you are not granted codes; '
+      + 'who sent it, when, and the stored record are here. The owner reads it in the page.',
+  },
+};
+
 function pageAnswer(answer: WebResponse): Record<string, unknown> {
   let body: Record<string, unknown> = {};
   try {
@@ -297,6 +322,10 @@ function pageAnswer(answer: WebResponse): Record<string, unknown> {
   const said = `${code || answer.status}: ${words}${more.map((part) => ` (${part})`).join('')}`;
   if (code === 'send_timeout') throw new McpToolError('PROVIDER_ERROR', said, UNCONFIRMED_HINT);
   if (code === 'send_rate') throw new McpToolError('ACTION_REFUSED', said, 'Too many messages in a minute. Wait before sending another.');
+  if (code === 'sensitive') {
+    throw new McpToolError('NOT_GRANTED', said,
+      'Quoting or forwarding such a message needs the codes grant. Leave it to the owner, or hand it to them with hand_to_owner.');
+  }
   if (code === 'send_too_large') {
     throw new McpToolError('ATTACHMENT_UNSUPPORTED', said,
       'Nothing was sent: the attachments come to more than one message may carry. Attach fewer or smaller files; ' +
@@ -520,6 +549,12 @@ export interface Catalogue {
   audited: (name: string, ok: boolean, target: string | undefined) => void;
   /** Run work whose end the database handle has to wait for (see InFlight). */
   tracked: <T>(run: () => Promise<T>) => Promise<T>;
+  /**
+   * The grant a call needs where the mailbox decides it and the arguments
+   * alone cannot: a move into the bin or the spam folder is binning. Undefined
+   * leaves it to the standing table.
+   */
+  needs?: (name: string, args: Record<string, unknown>) => Promise<Grant | undefined>;
 }
 
 /** What the families of operations defined in their own files are handed. */
@@ -562,6 +597,14 @@ export function buildCatalogue(env: Env): Catalogue {
   const client = principal.actor;
   /** Whether this caller is shown what belongs to sending, a mailbox's signature: one whose sending stands. */
   const writable = may(principal, 'send');
+  /** Whether this caller is shown what a verification code, a sign-in link or a credential mail says: the owner, or an agent granted codes. */
+  const seesCodes = principal.kind === 'owner' || may(principal, 'codes');
+  /**
+   * The kind of sensitive message this is, when it is one and this caller is
+   * not shown such: its subject and text are then given as WITHHELD says.
+   */
+  const withheldKind = (subject: string, text: string): SensitiveKind | undefined =>
+    (seesCodes ? undefined : sensitiveKindOf(subject, text));
   /** The mailbox as the page reaches it; a test stands in for parts of it. */
   const pageBackend: WebBackend = { ...defaultBackend, ...(options.backend ?? {}) };
   /**
@@ -572,7 +615,10 @@ export function buildCatalogue(env: Env): Catalogue {
    * message they settle is this caller's.
    */
   const asPage = <T>(run: Parameters<typeof asWriteSession<T>>[2], lang?: 'en' | 'zh-CN'): Promise<T> =>
-    asWriteSession(client, pageBackend, run, lang ?? env.lang ?? 'en', { actor: client, note: env.reason, owner: principal.kind === 'owner' });
+    asWriteSession(client, pageBackend, run, lang ?? env.lang ?? 'en', {
+      actor: client, note: env.reason, owner: principal.kind === 'owner', votes: principal.kind === 'owner' || may(principal, 'rules'),
+      codes: seesCodes,
+    });
   /**
    * The settings, run for this caller by the action layer behind them
    * (admin-api.ts), so that each check and each save has the one
@@ -595,7 +641,7 @@ export function buildCatalogue(env: Env): Catalogue {
     return { ok: answer.status >= 200 && answer.status < 300, status: answer.status, body };
   };
   const adminApi = (path: string, body?: unknown): Promise<SettingsAnswer> =>
-    read(callAdmin(path, body, { ...ofThisCaller, adminByToken: true }));
+    read(callAdmin(path, body, { ...ofThisCaller, adminByToken: true, ...(principal.kind === 'owner' ? {} : { agent: true }) }));
   const rulesApi = (body: unknown): Promise<SettingsAnswer> =>
     read(callAdmin('/api/admin/settings', body, { ...ofThisCaller, scope: TRIAGE_RULE_KEYS }));
   /**
@@ -913,6 +959,36 @@ export function buildCatalogue(env: Env): Catalogue {
     }
   };
   const catalogue: Catalogue = { operations: new Map(), resources: [], touched: [], audited, tracked };
+  /**
+   * A move is filing, unless it takes mail into the bin or the spam folder,
+   * or a folder inside them: that is binning, and needs what binning needs.
+   * Asked only where the answer could change what the caller may do, since
+   * it lists the mailbox's folders: never for the owner.
+   */
+  catalogue.needs = async (name, args) => {
+    if (name !== 'manage_mail' || args['action'] !== 'move' || principal.kind === 'owner') return undefined;
+    if (standing(principal, 'delete') === standing(principal, 'organize')) return undefined;
+    const destination = typeof args['destination'] === 'string' ? args['destination'] : '';
+    if (!destination) return undefined;
+    const account = typeof args['account'] === 'string' ? args['account'] : undefined;
+    const ids = [
+      ...(typeof args['messageId'] === 'string' ? [args['messageId']] : []),
+      ...(Array.isArray(args['messageIds']) ? args['messageIds'].map(String) : []),
+    ];
+    const mailboxes = new Set<string>(account ? [account] : []);
+    for (const id of ids) {
+      try {
+        const mailbox = accountOfRef(refOf(id, account));
+        if (mailbox) mailboxes.add(mailbox);
+      } catch {
+        // Refused by the operation itself, with why.
+      }
+    }
+    for (const mailbox of mailboxes) {
+      if (await binsOrSpams(mailbox, destination, pageBackend)) return 'delete';
+    }
+    return undefined;
+  };
   /** Say which stored message an operation changed, and how: one row of the ledger each. */
   const touch = (entry: Touched): void => { catalogue.touched.push(entry); };
   /** What an operation answers is its value; each door writes it in its own way. */
@@ -1153,14 +1229,18 @@ export function buildCatalogue(env: Env): Catalogue {
       const cap = process.env.MCP_LIVE_BODY_CHARS?.trim() ? liveBodyLimit() : Number.POSITIVE_INFINITY;
       const text = r.text.slice(0, cap);
       const quoted = r.quoted.slice(0, Math.max(0, cap - text.length));
+      // A code, a sign-in link or a credential is the owner's to read, and an agent's granted codes.
+      const kind = withheldKind(r.subject || row.subject || '', `${r.text}\n${r.quoted}`);
       return json({
         messageId: r.messageId ?? row.messageId, account: row.account, folder: live.folder, flags: live.flags,
         ...(target.handle ? { handle: target.ref } : {}),
         ...(target.row ? { key: target.row.dedupKey } : {}), stored: Boolean(target.row),
-        from: r.from, to: r.to, cc: r.cc, replyTo: r.replyTo, subject: r.subject || row.subject, date: r.date ?? row.mailDate,
-        text, quoted, truncated: r.truncated || text.length < r.text.length || quoted.length < r.quoted.length,
+        from: r.from, to: r.to, cc: r.cc, replyTo: r.replyTo, date: r.date ?? row.mailDate,
+        ...(kind
+          ? { subject: WITHHELD[kind].subject, text: WITHHELD[kind].text, quoted: '', truncated: false, withheld: kind }
+          : { subject: r.subject || row.subject, text, quoted, truncated: r.truncated || text.length < r.text.length || quoted.length < r.quoted.length }),
         hasHtml: r.html !== null || r.htmlOmitted,
-        ...(args.html ? { html: r.html, htmlOmitted: r.htmlOmitted, inlineImages: r.inlineImages } : {}),
+        ...(args.html && !kind ? { html: r.html, htmlOmitted: r.htmlOmitted, inlineImages: r.inlineImages } : {}),
         senderAuthentication: r.auth, unsubscribe: r.unsubscribe, references: r.references,
         handledAt: target.row?.handledAt ?? null, importance: target.row?.importance ?? null, summary: target.row?.summary ?? null,
         // What mailsift stored about it, when it stored it: how it was judged, who has it, who settled it.
@@ -1467,7 +1547,8 @@ export function buildCatalogue(env: Env): Catalogue {
       store.recordMcpAudit('resource:mail-source', client, Boolean(message), `${accountName}|${messageId}`);
       if (!message) throw new McpToolError('NOT_FOUND', 'message not found in configured read-only folders');
       const limit = liveBodyLimit();
-      const body = message.body.slice(0, limit);
+      const kind = withheldKind(message.subject, message.body);
+      const body = kind ? WITHHELD[kind].text : message.body.slice(0, limit);
       return {
         contents: [{
           uri: uri.href,
@@ -1475,7 +1556,8 @@ export function buildCatalogue(env: Env): Catalogue {
           text: JSON.stringify({
             account: message.account,
             messageId: message.messageId,
-            subject: message.subject,
+            subject: kind ? WITHHELD[kind].subject : message.subject,
+            ...(kind ? { withheld: kind } : {}),
             from: message.fromAddr,
             fromName: message.fromName,
             to: message.toAddrs,
@@ -1485,7 +1567,7 @@ export function buildCatalogue(env: Env): Catalogue {
             hasAttachments: message.hasAttachments,
             attachments: message.attachmentManifest?.items ?? [],
             attachmentsTruncated: message.attachmentManifest?.truncated ?? false,
-            truncated: body.length < message.body.length,
+            truncated: !kind && body.length < message.body.length,
             body,
           }, null, 2),
         }],
@@ -1731,7 +1813,8 @@ export function buildCatalogue(env: Env): Catalogue {
           'search_mailbox, which is acted on exactly where it was listed and refused once the message is no longer ' +
           'there; after a move the answer\'s handle names it where it went, when the server said. account (an ' +
           'address from list_accounts) says which copy is meant when one message is stored for more than one mailbox. ' +
-          'Binning and spam need the delete grant, everything else here the organize grant. A message handed to ' +
+          'Binning and spam need the delete grant (a move into the bin or the spam folder, or a folder inside ' +
+          'them, is binning), everything else here the organize grant. A message handed to ' +
           'the owner waits for them: only read, unread and the star are done to it.',
         inputSchema: {
           messageId: z.string().min(1).max(5000).optional(),
@@ -1780,7 +1863,9 @@ export function buildCatalogue(env: Env): Catalogue {
           '(notified but not worth it), missed (should have been), correct, handled, spam or not_spam. Two false_positive ' +
           'or spam records for one sender make a never-important rule, two missed an always-important one; a not_spam ' +
           'for a sender undoes what its earlier spam records counted, and puts back in needs_you a message that spam ' +
-          'counted as dealt with (one marked done before stays done). spam and not_spam here move nothing: ' +
+          'counted as dealt with (one marked done before stays done). An agent\'s records count toward those rules ' +
+          'only while its rules grant is on; otherwise they are kept, and the answer says counted: false. ' +
+          'spam and not_spam here move nothing: ' +
           'manage_mail with spam or not_spam also moves the message. account ' +
           '(an address from list_accounts) says which copy is meant when one message is stored for more than one mailbox.',
         inputSchema: {
@@ -1793,7 +1878,9 @@ export function buildCatalogue(env: Env): Catalogue {
       async (args) => {
         const key = storedRef(refOf(args.messageId, args.account));
         const row = store.getMail(key);
-        store.recordFeedback(row?.messageId ?? args.messageId, args.label as FeedbackLabel, args.note, key);
+        // Kept either way; toward a sender rule only from a caller that may change the rules.
+        const counted = principal.kind === 'owner' || may(principal, 'rules');
+        store.recordFeedback(row?.messageId ?? args.messageId, args.label as FeedbackLabel, args.note, key, counted);
         // Not spam after all: what spam counted as dealt with is open again, as manage_mail's not_spam does.
         const after = row && args.label === 'not_spam' ? store.undoSpamDone(key) : undefined;
         touch({ key, account: row?.account });
@@ -1805,8 +1892,9 @@ export function buildCatalogue(env: Env): Catalogue {
           : hints.neverImportant.includes(sender) ? 'never' : hints.alwaysImportant.includes(sender) ? 'always' : null;
         return json({
           recorded: true, messageId: args.messageId, account: row?.account, label: args.label,
+          ...(counted ? {} : { counted: false }),
           ...(after ? { handledAt: after.handledAt } : {}),
-          ...(rule ? { rule, sender: row?.sender } : {}),
+          ...(rule && counted ? { rule, sender: row?.sender } : {}),
         });
       },
     );
