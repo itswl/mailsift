@@ -18,17 +18,20 @@ const ACCOUNT: Account = {
 };
 const INBOX: Folder = { path: 'INBOX', rawPath: 'INBOX', flags: new Set(), isSpam: false, selectable: true };
 
-/** A folder holding `uids`, none of them in the lookback; UIDNEXT given only when `uidNext` is. */
-function folder(uids: number[], uidNext?: number): { client: ImapFlow; searches: unknown[]; fetched: () => number } {
+/** A folder holding `uids`, whose look back finds `recent` (nothing unless given; false is a refusal); UIDNEXT only when given. */
+function folder(
+  uids: number[], uidNext?: number, options: { recent?: number[] | false; last?: false } = {},
+): { client: ImapFlow; searches: unknown[]; fetched: () => number } {
   const searches: unknown[] = [];
   let fetches = 0;
   const client = {
     mailbox: { path: 'INBOX', uidValidity: 9n, ...(uidNext !== undefined ? { uidNext } : {}) },
     getMailboxLock: async () => ({ path: 'INBOX', release: () => undefined }),
+    // imapflow answers a search the server refused with false.
     search: async (query: Record<string, unknown>) => {
       searches.push(query);
-      if ('since' in query) return [];
-      if (query['uid'] === '*') return uids.length ? [Math.max(...uids)] : [];
+      if ('since' in query) return options.recent ?? [];
+      if (query['uid'] === '*') return options.last ?? (uids.length ? [Math.max(...uids)] : []);
       const from = Number(String(query['uid']).split(':')[0]);
       return uids.filter((uid) => uid >= from);
     },
@@ -59,6 +62,22 @@ describe('a folder with nothing new on its first check', () => {
   it('starts at 0 in an empty folder, so its first message is new', async () => {
     const { client } = folder([], 1);
     expect((await fetchNew(client, ACCOUNT, INBOX, undefined)).cursor).toEqual({ uidValidity: '9', lastUid: 0 });
+  });
+
+  it('makes no cursor when the server refused the search, so the next poll looks back again', async () => {
+    const { client } = folder([3, 17, 50], 51, { recent: false });
+    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow('refused to search INBOX');
+  });
+
+  it('makes no cursor when mail was found but the poll had nothing left to take it with', async () => {
+    const { client } = folder([3, 17, 50], 51, { recent: [50] });
+    const first = await fetchNew(client, ACCOUNT, INBOX, undefined, { remaining: 0 });
+    expect(first).toMatchObject({ messages: [], cursor: undefined });
+  });
+
+  it('fails rather than start at 0 when the folder will not say where it ends', async () => {
+    const { client } = folder([3, 17, 50], undefined, { last: false });
+    await expect(fetchNew(client, ACCOUNT, INBOX, undefined)).rejects.toThrow('refused to say where the folder ends');
   });
 
   it('keeps the cursor it was given when a later check finds nothing', async () => {

@@ -31,7 +31,7 @@ import { transferAllowanceMs } from '../smtp.js';
 
 // Getting a connection lives in connection.ts; these names are still offered from here.
 export {
-  connect, connectAttempts, connectingStopped, imapErrorText, isTransientConnectError, retryDelayMs, type ConnectOptions,
+  connect, connectAttempts, imapErrorText, isTransientConnectError, retryDelayMs, ShuttingDownError, type ConnectOptions,
 } from './connection.js';
 
 const log = getLogger('imap');
@@ -758,8 +758,10 @@ async function toMailMessage(
 async function newestUid(client: ImapFlow, mailbox: ImapFlow['mailbox']): Promise<number> {
   const next = typeof mailbox === 'object' ? Number(mailbox.uidNext ?? 0) : 0;
   if (Number.isSafeInteger(next) && next > 1) return next - 1;
-  const last = await client.search({ uid: '*' }, { uid: true }).catch(() => false as const);
-  return Array.isArray(last) && last.length ? Math.max(...last) : 0;
+  // Not answered, it is not taken for an empty folder (cursor 0 is what let old mail through): the check fails instead.
+  const last = await client.search({ uid: '*' }, { uid: true });
+  if (last === false) throw new Error('the server refused to say where the folder ends');
+  return last?.length ? Math.max(...last) : 0;
 }
 
 /** Fetch messages after the folder cursor and return the messages plus new cursor. */
@@ -769,7 +771,7 @@ export async function fetchNew(
   folder: Folder,
   cursor: FolderCursor | undefined,
   budget?: MessageBudget,
-): Promise<{ messages: MailMessage[]; cursor: FolderCursor; failures: FetchFailure[] }> {
+): Promise<{ messages: MailMessage[]; cursor: FolderCursor | undefined; failures: FetchFailure[] }> {
   // readOnly: this tool observes and does not modify mailbox state.
   const lock = await client.getMailboxLock(folder.path, { readOnly: true });
   try {
@@ -786,6 +788,8 @@ export async function fetchNew(
     const floor = fresh ? 0 : cursor.lastUid;
     const since = new Date(Date.now() - lookbackDays * 86_400_000);
     const found = await client.search(fresh ? { since } : { uid: `${floor + 1}:*` }, { uid: true });
+    // Refused, a first look back has said nothing: no cursor is made from it, and the next poll looks again.
+    if (found === false && fresh) throw new Error(`the server refused to search ${folder.path} for recent mail`);
     const foundUids = found || [];
 
     // `UID n:*` can include the last message as a fallback. Filter again here.
@@ -805,10 +809,13 @@ export async function fetchNew(
     const uids = selectFetchUids(foundUids, floor, limit);
     if (budget) budget.remaining -= uids.length;
     if (uids.length === 0) {
-      // Nothing in the lookback on first contact: the cursor starts at the folder's newest message, not at 0,
-      // or the next `UID 1:*` search would take the folder's oldest mail for new, a batch a poll, through its history.
-      const lastUid = fresh ? await newestUid(client, mailbox) : cursor.lastUid;
-      return { messages: [], cursor: { uidValidity, lastUid }, failures: [] };
+      if (!fresh) return { messages: [], cursor: { uidValidity, lastUid: cursor.lastUid }, failures: [] };
+      // Mail in the look back, and none of it taken (the poll's budget ran out meanwhile): no cursor, so the next
+      // poll looks back again instead of starting past mail never read.
+      if (foundUids.length > 0) return { messages: [], cursor: undefined, failures: [] };
+      // Nothing in the look back: the cursor starts at the folder's newest message, not at 0, or the next
+      // `UID 1:*` search would take the folder's oldest mail for new, a batch a poll, through its history.
+      return { messages: [], cursor: { uidValidity, lastUid: await newestUid(client, mailbox) }, failures: [] };
     }
 
     const messages: MailMessage[] = [];

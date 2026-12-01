@@ -9,10 +9,10 @@ import type { ImapFlow } from 'imapflow';
 import { IMPORTANCE_RANK, type Account, type Importance, type Rules, type WatchConfig } from '../config.js';
 import {
   connect,
-  connectingStopped,
   fetchNew,
   listFolders,
   sentFolderPath,
+  ShuttingDownError,
   targetFolders,
   type FetchFailure,
   type FolderCursor,
@@ -192,7 +192,7 @@ export class Watcher {
           const result = await fetchNew(client, account, folder, cursor, budget);
           messages.push(...result.messages);
           deadLetters.push(...result.failures);
-          cursors.push([account.username, folder.path, result.cursor.uidValidity, result.cursor.lastUid]);
+          if (result.cursor) cursors.push([account.username, folder.path, result.cursor.uidValidity, result.cursor.lastUid]);
         } catch (error) {
           failures.push(`${folder.path}: ${error}`);
           log.error(`[${account.name}/${folder.path}] fetch failed: ${error}`);
@@ -265,21 +265,17 @@ export class Watcher {
           for (const dead of result.deadLetters ?? []) {
             deadLetters.push({ ...dead, account: account.username });
           }
-          if (failures.length && connectingStopped()) {
-            log.info(`[${account.name}] cut off by the service stopping; not counted against the mailbox`);
-          } else {
-            const healthTask = failures.length
-              ? health.recordAccountFailure(this.state, this.sink, account, failures.join('; '))
-              : health.recordAccountSuccess(this.state, this.sink, account);
-            await healthTask.catch((e) => log.error(`Failed to send account health notice: ${e}`));
-          }
+          const healthTask = failures.length
+            ? health.recordAccountFailure(this.state, this.sink, account, failures.join('; '))
+            : health.recordAccountSuccess(this.state, this.sink, account);
+          await healthTask.catch((e) => log.error(`Failed to send account health notice: ${e}`));
         } catch (error) {
           stats.accountsFailed += 1;
           stats.failures.push(`${account.name}: ${error}`);
           metrics.addCounter('mailsift.accounts.processed', 1, { provider: account.provider, outcome: 'failure' });
-          // Hung up on by a stop (a restart for a setting saved, say), it says nothing about the mailbox:
-          // counted, two such in a row would send an outage alert, and a recovery after the start.
-          if (connectingStopped()) {
+          // Not connected because the service is stopping (a restart for a setting saved, say), it says nothing
+          // about the mailbox: counted, two such in a row would send an outage alert, and a recovery after the start.
+          if (error instanceof ShuttingDownError) {
             log.info(`[${account.name}] cut off by the service stopping; not counted against the mailbox: ${error}`);
             continue;
           }
@@ -923,7 +919,7 @@ export class Watcher {
       await this.commit(
         {
           messages: result.messages,
-          cursors: [[account.username, folder.path, result.cursor.uidValidity, result.cursor.lastUid]],
+          cursors: result.cursor ? [[account.username, folder.path, result.cursor.uidValidity, result.cursor.lastUid]] : [],
           deadLetters: result.failures.map((failure) => ({ ...failure, account: account.username })),
         },
         stats,

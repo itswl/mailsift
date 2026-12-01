@@ -1022,6 +1022,17 @@ describe('the reader\'s kept connection', () => {
     expect(openSessions()).toBe(1);
   });
 
+  it('does not answer a mailbox saved with another sign-in with the failure of the one before', async () => {
+    const quickly = { timing: { attemptMs: 200, hedgeAfterMs: 10, attempts: 3 } };
+    fake.server.connectPlan = [new Error('read ECONNRESET'), new Error('read ECONNRESET'), new Error('read ECONNRESET')];
+    await expect(withSession(ME, async () => 'read', quickly)).rejects.toThrow(/ECONNRESET/);
+    // Within moments the same mailbox is told the same, without another try; saved with another password, it is tried.
+    await expect(withSession(ME, async () => 'read', quickly)).rejects.toThrow(/ECONNRESET/);
+    expect(connects()).toBe(3);
+    await expect(withSession({ ...ME, password: 'corrected' }, async () => 'read', quickly)).resolves.toBe('read');
+    expect(connects()).toBe(4);
+  });
+
   it('does not lend a kept connection to the mailbox once it is saved with another server or sign-in', async () => {
     await withSession(ME, async () => undefined);
     // Another name keeps it.

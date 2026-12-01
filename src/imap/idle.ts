@@ -417,7 +417,7 @@ export class IdleSupervisor {
       return leaving.then(() => { if (!this.stopped && this.listeners.includes(listener)) listener.start(); });
     });
     if (drop.length || fresh.length) {
-      log.info(`IMAP IDLE: ${fresh.length} listener(s) started and ${drop.length} stopped for the mailboxes saved; ${keep.length} kept`);
+      log.info(`IMAP IDLE: ${fresh.length} listener(s) starting and ${drop.length} stopping for the mailboxes saved; ${keep.length} kept`);
     }
     return Promise.all(started).then(() => undefined);
   }

@@ -399,4 +399,39 @@ describe('IDLE supervisor', () => {
     expect(connect.mock.calls.map(([account]) => `${account.name}:${account.password}`)).toEqual(['slow:x', 'next:x', 'slow:changed']);
     await supervisor.stop();
   });
+
+  it('starts only the latest of changes saved while a mailbox is signing out, and nothing once stopped', async () => {
+    process.env.IMAP_IDLE_FOLDERS = 'INBOX';
+    const BOX: Account = { ...ACCOUNT, name: 'box', username: 'box@qq.com' };
+    const goodbyes: Array<() => void> = [];
+    const connect = vi.fn(async (account: Account) => {
+      const client = new FakeClient();
+      // Every listener of this mailbox takes its time to say goodbye.
+      client.logout = vi.fn(() => new Promise<void>((resolve) => { goodbyes.push(() => { client.close(); resolve(); }); }));
+      void account;
+      return client.asImapFlow();
+    });
+    const supervisor = new IdleSupervisor([BOX], vi.fn(), { connect, sleep: () => new Promise(() => undefined), debounceMs: 5 });
+    supervisor.start();
+    await settle();
+    // Changed, and changed again before the first listener has said goodbye.
+    void supervisor.reconcile([{ ...BOX, password: 'one' }]);
+    void supervisor.reconcile([{ ...BOX, password: 'two' }]);
+    await settle();
+    expect(connect).toHaveBeenCalledTimes(1);
+    goodbyes.shift()!();
+    await settle();
+    // The listener for the first change never started; only the latest signs in.
+    expect(connect.mock.calls.map(([account]) => account.password)).toEqual(['x', 'two']);
+    expect(supervisor.listeners.map((l) => l.account.password)).toEqual(['two']);
+
+    // Changed once more and stopped while the old one is still saying goodbye: nothing starts after.
+    void supervisor.reconcile([{ ...BOX, password: 'three' }]);
+    const stopped = supervisor.stop();
+    await settle();
+    for (const goodbye of goodbyes.splice(0)) goodbye();
+    await stopped;
+    await settle();
+    expect(connect.mock.calls.map(([account]) => account.password)).toEqual(['x', 'two']);
+  });
 });

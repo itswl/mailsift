@@ -389,7 +389,7 @@ describe('signing in to Gmail and Outlook', { timeout: 30_000 }, () => {
     expect(plain.answer.contentType).toContain('text/html');
   });
 
-  it('connects a mailbox signed in to again afresh, and checks it, while mail is being checked', async () => {
+  it('hands a mailbox signed in to again to the running service to connect afresh, though the list is unchanged', async () => {
     setServerMode('setup');
     const id = await gmailMailbox();
     // A fresh answer for each sign-in: a body is read once.

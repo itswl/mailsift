@@ -1103,6 +1103,10 @@ describe('searches, on connections of their own', () => {
     await search('invoice');
     await search('invoice');
     expect(fake.server.connects).toBe(1);
+    // Not for the mailbox saved since with another password: that search signs in afresh.
+    await searchMailbox({ ...ME, password: 'changed' }, { query: 'invoice', folder: 'INBOX' });
+    expect(fake.server.connects).toBe(2);
+    expect(ownConnections(ME.username)).toBe(1);
   });
 
   it('signs in in turn with the mailbox\'s other sign-ins', async () => {

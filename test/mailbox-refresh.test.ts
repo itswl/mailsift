@@ -22,7 +22,9 @@ function targets(): MailboxTargets & { log: string[]; checks: Map<string, () => 
     log,
     checks,
     setAccounts: (accounts) => { log.push(`poller ${accounts.map((a) => a.name).join(',')}`); },
-    listen: async (accounts) => { log.push(`listen ${accounts.map((a) => `${a.name}:${a.password}`).join(',')}`); },
+    listen: async (accounts, renew) => {
+      log.push(`listen ${accounts.map((a) => `${a.name}:${a.password}`).join(',')}${renew.size ? ` renew ${[...renew].join(',')}` : ''}`);
+    },
     forget: (username) => { log.push(`forget ${username}`); },
     poll: (accounts) => {
       const names = accounts.map((a) => `${a.name}:${a.password}`).join(',');
@@ -109,7 +111,7 @@ describe('a mailbox saved while the service runs', () => {
     const refresher = new MailboxRefresher([account('qq'), account('mail')], t);
     refresher.update([account('qq'), account('mail')], ['Mail@QQ.com']);
     await settle();
-    expect(t.log).toEqual(['forget mail@qq.com', 'poller qq,mail', 'listen qq:x,mail:x', 'check mail:x']);
+    expect(t.log).toEqual(['forget mail@qq.com', 'poller qq,mail', 'listen qq:x,mail:x renew mail@qq.com', 'check mail:x']);
     t.checks.get('mail:x')!();
     await refresher.settled();
   });

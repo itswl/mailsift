@@ -106,6 +106,11 @@ export class MailboxUnreachableError extends Error {
   override name = 'MailboxUnreachableError';
 }
 
+/** No connection was made because the service is stopping: it says nothing about the mailbox. */
+export class ShuttingDownError extends Error {
+  override name = 'ShuttingDownError';
+}
+
 function hangUp(client: ImapFlow): void {
   try {
     client.close();
@@ -133,11 +138,6 @@ export function stopConnecting(): void {
   for (const client of connecting) hangUp(client);
   connecting.clear();
   closeSessions();
-}
-
-/** Whether the service is stopping: a mailbox that fails now was most likely hung up on, not down. */
-export function connectingStopped(): boolean {
-  return stopped;
 }
 
 /** For a process that goes on after all, which in practice means a test. */
@@ -228,12 +228,12 @@ export async function connect(account: Account, options: ConnectOptions = {}): P
   // tokens it accepts a moment later, and one more try costs nothing.
   let refusedOnce = false;
   for (let tried = 1; tried <= maxAttempts; tried += 1) {
-    if (stopped) throw new Error('shutting down; no new mailbox connections');
+    if (stopped) throw new ShuttingDownError('shutting down; no new mailbox connections');
     let outOfTime = false;
     let client: ImapFlow | undefined;
     try {
       client = await inTurn(account.username, async () => {
-        if (stopped) throw new Error('shutting down; no new mailbox connections');
+        if (stopped) throw new ShuttingDownError('shutting down; no new mailbox connections');
         log.info(
           `Connecting ${account.name}${who} (${account.host}:${account.port}, auth=${account.auth}, attempt ${tried}/${maxAttempts})`,
         );
@@ -266,7 +266,9 @@ export async function connect(account: Account, options: ConnectOptions = {}): P
       const detail = outOfTime ? 'the mail server did not complete the sign-in in time | ETIMEDOUT' : imapErrorText(error);
       const transient = outOfTime || isTransientConnectError(error);
       const tokenRefused = !transient && needsOAuth(account) && !refusedOnce;
-      if (stopped || tried === maxAttempts || (!transient && !tokenRefused)) {
+      // Hung up on by a stop: the mailbox did nothing wrong.
+      if (stopped) throw new ShuttingDownError(detail, { cause: error });
+      if (tried === maxAttempts || (!transient && !tokenRefused)) {
         throw new Error(detail, { cause: error });
       }
       if (tokenRefused) refusedOnce = true;
@@ -449,7 +451,7 @@ interface Session {
 const sessions = new Map<string, Session>();
 const queues = new Map<string, Promise<unknown>>();
 /** The last failure to connect, per mailbox: the page asks for several things at once, and each would try again. */
-const failures = new Map<string, { at: number; error: Error }>();
+const failures = new Map<string, { at: number; error: Error; made: Account }>();
 const warmed = new Map<string, number>();
 
 function endSession(key: string, session: Session, polite: boolean): void {
@@ -559,14 +561,15 @@ async function onSession<T>(account: Account, work: (client: ImapFlow) => Promis
     // the mailbox could not be reached a moment ago, the second is told so
     // rather than made to wait through the same attempts again.
     const recent = failures.get(key);
-    if (recent && Date.now() - recent.at < FAILURE_MEMORY_MS) throw recent.error;
+    // Only for the mailbox as it was tried: one saved since with another password, say, is tried afresh.
+    if (recent && Date.now() - recent.at < FAILURE_MEMORY_MS && sameConnection(recent.made, account)) throw recent.error;
     try {
       const session: Session = { client: await connectInteractive(account, options.timing), made: account };
       failures.delete(key);
       sessions.set(key, session);
       return session;
     } catch (error) {
-      failures.set(key, { at: Date.now(), error: error instanceof Error ? error : new Error(String(error)) });
+      failures.set(key, { at: Date.now(), error: error instanceof Error ? error : new Error(String(error)), made: account });
       throw error;
     }
   };
@@ -621,7 +624,8 @@ const OWN_KEEP_MS = 15_000;
 interface OwnPool {
   /** Connections in use, being made or kept. */
   open: number;
-  kept: Array<{ client: ImapFlow; timer: NodeJS.Timeout }>;
+  /** Each with the mailbox as it was when the connection was made. */
+  kept: Array<{ client: ImapFlow; timer: NodeJS.Timeout; made: Account }>;
   waiting: Array<() => void>;
 }
 const ownPools = new Map<string, OwnPool>();
@@ -643,15 +647,17 @@ function wakeOne(pool: OwnPool): void {
 }
 
 /** A place among the mailbox's search connections: a kept one, or room to make one; waited for, unless given up on. */
-async function ownPlace(key: string, signal?: AbortSignal): Promise<ImapFlow | undefined> {
+async function ownPlace(key: string, account: Account, signal?: AbortSignal): Promise<ImapFlow | undefined> {
   const pool = ownPool(key);
   for (;;) {
     if (signal?.aborted) throw new Error('given up on before it began');
     while (pool.kept.length) {
       const kept = pool.kept.pop()!;
       clearTimeout(kept.timer);
-      if (kept.client.usable) return kept.client;
-      hangUp(kept.client);
+      if (kept.client.usable && sameConnection(kept.made, account)) return kept.client;
+      // Dead, or made for the mailbox before it was saved with another server or sign-in.
+      if (kept.client.usable) void kept.client.logout().catch(() => hangUp(kept.client));
+      else hangUp(kept.client);
       pool.open = Math.max(0, pool.open - 1);
     }
     if (pool.open < OWN_CONNECTIONS) { pool.open += 1; return undefined; }
@@ -664,7 +670,7 @@ async function ownPlace(key: string, signal?: AbortSignal): Promise<ImapFlow | u
 }
 
 /** A search connection given back: kept a few seconds for the next search when it is still good, closed otherwise. */
-function giveBack(key: string, client: ImapFlow, keep: boolean): void {
+function giveBack(key: string, client: ImapFlow, keep: boolean, made: Account): void {
   const pool = ownPool(key);
   if (keep && client.usable && !stopped) {
     const timer = setTimeout(() => {
@@ -674,7 +680,7 @@ function giveBack(key: string, client: ImapFlow, keep: boolean): void {
       wakeOne(pool);
     }, OWN_KEEP_MS);
     timer.unref();
-    pool.kept.push({ client, timer });
+    pool.kept.push({ client, timer, made });
   } else {
     if (client.usable) void client.logout().catch(() => hangUp(client));
     else hangUp(client);
@@ -719,7 +725,7 @@ export async function withOwnConnection<T>(
   const key = account.username;
   const { signal } = options;
   if (signal?.aborted) throw new Error('given up on before it began');
-  const keptOne = await ownPlace(key, signal);
+  const keptOne = await ownPlace(key, account, signal);
   let client: ImapFlow;
   try {
     client = keptOne ?? await connectInteractive(account, {}, { signal, spaced: true });
@@ -756,7 +762,7 @@ export async function withOwnConnection<T>(
     }
   } finally {
     signal?.removeEventListener('abort', stop);
-    giveBack(key, client, good && !signal?.aborted);
+    giveBack(key, client, good && !signal?.aborted, account);
   }
 }
 
