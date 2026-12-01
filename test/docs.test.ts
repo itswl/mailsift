@@ -84,8 +84,11 @@ describe('the agents, as the documents name them', () => {
     expect(agentsProse).toContain('When an agent calls an operation whose grant stands on Ask me, nothing is done.');
     expect(mcp).toContain('One on Ask me does not run: it is kept as a proposal');
     expect(skill).toContain('That is the answer: do not call it again, do not try another way round');
-    // Codes are left out of what an agent is shown without the grant, and the documents do not promise more than that.
-    expect(agentsProse).toContain('the `codes` grant does not reach into the text of a message');
+    // Without the grant, a code is kept from an agent in the record, in a subject and in the message itself, and is not quoted or forwarded.
+    expect(agentsProse).toContain('in place of its subject and text a line saying what kind of message it is');
+    expect(agentsProse).toContain('quoting or forwarding it is refused with `NOT_GRANTED`');
+    expect(mcp).toContain('quoting or forwarding one is refused with `NOT_GRANTED`');
+    expect(skill).toContain('refuse to quote or forward it (`NOT_GRANTED`)');
   });
 });
 
@@ -114,7 +117,7 @@ describe('docs/web-view.md', () => {
     expect(web).toContain('The list is kept by this browser alone');
     // Signing out leaves it in the browser's storage, and the page says so rather than promising it is cleared.
     expect(web).not.toContain('signing out clears it');
-    expect(web).toContain('Drafts, the senders whose images always load, the appearance and the language are kept in the browser\'s storage');
+    expect(web).toContain('Drafts and the senders whose images always load are kept in the browser\'s storage until they are sent, discarded or changed, or you sign out');
   });
 });
 

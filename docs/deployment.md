@@ -273,9 +273,9 @@ An upgrade from 0.3 needs nothing more. 0.3 had three API tokens instead of agen
 | write (`MCP_WRITE_TOKEN`) | `operator` | everything about mail, on (an operator) |
 | admin (`MCP_ADMIN_TOKEN`) | `admin` | an operator's grants, and `settings` |
 
-The log says which were carried over, and each agent's note says where it came from. A name that is already taken gets `-2`. Each token is carried over once, by its digest: an agent you later revoke, remove or give a new token is not made again from it. From then on they are agents like any other, to be moved and revoked under Agents. What 0.3's admin token could do besides the settings (make tokens, change the password, end browser sessions) is the owner's alone now (see [The leash](agent-model.md#the-leash)).
+The log says which were carried over, and each agent's note says where it came from. A name that is already taken gets `-2`. Each token is carried over once, by its digest: an agent you later revoke, remove or give a new token is not made again from it. From then on they are agents like any other, to be moved and revoked under Agents. What 0.3's admin token could do besides the settings (make tokens, change the password, end browser sessions) is the owner's alone now, and so are the settings that decide who reaches mailsift and where what it holds goes: `admin` reads them, and changes the rest (see [The leash](agent-model.md#the-leash)).
 
-The tokens themselves stay in the stored settings, where nothing reads them any more, so that a server rolled back to 0.3 finds the tokens its clients hold. Agents made after the upgrade, and anything they were granted, do not exist for 0.3.
+The tokens themselves stay in the stored settings, where nothing reads them any more, so that a server rolled back to 0.3 finds the tokens its clients hold. Revoking one of these agents, or giving it a new token, removes its token from the stored settings too, so a rollback does not bring back a token you took away. A token set in the environment (`MCP_TOKEN` and the others in the compose file) is the environment's: remove it there. Agents made after the upgrade, and anything they were granted, do not exist for 0.3.
 
 ## Building the image from source
 

@@ -33,7 +33,7 @@ Settings → Mailboxes lists the mailboxes, each marked Checked, Switched off, N
 
 **Test connection** signs in once and says how many folders it found. A saved password is never shown again: leave the field empty to keep it. **Remove this mailbox** stops checking it and forgets its password or OAuth record; mail on the server is not touched.
 
-Two fields of a mailbox are not in the page's form: whether its IMAP connection is TLS from the first byte (`ssl`, on unless set off, for a server whose port starts in plain text), and the **Authentication-Results server ID** (`authservId`, see [Reading a message](web-view.md#reading-a-message)). `manage_mailbox` sets them, for an agent granted `settings`; a save from the page keeps what is stored for both.
+Under **More options** the form also has **Use SSL/TLS**, whether the IMAP connection is TLS from the first byte (`ssl`, on unless set off, for a server whose port starts in plain text), and the **Authentication-Results server ID** (`authservId`, see [Reading a message](web-view.md#reading-a-message)). An agent granted `settings` sets them with `manage_mailbox`; one that changes where a mailbox connects (its provider, address, server, port or SSL) must give its password with the change, so a stored password is never sent to a server it was not given for.
 
 ## Forwarding between mailboxes
 
@@ -197,14 +197,16 @@ The agents themselves (who they are, their tokens and what each is granted) are 
 - **First look (seconds)** (`AGENT_HOLD_SECONDS`, default `120`, from `0` to `900`) is how long agents have with mail that would be notified before you are told (see [The first look](agent-model.md#the-first-look)). Nothing is held unless an agent that may take mail is at work, and a verification code or a sign-in link is never held. `0` tells you at once.
 - **An agent may keep a message for (minutes)** (`AGENT_TAKEN_MINUTES`, default `30`, from `5` to `240`): a message an agent took and has not settled or handed over by then is given back, and you are told of it then.
 
-The Agents page edits the first two, under **Instructions for agents** and **First look**, which offers Off and 30 seconds to 10 minutes. The third has no control there, and the Settings list leaves the section out; the page shows all three at `#/settings/agents`, and an agent granted `settings` can set any of them with `update_settings`.
+The Agents page edits all three, under **Instructions for agents**, **First look** (Off, or 30 seconds to 10 minutes) and **A message an agent takes** (5 minutes to 4 hours). They are yours alone: an agent granted `settings` reads them and cannot change them, since they are how far agents go.
 
 ## Access
 
 Settings → Access holds no tokens: each agent has its own, made under Agents. What it has is under More options:
 
-- **Requests per agent per minute** (`MCP_RATE_LIMIT_PER_MINUTE`, default `120`): a budget for every call that carries a token, on `/mcp` and under `/v1`, counted per address the calls come from, so agents on one machine share it. The page has ten times as much, apart.
+- **Requests per agent per minute** (`MCP_RATE_LIMIT_PER_MINUTE`, default `120`): each agent's budget, on `/mcp` and under `/v1`, counted by the agent its token names wherever it calls from, so agents on one machine each have their own. One address may send ten times as much over all its tokens, and a token that names no agent has 30 tries a minute per address. The page has ten times as much, apart.
 - **Trust the proxy's client address** (`TRUSTED_PROXY`): see [Behind a reverse proxy](web-view.md#behind-a-reverse-proxy).
 - **Secure cookies** (`WEB_COOKIE_SECURE`): see [How the page is protected](web-view.md#how-the-page-is-protected).
 
-A database from 0.3 still holds the read, write and admin tokens among its stored settings. Nothing reads them there any more: each was carried over once as an agent (see [Upgrading](deployment.md#upgrading)), and they are kept so that a server rolled back to 0.3 finds the tokens its clients hold.
+A database from 0.3 still holds the read, write and admin tokens among its stored settings. Nothing reads them there any more: each was carried over once as an agent (see [Upgrading](deployment.md#upgrading)), and they are kept so that a server rolled back to 0.3 finds the tokens its clients hold, until the agent one became is revoked or given a new token.
+
+Some settings are yours alone, whatever an agent is granted: the Agents and Access sections, the Gmail and Outlook sign-in apps, the model's and the decision model's addresses and keys, where notifications, the heartbeat and metrics go with their secrets, and the three switches that keep codes, credentials and identifiers from the model (**Judge codes and sign-in links locally**, **Treat mail carrying keys or tokens as sensitive**, **Redact identifiers before the model sees them**). An agent granted `settings` reads them, marked `ownerOnly`, and a save that names one is refused. The reason is the same as for the leash: they decide how far agents go and where what mailsift holds is sent (see [The leash](agent-model.md#the-leash)).

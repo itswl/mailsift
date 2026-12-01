@@ -50,7 +50,7 @@ docker compose exec mailsift node dist/src/main.js agent hermes --forget        
 
 `agent <name>` prints the token alone on the first line of its output, so a script can take it, and what it was granted on the lines after. Run for a name that exists, it gives that agent a new token and leaves its grants as they were, unless `--role` says otherwise; a revoked agent is put back to work that way. This is how the first agent is made on a server nobody has opened in a browser, and how an agent is stopped when the page cannot be reached. Without Docker, run `node dist/src/main.js agent …` from the application directory, as the service's user.
 
-**Revoke** on the agent's page, or `--revoke`, takes the token away: the agent is refused from its next call. What it had taken is given back, and you are told then of anything that its taking had kept from you; what it was still asking for is withdrawn. What it did stays on the record. A revoked agent can be put back to work with a new token, or removed from the list (**Remove from the list**, `--forget`); its rows in the ledger stay, under its name.
+**Revoke** on the agent's page, or `--revoke`, takes the token away: the agent is refused from its next call. What it had taken is given back, and you are told then of anything that its taking had kept from you; what it was still asking for is withdrawn. What it did stays on the record. An agent carried over from a 0.3 token takes that token with it: revoked, or given a new token, the copy 0.3 kept in the stored settings is removed too, so a server rolled back to 0.3 does not answer to it (one set in the environment is removed there; see [Deployment](deployment.md#upgrading-from-03)). A revoked agent can be put back to work with a new token, or removed from the list (**Remove from the list**, `--forget`); its rows in the ledger stay, under its name.
 
 Agents are kept in the state database beside the mail, not in the settings, so a change to one needs no restart: a new token, a revoked one or a moved grant holds from the agent's next call.
 
@@ -58,7 +58,7 @@ Agents are kept in the state database beside the mail, not in the settings, so a
 
 An agent reaches mailsift through three doors, all on the page's own address: MCP at `/mcp`, HTTP under `/v1`, and the command line, which is a client of `/v1`. Behind them is one catalogue of operations and one gate, which checks every call against what the caller is granted, so no door can do more than another. The token goes with every call as a bearer credential, `Authorization: Bearer <token>`, and like the administrator password it is accepted only over HTTPS or at a localhost address (see [Deployment](deployment.md#reaching-it-from-another-computer)). The examples use `https://mail.example.com`; on the server itself, or through an SSH tunnel, it is `http://127.0.0.1:8410`.
 
-Calls with a token share a budget of requests a minute (Settings → Access → More options → **Requests per agent per minute**, `MCP_RATE_LIMIT_PER_MINUTE`, default 120), counted per address they come from; the page has a budget of its own.
+Each agent has a budget of requests a minute (Settings → Access → More options → **Requests per agent per minute**, `MCP_RATE_LIMIT_PER_MINUTE`, default 120), counted by its token wherever it calls from, so two agents on one machine do not share one, and one agent does not get two by calling from two places. One address may send ten times that over all the tokens it presents; a token that names no agent (or none at all, on `/mcp`) has 30 tries a minute per address, so a token is not guessed quickly. The page has a budget of its own. A call over budget is answered `429`, with `retry-after`.
 
 ### MCP
 
@@ -111,15 +111,17 @@ Everything an agent can change is one of eight grants, and each grant stands on 
 | Grant | In the page | What it lets an agent do | Operations |
 | --- | --- | --- | --- |
 | `triage` | Work the queue | Take a message, settle it or put it back, put it off until later, correct a judgement, retry a message that could not be read. | `take_mail`, `release_mail`, `mark_handled`, `snooze`, `record_feedback`, `retry_dead_letter` |
-| `organize` | Tidy the mailbox | Mark read and unread, star, archive, move, bring back to the inbox: everything that one more call puts back. | `manage_mail` with `mark_read`, `mark_unread`, `star`, `unstar`, `archive`, `inbox`, `move` |
-| `delete` | Bin and spam | Bin a message, or mark it as spam or not spam, which teaches the triage. | `manage_mail` with `trash`, `spam`, `not_spam` |
+| `organize` | Tidy the mailbox | Mark read and unread, star, archive, move to a folder, bring back to the inbox: everything that one more call puts back. | `manage_mail` with `mark_read`, `mark_unread`, `star`, `unstar`, `archive`, `inbox`, `move` |
+| `delete` | Bin and spam | Bin a message, or mark it as spam or not spam; a move into the bin or the spam folder, or a folder inside them, is binning too. | `manage_mail` with `trash`, `spam`, `not_spam`, and `move` into the bin or spam |
 | `send` | Send mail | Send mail in your name: answer, forward, write a new message; change a mailbox's signature. | `send_mail`, `set_signature` |
 | `escalate` | Hand to you | Hand a message to you: you are told at once, with its reason. | `hand_to_owner` |
-| `rules` | Change rules | Change the rules that decide mail without a model: senders always or never important, the keywords, what the model is told about you. | `set_triage_rules` |
-| `settings` | Change settings | Read and change settings: mailboxes, notifications, the model, the devices that are told. Never the agents, their grants or your password. | `get_settings`, `update_settings`, `manage_mailbox`, `test_notifications`, `test_model`, `remove_push_device` |
-| `codes` | See codes | See verification codes in what mailsift stored (see [Reading, and codes](#reading-and-codes)). | none of its own: it changes what answers show |
+| `rules` | Change rules | Change the rules that decide mail without a model: senders always or never important, the keywords, what the model is told about you. Its judgements of senders (spam, not worth it, missed) count toward a sender rule only while this is On. | `set_triage_rules` |
+| `settings` | Change settings | Read and change settings: how mail is checked, judged, digested and kept, the mailboxes, the devices that are told. Never the agents, their grants or your password, nor the settings that are yours alone (see [The leash](#the-leash)). | `get_settings`, `update_settings`, `manage_mailbox`, `test_notifications`, `test_model`, `remove_push_device` |
+| `codes` | See codes | See verification codes, sign-in links and credentials: in what mailsift stored and in the messages themselves; quote or forward such a message (see [Reading, and codes](#reading-and-codes)). | none of its own: it changes what answers show |
 
-`codes` has no middle rung: there is nothing to carry out later about having seen a code, so it is either off or on. An operation that only reads and needs a grant (`get_settings`) runs on Ask me as it does on On, for the same reason. `manage_mail` needs `organize` or `delete` by what it is asked to do; `list_operations` shows it under both.
+`codes` has no middle rung: there is nothing to carry out later about having seen a code, so it is either off or on. An operation that only reads and needs a grant (`get_settings`) runs on Ask me as it does on On, for the same reason. `manage_mail` needs `organize` or `delete` by what it is asked to do; `list_operations` shows it under both. For a `move`, where the folder is decides: mailsift asks the mailbox what its folders are, and a move it cannot place, because the mailbox did not answer, is taken for binning.
+
+`record_feedback` needs `triage`, and an agent's judgement is always kept, but two judgements of one sender make a standing rule (never important, or always), so they count toward one only from you or from an agent whose `rules` stands On; the answer says `counted: false` otherwise. The same holds for the spam and not-spam an agent records by moving mail.
 
 A role is a way of writing all eight at once, said when the agent is made or with **Set all as…** on its page:
 
@@ -138,7 +140,14 @@ What an agent is granted is told to it by `whoami`, with what each grant means a
 
 Reading needs no grant. A token that is still good reads everything mailsift stored and judged, the mailbox itself live, the attachments, the health of the service and the record of what was done, because reading the mail is what an agent is for. Give a token only to a program you would let read your mail.
 
-The one thing an answer leaves out is a verification code. mailsift keeps the code it extracted from a message (the page's code lane shows it to you), and every answer to an agent leaves that field (`verificationCode`) out unless the agent is granted `codes`; `overview` lists the fresh codes only to you and to such an agent. A record still says that a code arrived. Reading the message itself, with `read_message` or the `mailsift://imap/...` resource, reads it as the mailbox has it, code included, as it does for you: the `codes` grant does not reach into the text of a message, so a code in the text is kept from an agent only by the agent's own rules (the skill tells it to read a message for its code only when you ask for that code).
+What an answer leaves out is what lets someone sign in as you: a verification code, a sign-in or password-reset link, a credential. Unless an agent is granted `codes`:
+
+- every answer leaves out the code mailsift extracted (`verificationCode`), which the page's code lane shows to you, and `overview` lists the fresh codes only to you and to such an agent; a record still says that a code arrived;
+- a code a sender put in the subject itself ("482913 is your code") is put out of sight there (`•••••• is your code`), wherever a subject is shown;
+- reading such a message itself, with `read_message` or the `mailsift://imap/...` resource, gives who sent it, when, its flags and the stored record, and in place of its subject and text a line saying what kind of message it is (`withheld` is `code`, `link` or `secret`);
+- quoting or forwarding it is refused with `NOT_GRANTED`: `prepare_reply`, `prepare_forward`, and `send_mail` with `replyTo` or `forward`. Leave it to you, or hand it to you.
+
+You see all of it, as before. An agent granted `codes` reads such mail as you do.
 
 ## The leash
 
@@ -147,6 +156,7 @@ Some things are yours alone, whatever an agent is granted. No grant names them, 
 - **Who the agents are and how far each may go**: making an agent, giving it a new token, revoking it, removing it, moving its grants, changing its note and its wake address, and sending it a test wake (`list_agents`, `make_agent`, `revoke_agent`, `forget_agent`, `set_grants`, `update_agent`, `test_wake`).
 - **Your word on what agents ask for** (`decide_proposal`). An agent can take back a proposal of its own (`withdraw_proposal`), and nothing more.
 - **Finishing first-run setup** (`finish_setup`).
+- **The settings that decide who reaches mailsift and where what it holds goes.** An agent granted `settings` reads them and is refused a change: the Agents section (the instructions, the first look, how long an agent may keep a message), Access (the request budget, the proxy, cookies), the Gmail and Outlook sign-in apps, the model's and the decision model's addresses and keys, where notifications go (the Feishu and webhook addresses, their secrets, the heartbeat) and where metrics go, and the three switches that keep codes, credentials and identifiers from the model. `get_settings` marks each with `ownerOnly`. Nor does a mailbox's stored password go anywhere new: an agent that changes a mailbox's provider, address, server, port or SSL must give the password with the change.
 - **What belongs to the browser you are using**: its notifications (`push_state`, `subscribe_push`, `unsubscribe_push`, `test_push`) and the page's own assistant (`ask_mail`, `draft_reply`). An agent is itself the model that would answer a question or write a draft, and reads the mail with the tools.
 - **The administrator password and the browser sessions**. They are not operations at all: the page signs in, changes the password and ends other sessions through addresses of their own under `/auth`, which take the password or a signed-in browser's session, never a token.
 
@@ -156,15 +166,15 @@ The reason is the same for all of them. You correct an agent by moving a grant d
 
 When an agent calls an operation whose grant stands on Ask me, nothing is done. The call is kept as a proposal: the operation, the arguments exactly as given, the message it is about, and the agent's reason. The agent is answered at once with `applied: false`, the proposal's id and a note saying that it waits for you. Until you decide, nothing has changed anywhere.
 
-You see what waits in the inbox, under **Waiting for your word**, beside the message it is about in the reader, and on the agent's page:
+You see what waits in the inbox, under **Waiting for your word**, beside the message it is about in the reader, and on the agent's page. Each card says everything you would be saying yes to: for a letter, To, Cc and Bcc, the mailbox it leaves from, its subject, its files by name and size, and whether the original is quoted or its files go along; for an action on several messages, which ones; for a change of settings, rules, a signature or a mailbox, the values, with a secret shown only as one:
 
-- **Do it** (for a letter, **Send it**) carries it out now, exactly as asked, as the agent that asked: every check the operation makes runs then, against the mailbox as it is at that moment, so a proposal about a message that has since moved fails as the call would have, and says why. In the ledger the act is the agent's, marked as approved by you.
-- **Edit first**, for a letter, opens it in the composer with what the agent wrote. What you send is your own act, in your own name, and the proposal is recorded as approved with your changes. (`decide_proposal` takes `changes` for any proposal; the page offers it for letters.)
+- **Do it** (for a letter, **Send it**) carries it out now, exactly as asked, as the agent that asked: every check the operation makes runs then, against the mailbox as it is at that moment, so a proposal about a message that has since moved fails as the call would have, and says why. In the ledger the act is the agent's, marked as approved by you; an act that writes its own line (taking a message, handing one over) has your yes written beside it.
+- **Edit first**, for a letter, opens it in the composer with what the agent wrote, its files included, each of which you can take off. What you send is your own act, in your own name, and the proposal is recorded as approved with your changes. (`decide_proposal` takes `changes` for any proposal; the page offers it for letters.)
 - **No** turns it down; you can say why in a line, which the agent is told.
 
 The agent learns what became of each proposal from `list_work`, which gives every decision once, with your note: approved, rejected, failed (with the error), or expired. A rejection with a note is you telling the agent how to work, and the skill tells it so. A proposal that failed when you approved it can be approved again or turned down.
 
-A proposal nobody decides is dropped after a week (`expired`). The same call asked again while the first still waits is the same proposal, not a second one, so a model that repeats itself does not fill your inbox; one agent can have at most 200 waiting, and a proposal holds at most 3 MiB of arguments (a letter with files of its own). An agent can withdraw one of its own that still waits; a revoked agent's proposals, waiting or failed, are withdrawn with its token.
+A proposal nobody decides is dropped after a week (`expired`). The same call asked again while the first still waits is the same proposal, not a second one, so a model that repeats itself does not fill your inbox. One agent can have at most 200 waiting, together at most 32 MiB, and can file at most 500 in a day, whatever became of them; one proposal holds at most 3 MiB of arguments (a letter with files of its own). An agent can withdraw one of its own that still waits; a revoked agent's proposals, waiting or failed, are withdrawn with its token. A proposal turned down, withdrawn or expired keeps what it asked for and not what it carried: a long text is cut, and a file is kept by its name.
 
 ## The first look
 
@@ -175,7 +185,7 @@ mailsift judges each message and tells you of the ones that matter. While an age
 - hand it to you (`hand_to_owner`, with its reason): you are told at once, in the agent's words, without waiting for the hold to end;
 - or do nothing, and you are told when the hold ends, exactly as if there were no agent.
 
-Two things keep the hold from costing you anything. Nothing is held unless an agent that may take mail is at work: one whose token is good and whose `triage` grant is On, and that has called mailsift in the last ten minutes or has a wake address whose last wake did not fail. And a verification code or a sign-in link is never held: it is worth something for minutes. Only mail that would be notified is held; the rest goes to the digest as before.
+Two things keep the hold from costing you anything. Nothing is held unless an agent that may take mail is at work: one whose token is good and whose `triage` grant is On, and that has asked for work (`list_work`) in the last ten minutes or has a wake address whose last wake did not fail. An agent that only reads is not at work. And a verification code or a sign-in link is never held: it is worth something for minutes. Only mail that would be notified is held; the rest goes to the digest as before.
 
 The message is in your inbox all the while, marked "First look · tells you in …", and the reader says that an agent has the first look. You can act on it like on any other: what you do is done, and nobody is waiting to be told any more.
 
@@ -194,7 +204,7 @@ What you are told, and when:
 | You revoke the agent, or move its `triage` grant off On | At once, for each message it had taken. |
 | You deal with it first: mark it done, file it away, answer it | Never: it is dealt with. |
 | You put it off | At the time you chose, with the reminder. |
-| You press **Take it over** in the reader, for a message an agent took | At once: the message is nobody's again, and the notification it was owed goes out. |
+| You press **Take it over** in the reader, for a message an agent took | Never: it is yours, and in front of you. |
 
 Whatever an agent keeps from you, it keeps only while it has the message. An agent that stops (a crash, a spent quota, a session cut short) cannot hold mail for good: the clock that ends holds looks every few seconds, gives back what was kept too long, and tells you then. While one agent has a message, another cannot take it, settle it, put it off or file it away until the first agent's time is up.
 
@@ -202,9 +212,9 @@ Whatever an agent keeps from you, it keeps only while it has the message. An age
 
 `hand_to_owner` is the one way an agent interrupts you on purpose. It needs the `escalate` grant and a reason of 3 to 500 characters, in which the agent says what it found and what you have to do. The message goes to the top of your inbox under **Handed to you**, with the reason above its summary, whatever it was judged; one put off until later, or marked done, comes back.
 
-You are told at once, wherever you are told of mail. The notification says who handed it over and why ("Handed to you by hermes: …"), and is sent at least as a warning, whatever the message was judged: Feishu and the webhook take it as they take any notification, under their own thresholds, and every device with notifications on is told of it, whatever level it chose. With `tell: false` the message is handed over without a notification: it needs a person, and not now, and waits in the inbox for your next look.
+You are told at once, wherever you are told of mail. The notification says who handed it over and why ("Handed to you by hermes: …"), and is sent at least as a warning, whatever the message was judged: Feishu and the webhook take it as they take any notification, under their own thresholds, and every device with notifications on is told of it, whatever level it chose. With `tell: false` the message is handed over without a notification of its own: it needs a person, and not now, and waits in the inbox for your next look. One you were to be told of anyway (held for the first look, or while the agent had it) is told now, as it was judged: handing over never silences a notification.
 
-From then on the message waits for you. An agent that tries to take it, mark it done, put it off or file it away is refused with `ACTION_REFUSED`; it may still mark it read or unread and star it. The reader says who handed it over and shows the reason.
+From then on the message waits for you. An agent that tries to take it, mark it done (with `mark_handled`, or `record_feedback` saying `handled`), put it off, file it away, answer it or forward it is refused with `ACTION_REFUSED`; it may still mark it read or unread and star it. The same holds for a message another agent took, until that agent's time is up. The reader says who handed it over and shows the reason.
 
 ## Waking an agent
 
@@ -235,7 +245,7 @@ Every change made through an operation leaves a row in the ledger, whoever made 
 - `refused`: the agent is not granted it.
 - `failed`: it was tried and did not work.
 
-An act carried out from a proposal you approved is the agent's, with the proposal's id and who approved it; one you changed first is yours. A row never holds the text of a message or who a letter went to: the letter itself is kept with its conversation, as your own mail is.
+An act carried out from a proposal you approved is the agent's, with the proposal's id and who approved it; one you changed first is yours. Where the act writes its own line (taking a message, handing it over), your yes is a line of its own beside it (`decide_proposal`). A row never holds the text of a message or who a letter went to: the letter itself is kept with its conversation, as your own mail is.
 
 Any write takes an optional `reason`, up to 500 characters: why, in the caller's own words. You read it beside what was done, in Activity, under the message in the reader ("What happened"), and on the agent's page; the reason an agent gives when it settles a message is also shown under the message in the lists. Reads are not in the ledger. They are in the access audit, which records every call under the caller's name (`list_audit`, `observability`), as before.
 
