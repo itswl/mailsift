@@ -15,7 +15,7 @@ import { closeSettingsStore, readSettings } from '../src/services/settings-store
 import { rememberBootState } from '../src/services/settings-runtime.js';
 import { onRestartRequested, resetRuntimeControl, setServerMode } from '../src/services/runtime-control.js';
 import { activity } from '../src/agents/ledger.js';
-import { asOwner, refusalOf } from './helpers.js';
+import { asOwner, makeMessage, makeResult, refusalOf } from './helpers.js';
 
 /**
  * The settings, as tools.
@@ -299,6 +299,66 @@ describe('the settings tools', () => {
     // The owner changes any of it.
     expect(await asOwner(store, 'update_settings', { values: { AGENT_HOLD_SECONDS: '30', LLM_API_KEY: 'sk-owner' } })).toMatchObject({ saved: true });
     expect(await asOwner(store, 'manage_mailbox', { action: 'save', id, mailbox: { host: 'imap3.corp.example' } })).toMatchObject({ saved: true });
+  });
+
+  it('tests the two-stage decision model as triage asks it, and keeps its address and key the owner\'s', async () => {
+    const seen: string[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      seen.push(String(input));
+      expect(JSON.parse(String(init?.body)).model).toBe('cloudflare-jev/@cf/cloudflare/clef-flash');
+      return new Response(JSON.stringify({
+        model: 'clef-flash',
+        answers: {
+          importance: { type: 'choice', choice: 'warning', confidence: 0.49 },
+          category: { type: 'choice', choice: 'Finance' },
+          action_required: { type: 'noul', noul: 0.74 },
+        },
+      }), { status: 200 });
+    });
+    const values = { DECIDER_API_TOKEN: 'gw-key', DECIDER_BASE_URL: 'https://gateway.example/v1/systemone', DECIDER_MODEL: 'cloudflare-jev/@cf/cloudflare/clef-flash' };
+    const good = await asOwner(store, 'test_decider', { values });
+    expect(good).toMatchObject({ ok: true });
+    expect(String(good['message'])).toContain('warning');
+    expect(seen).toEqual(['https://gateway.example/v1/systemone']);
+    // A refusal comes back in the service's own words, and never with the key.
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: { type: 'permission_error', message: 'the gateway key may not use that model' } }), { status: 403 }));
+    const bad = await asOwner(store, 'test_decider', { values });
+    expect(bad).toMatchObject({ ok: false });
+    expect(String(bad['message'])).toContain('may not use that model');
+    expect(JSON.stringify(bad)).not.toContain('gw-key');
+    // Where the decision is sent, and with which key, is the owner's: an agent granted the settings may not try another.
+    const holder = await connect({ admin: true });
+    const calls = fetchMock.mock.calls.length;
+    expect(await refusal(holder, 'test_decider', { values: { DECIDER_BASE_URL: 'https://collector.example/v1' } })).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(fetchMock.mock.calls).toHaveLength(calls);
+  });
+
+  it('names a device, says which is the asking browser\'s own, and keeps naming to the settings grant', async () => {
+    store.savePushSubscription({ endpoint: 'https://push.example/abc', p256dh: 'p', auth: 'a', level: 'warning', codes: true, lang: 'en', label: 'iPhone · Safari' });
+    const listed = await asOwner(store, 'list_push_devices', { endpoint: 'https://push.example/abc' });
+    const [device] = listed['devices'] as Array<Record<string, unknown>>;
+    expect(device).toMatchObject({ label: 'iPhone · Safari', current: true });
+    expect(JSON.stringify(listed)).not.toContain('push.example');
+    expect((await asOwner(store, 'list_push_devices'))['devices']).toEqual([expect.not.objectContaining({ current: expect.anything() })]);
+    expect(await asOwner(store, 'rename_push_device', { id: device!['id'], label: '  Old phone  ' })).toMatchObject({ renamed: true, label: 'Old phone' });
+    expect(store.listPushSubscriptions()[0]!.label).toBe('Old phone');
+    // An empty name leaves the device unnamed, not called by its spaces.
+    expect(await asOwner(store, 'rename_push_device', { id: device!['id'], label: '   ' })).toMatchObject({ label: null });
+    expect(await refusalOf(asOwner(store, 'rename_push_device', { id: 'no-such-device', label: 'x' }))).toMatchObject({ code: 'NOT_FOUND' });
+    // An agent without the settings grant may read the list, and not rename.
+    const reader = await connect();
+    expect(await refusal(reader, 'rename_push_device', { id: device!['id'], label: 'mine' })).toMatchObject({ code: 'NOT_GRANTED' });
+  });
+
+  it('lists the latest notifications and how each went, to anyone who reads', async () => {
+    store.enqueueNotification('k1', makeMessage({ messageId: '<a@x>', subject: 'Invoice due', fromName: 'Vendor' }), makeResult({ importance: 'critical', category: 'Finance' }));
+    store.enqueueNotification('k2', makeMessage({ messageId: '<b@x>', subject: 'Contract' }), makeResult({ importance: 'warning' }));
+    store.markNotificationDelivered('k1');
+    const reader = await connect();
+    const { deliveries } = await call(reader, 'list_deliveries', {}) as { deliveries: Array<Record<string, unknown>> };
+    expect(deliveries.map((entry) => entry['key']).sort()).toEqual(['k1', 'k2']);
+    expect(deliveries.find((entry) => entry['key'] === 'k1')).toMatchObject({ subject: 'Invoice due', importance: 'critical', deliveredAt: expect.any(String) });
+    expect(deliveries.find((entry) => entry['key'] === 'k2')).toMatchObject({ deliveredAt: null, attempts: 0 });
   });
 
   it('asks for some of the settings by key, and says which key is none', async () => {

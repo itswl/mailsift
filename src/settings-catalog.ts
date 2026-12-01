@@ -135,7 +135,7 @@ export const SETTING_FIELDS: SettingField[] = [
   {
     key: 'WEB_PUSH_ENABLED', section: 'notifications', type: 'boolean', defaultValue: 'true',
     label: w('Browser notifications', '浏览器通知'),
-    help: w('Each browser turns them on with the bell in the mail view. Needs HTTPS, or the page opened at localhost.', '在邮件页面点铃铛按浏览器开启；需要 HTTPS，或通过 localhost 打开页面。'),
+    help: w('Each device turns them on under Settings → This device, which lists every device told. Needs HTTPS, or the page opened at localhost.', '每台设备在“设置 → 本机”里开启，那里也列出所有接收通知的设备；需要 HTTPS，或通过 localhost 打开页面。'),
   },
   {
     key: 'HEARTBEAT_PING_URL', section: 'notifications', type: 'secret', url: true,

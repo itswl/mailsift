@@ -66,6 +66,7 @@ export const STANDING: Record<string, Standing> = {
   list_digest: read,
   list_accounts: read,
   list_push_devices: read,
+  list_deliveries: read,
   list_folders: read,
   browse_folder: read,
   search_mailbox: read,
@@ -139,7 +140,12 @@ export const STANDING: Record<string, Standing> = {
   },
   test_notifications: { grant: 'settings', effect: 'write', audience: 'all', title: () => 'send a test notification' },
   test_model: { grant: 'settings', effect: 'write', audience: 'all', title: () => 'ask the model once, as a test' },
+  test_decider: { grant: 'settings', effect: 'write', audience: 'all', title: () => 'ask the decision model once, as a test' },
   remove_push_device: { grant: 'settings', effect: 'write', audience: 'all', title: () => 'stop notifying a device' },
+  rename_push_device: {
+    grant: 'settings', effect: 'write', audience: 'all',
+    title: (args) => (typeof args['label'] === 'string' && args['label'].trim() ? `call a device "${args['label'].trim().slice(0, 60)}"` : 'take a device\'s name away'),
+  },
 
   // ---- The leash: the owner's alone ----
   list_agents: ownerRead,

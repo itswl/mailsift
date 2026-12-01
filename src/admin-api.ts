@@ -186,9 +186,9 @@ function statePayload(req: IncomingMessage, doc: SettingsDocument, store?: State
  * page's log. A verification code is never carried: a delivered one was struck
  * from its row, and one still waiting is left out here.
  */
-function deliveriesPayload(store: StateStore | undefined): Record<string, unknown>[] {
+export function deliveriesOf(store: StateStore | undefined, limit = 100): Record<string, unknown>[] {
   if (!store) return [];
-  return store.recentNotifications(100).map((row) => ({
+  return store.recentNotifications(limit).map((row) => ({
     key: row.notificationKey,
     createdAt: row.createdAt,
     deliveredAt: row.deliveredAt,
@@ -641,7 +641,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
   }
 
   if (path === '/api/admin/deliveries' && req.method === 'GET') {
-    return ok({ deliveries: deliveriesPayload(ctx.store) });
+    return ok({ deliveries: deliveriesOf(ctx.store) });
   }
   // The password, the sessions and the end of setup belong to the person at the page.
   if (ctx.byAgent && ['/api/admin/password', '/api/admin/sessions/end-others', '/api/admin/setup/finish'].includes(path)) {

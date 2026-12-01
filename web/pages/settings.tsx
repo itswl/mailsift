@@ -13,10 +13,10 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError, auth, call, readSession } from '../lib/api.ts';
-import { count, lang, t } from '../lib/i18n.ts';
+import { count, lang, t, word } from '../lib/i18n.ts';
 import type { Key } from '../lib/strings.ts';
 import { go, hashOf, overview, refreshOverview, route, sayFailed, session, toast } from '../lib/state.ts';
-import { ago, isApple, isStandalone, stamp, tick } from '../lib/util.ts';
+import { ago, clock, dayKey, dayLabel, isApple, isStandalone, stamp, tick } from '../lib/util.ts';
 import { Icon, type IconName } from '../ui/icons.tsx';
 import { Confirm, Do, Notice, Seg, Sheet, Spinner, Switch, useLoad } from '../ui/kit.tsx';
 
@@ -35,9 +35,15 @@ interface State {
 }
 
 const SECTION_ICON: Record<string, IconName> = {
-  ai: 'sparkle', notifications: 'bell', triage: 'filter', schedule: 'clock', privacy: 'shield', sending: 'send', oauth: 'key', access: 'eye', advanced: 'settings',
+  ai: 'sparkle', decider: 'check', notifications: 'bell', triage: 'filter', schedule: 'clock', privacy: 'shield', sending: 'send', oauth: 'key', access: 'eye', advanced: 'settings',
 };
-const SECTION_ORDER = ['ai', 'notifications', 'triage', 'schedule', 'privacy', 'sending', 'oauth', 'access', 'advanced'];
+const SECTION_ORDER = ['ai', 'decider', 'notifications', 'triage', 'schedule', 'privacy', 'sending', 'oauth', 'access', 'advanced'];
+/** Each section's own test, with the words of its button. */
+const SECTION_TEST: Record<string, { op: string; label: Key }> = {
+  ai: { op: 'test_model', label: 'settings.testModel' },
+  decider: { op: 'test_decider', label: 'settings.testDecider' },
+  notifications: { op: 'test_notifications', label: 'settings.testNotify' },
+};
 const PROVIDER_NAMES: Record<string, string> = {
   gmail: 'Gmail (OAuth)', outlook: 'Outlook (OAuth)', gmail_pw: 'Gmail (app password)', qq: 'QQ', qq_biz: 'Tencent Exmail', '163': '163', '126': '126',
   sina: 'Sina', aliyun: 'Aliyun', feishu: 'Feishu', lark: 'Lark', icloud: 'iCloud', fastmail: 'Fastmail', yahoo: 'Yahoo', zoho: 'Zoho', yandex: 'Yandex', gmx: 'GMX',
@@ -146,7 +152,7 @@ function SectionPage(props: { section: string; state: State; reload: () => void 
       ))}
     </div>
   );
-  const test = props.section === 'ai' ? 'test_model' : props.section === 'notifications' ? 'test_notifications' : '';
+  const test = SECTION_TEST[props.section];
   return (
     <div class="page">
       <h1 class="t-h1" style="padding:10px 2px 14px">{title}</h1>
@@ -181,14 +187,63 @@ function SectionPage(props: { section: string; state: State; reload: () => void 
             class="btn"
             onDo={async () => {
               setTested(null);
-              const answer = await call<{ ok?: boolean; delivered?: boolean; message: string }>(test, { values: outgoing() });
+              const answer = await call<{ ok?: boolean; delivered?: boolean; message: string }>(test.op, { values: outgoing() });
               setTested({ ok: Boolean(answer.ok ?? answer.delivered), message: answer.message });
             }}
-          >{t(test === 'test_model' ? 'settings.testModel' : 'settings.testNotify')}</Do>
+          >{t(test.label)}</Do>
         )}
         {dirty && <span class="t-meta">{t('settings.unsaved')}</span>}
       </div>
+      {props.section === 'notifications' && <DeliveryLog />}
     </div>
+  );
+}
+
+interface Delivery {
+  key: string; createdAt: string; deliveredAt: string | null; attempts: number; lastError: string | null; nextAttemptAt: string | null;
+  subject: string; from: string; account: string; importance: string; category: string | null;
+}
+
+/**
+ * What became of the latest notifications, by day: delivered, waiting, or
+ * being tried again with when and why. The answer to "did it go out?",
+ * without reading the log.
+ */
+function DeliveryLog(): JSX.Element {
+  const log = useLoad((signal) => call<{ deliveries: Delivery[] }>('list_deliveries', { limit: 60 }, signal), [], { live: true });
+  const days = new Map<string, Delivery[]>();
+  for (const entry of log.data?.deliveries ?? []) {
+    const day = dayKey(entry.deliveredAt ?? entry.createdAt);
+    days.set(day, [...(days.get(day) ?? []), entry]);
+  }
+  return (
+    <section class="section">
+      <div class="section-head"><h2 class="t-label">{t('settings.deliveries')}</h2></div>
+      {log.data && !log.data.deliveries.length && <p class="t-meta" style="padding:0 2px">{t('settings.deliveriesNone')}</p>}
+      {[...days].map(([day, entries]) => (
+        <div key={day} style="margin-bottom:10px">
+          <div class="t-micro" style="padding:6px 2px">{dayLabel(entries[0]!.deliveredAt ?? entries[0]!.createdAt)}</div>
+          <div class="list">
+            {entries.map((entry) => (
+              <div class="setrow" key={entry.key} style="align-items:flex-start">
+                <span class={`dot ${entry.deliveredAt ? 'ok' : entry.lastError ? 'bad' : ''}`} style="margin-top:7px" />
+                <span class="grow" style="min-width:0">
+                  <span class="t-strong clip" style="display:block">{entry.subject || '—'}</span>
+                  <span class="t-meta" style="display:block">
+                    {entry.from} · {word('level', entry.importance)} · {entry.deliveredAt
+                      ? t('settings.deliveredAt', { when: clock(entry.deliveredAt) })
+                      : entry.lastError
+                        ? t('settings.retrying', { n: entry.attempts, when: entry.nextAttemptAt ? clock(entry.nextAttemptAt) : '—' })
+                        : t('settings.waiting')}
+                  </span>
+                  {!entry.deliveredAt && entry.lastError && <span class="t-meta clip" style="display:block;color:var(--bad)">{entry.lastError}</span>}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -420,10 +475,18 @@ const keyBytes = (key: string): Uint8Array => {
 };
 const b64 = (buffer: ArrayBuffer | null): string => (buffer ? btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : '');
 
+/**
+ * What this device is called in the list of devices: where it runs and in
+ * what. On an iPhone every browser is WebKit and says Safari, and a Home
+ * Screen app has the very user agent of the Safari tab beside it, so those are
+ * read first; an iPad presents itself as a Mac, and is known by its touch.
+ */
 function deviceLabel(): string {
   const agent = navigator.userAgent;
-  const device = /iPhone/.test(agent) ? 'iPhone' : /iPad/.test(agent) ? 'iPad' : /Android/.test(agent) ? 'Android' : /Mac/.test(agent) ? 'Mac' : /Windows/.test(agent) ? 'Windows' : /Linux/.test(agent) ? 'Linux' : '';
-  const browser = /Edg\//.test(agent) ? 'Edge' : /Firefox\//.test(agent) ? 'Firefox' : /Chrome\//.test(agent) ? 'Chrome' : /Safari\//.test(agent) ? 'Safari' : '';
+  const ipad = /iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
+  const device = /iPhone/.test(agent) ? 'iPhone' : ipad ? 'iPad' : /Android/.test(agent) ? 'Android' : /Mac/.test(agent) ? 'Mac' : /Windows/.test(agent) ? 'Windows' : /Linux/.test(agent) ? 'Linux' : '';
+  const browser = isStandalone() ? t('push.homeScreen')
+    : /Edg\/|EdgiOS\//.test(agent) ? 'Edge' : /Firefox\/|FxiOS\//.test(agent) ? 'Firefox' : /Chrome\/|CriOS\//.test(agent) ? 'Chrome' : /Safari\//.test(agent) ? 'Safari' : '';
   return [device, browser].filter(Boolean).join(' · ') || 'Browser';
 }
 
@@ -447,7 +510,17 @@ function DevicePage(): JSX.Element {
     if (answer.subscribed) { setLevel(answer.level ?? 'warning'); setCodes(answer.codes !== false); }
     return answer;
   }, []);
-  const devices = useLoad((signal) => call<{ devices: Array<{ id: string; label: string | null; since: string; lastOkAt: string | null; level: string; codes: boolean }> }>('list_push_devices', {}, signal).catch(() => ({ devices: [] })), [], { live: true });
+  // Asked with this browser's own push address once it is known, so that its own line says so.
+  const devices = useLoad((signal) => call<{ devices: Array<{ id: string; label: string | null; since: string; lastOkAt: string | null; level: string; codes: boolean; current?: boolean }> }>(
+    'list_push_devices', endpoint ? { endpoint } : {}, signal,
+  ).catch(() => ({ devices: [] })), [endpoint], { live: true });
+  const [naming, setNaming] = useState<{ id: string; label: string } | null>(null);
+  const rename = async (): Promise<void> => {
+    if (!naming) return;
+    await call('rename_push_device', { id: naming.id, label: naming.label });
+    setNaming(null);
+    devices.reload();
+  };
   const subscribed = Boolean(state.data?.subscribed);
   const subscribe = async (nextLevel = level, nextCodes = codes): Promise<void> => {
     const permission = await Notification.requestPermission();
@@ -510,10 +583,31 @@ function DevicePage(): JSX.Element {
             {devices.data!.devices.map((device) => (
               <div class="setrow" key={device.id}>
                 <Icon name="device" size={19} class="ink-3" />
-                <span class="grow">
-                  <span class="t-strong">{device.label || 'Browser'}</span>
-                  <span class="t-meta" style="display:block">{device.lastOkAt ? t('push.lastOk', { when: ago(device.lastOkAt) }) : stamp(device.since)}</span>
+                <span class="grow" style="min-width:0">
+                  {naming?.id === device.id ? (
+                    <input
+                      class="input" value={naming.label} maxLength={60} placeholder={device.label || 'Browser'} data-autofocus=""
+                      aria-label={t('push.rename')}
+                      onInput={(event) => setNaming({ id: device.id, label: (event.target as HTMLInputElement).value })}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') { event.preventDefault(); void rename().catch(sayFailed); }
+                        // The line is given back; the page around it stays.
+                        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setNaming(null); }
+                      }}
+                    />
+                  ) : (
+                    <span class="row" style="gap:8px;flex-wrap:wrap">
+                      <span class="t-strong">{device.label || 'Browser'}</span>
+                      {device.current && <span class="chip">{t('push.thisDevice')}</span>}
+                    </span>
+                  )}
+                  <span class="t-meta" style="display:block">
+                    {t('push.since', { when: stamp(device.since) })}{device.lastOkAt ? ` · ${t('push.lastOk', { when: stamp(device.lastOkAt) })}` : ''}
+                  </span>
                 </span>
+                {naming?.id === device.id
+                  ? <Do class="btn small" onDo={rename}>{t('do.save')}</Do>
+                  : <button class="btn small quiet" onClick={() => setNaming({ id: device.id, label: device.label ?? '' })}>{t('push.rename')}</button>}
                 <button class="btn small quiet danger" onClick={() => setRemoving({ id: device.id, label: device.label || 'Browser' })}>{t('do.remove')}</button>
               </div>
             ))}

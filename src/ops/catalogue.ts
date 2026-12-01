@@ -48,7 +48,7 @@ import {
 import { retryAttempts } from '../services/delivery.js';
 import { HEARTBEAT_KEY, IDLE_WAKE_KEY, type PollStats } from '../services/watcher.js';
 import { PushDispatcher } from '../services/push-dispatcher.js';
-import { callAdmin, settingsCatalog, triageRules } from '../admin-api.js';
+import { callAdmin, deliveriesOf, settingsCatalog, triageRules } from '../admin-api.js';
 import { TRIAGE_RULE_KEYS } from '../settings-catalog.js';
 import { APP_VERSION } from '../version.js';
 import { insecureChannelResponse, requestChannel } from '../web-access.js';
@@ -1813,15 +1813,17 @@ export function buildCatalogue(env: Env): Catalogue {
       description:
         'The devices that are told about mail by browser push (installed copies of the page): a name for each, ' +
         'when it subscribed, when a push last reached it, and what it is told about (level, and codes: whether it ' +
-        'is shown one-time codes). The address pushes go to is never given. remove_push_device ends one, for a ' +
-        'caller granted settings.',
-      inputSchema: {},
+        'is shown one-time codes). The address pushes go to is never given. remove_push_device ends one, and ' +
+        'rename_push_device names one, for a caller granted settings. endpoint, a browser\'s own push address (the ' +
+        'page passes its own), marks that device current: true.',
+      inputSchema: { endpoint: z.string().min(1).max(2000).optional() },
     },
-    async () => {
-      const answer = pageAnswer(await asPage((ctx) => handlePush('/api/push/devices', posted({}), store, ctx)));
+    async (args) => {
+      const answer = pageAnswer(await asPage((ctx) => handlePush('/api/push/devices', posted(args.endpoint ? { endpoint: args.endpoint } : {}), store, ctx)));
       const devices = (Array.isArray(answer['devices']) ? answer['devices'] : []).map((device) => {
-        const { current: _current, ...rest } = device as Record<string, unknown>;
-        return rest;
+        // Which one is the asking browser's is said only to a caller that said which browser it is.
+        const { current, ...rest } = device as Record<string, unknown>;
+        return args.endpoint ? { ...rest, current: current === true } : rest;
       });
       return json({
         // The page says which device is asking, and whether that browser's own session may remove one; neither is asked here.
@@ -1847,7 +1849,34 @@ export function buildCatalogue(env: Env): Catalogue {
         return json({ removed: answer['removed'] === true, id: args.id });
       },
     );
+
+    registerTool(
+      'rename_push_device',
+      {
+        description:
+          'Give one device (id from list_push_devices) a name the owner will know it by, as two phones may both come ' +
+          'as "iPhone · Safari"; an empty label takes the name away. Kept until the device is removed. Nothing about ' +
+          'what it is told changes. Needs the settings grant.',
+        inputSchema: { id: z.string().min(1).max(40), label: z.string().max(60) },
+      },
+      async (args) => {
+        const answer = pageAnswer(await asPage((ctx) => handlePush('/api/push/rename', posted({ id: args.id, label: args.label }), store, ctx)));
+        return json({ renamed: answer['renamed'] === true, id: args.id, label: answer['label'] ?? null });
+      },
+    );
   }
+
+  registerTool(
+    'list_deliveries',
+    {
+      description:
+        'The latest notifications and how each was delivered, newest first, as the settings page\'s delivery log ' +
+        'shows them: when it was made, delivered or not, the attempts, the next try and the last error, with the ' +
+        'message\'s subject, sender, mailbox, level and category. A verification code is never in it. This tool only reads.',
+      inputSchema: { limit: z.number().int().positive().max(200).default(100) },
+    },
+    async (args) => json({ deliveries: deliveriesOf(store, args.limit) }),
+  );
 
   registerTool(
     'observability',
@@ -2698,6 +2727,23 @@ export function buildCatalogue(env: Env): Catalogue {
     );
 
     registerTool(
+      'test_decider',
+      {
+        description:
+          'Ask the two-stage decision model once, with the questions triage asks of every message, about a made-up ' +
+          'one: whether its address, key and model work together. With no values the settings as stored are used; values ' +
+          'holds decision model settings to try before they are saved (DECIDER_BASE_URL, DECIDER_API_TOKEN, ' +
+          'DECIDER_MODEL), held to what you may save. The answer says whether it answered, with its judgement, or the ' +
+          'service\'s own words for why not.',
+        inputSchema: { values: z.record(z.string(), z.string()).optional() },
+      },
+      async (args) => {
+        const result = await attempt('/api/admin/test/decider', { values: args.values ?? {} }, 'decider_failed');
+        return json({ ok: result.ok, message: String((result.ok ? result.body['message'] : result.body['error']) ?? '') });
+      },
+    );
+
+    registerTool(
       'finish_setup',
       {
         description:
@@ -2980,6 +3026,7 @@ export function buildCatalogue(env: Env): Catalogue {
           spamBonusWarning: spamBonusWarning() ?? null,
           digestMinImportance: process.env.DIGEST_MIN_IMPORTANCE ?? 'info',
           feishuMinImportanceOverride: process.env.FEISHU_MIN_IMPORTANCE?.trim() || null,
+          webhookMinImportanceOverride: process.env.WEBHOOK_MIN_IMPORTANCE?.trim() || null,
           suppressSelfForwards: suppressSelfForwards(),
           sinkRetryAttempts: retryAttempts(),
         },

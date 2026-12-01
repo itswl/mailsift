@@ -138,9 +138,9 @@ const WRITE_TOOLS = [
   'hand_to_owner', 'manage_mail', 'mark_handled', 'record_feedback', 'release_mail', 'retry_dead_letter',
   'send_mail', 'set_signature', 'set_triage_rules', 'snooze', 'take_mail',
 ];
-/** What the settings grant adds on top: the settings, a mailbox, the two tests, and ending a device's notifications. */
+/** What the settings grant adds on top: the settings, a mailbox, the three tests, and naming or ending a device's notifications. */
 const ADMIN_TOOLS = [
-  'get_settings', 'manage_mailbox', 'remove_push_device', 'test_model', 'test_notifications', 'update_settings',
+  'get_settings', 'manage_mailbox', 'remove_push_device', 'rename_push_device', 'test_decider', 'test_model', 'test_notifications', 'update_settings',
 ];
 /** What is the owner's alone: never a tool, whoever connects. */
 const OWNER_ONLY = [
@@ -183,7 +183,7 @@ describe('tool surface', () => {
     // taking back a proposal of one's own.
     expect(tools.map((t) => t.name).sort()).toEqual([
       'browse_folder', 'feedback_rules', 'find_contacts', 'get_conversation', 'get_mail', 'get_triage_rules', 'health', 'inspect_mail_safety',
-      'list_accounts', 'list_activity', 'list_attachments', 'list_audit', 'list_dead_letters', 'list_digest', 'list_folders', 'list_mail',
+      'list_accounts', 'list_activity', 'list_attachments', 'list_audit', 'list_dead_letters', 'list_deliveries', 'list_digest', 'list_folders', 'list_mail',
       'list_operations', 'list_proposals', 'list_push_devices', 'list_threads', 'list_work', 'mail_summary', 'needs_you', 'observability',
       'overview', 'prepare_forward', 'prepare_reply', 'read_message', 'recovery_status', 'scan_attachment', 'search_mail', 'search_mailbox',
       'whoami', 'withdraw_proposal',
