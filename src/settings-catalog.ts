@@ -313,17 +313,19 @@ export const FIELD_BY_KEY = new Map(SETTING_FIELDS.map((field) => [field.key, fi
 const OWNER_SECTIONS = new Set<SectionId>(['agents', 'access', 'oauth', 'notifications']);
 /**
  * Settings outside those an agent does not change either: where mailsift
- * sends what it holds (the model's endpoints with their keys, the metrics),
- * the switches that keep codes and identifiers from the model, when the owner
- * is told (the push level, the digest), the switch that lets mail be sent at
+ * sends what it holds (the model's provider and endpoints with their keys, the
+ * metrics), the switches that keep codes and identifiers from the model, when
+ * the owner is told (the push level, the digest and the clock it keeps, the
+ * alerts that something is failing), the switch that lets mail be sent at
  * all, and how long the record of what was done is kept.
  */
 const OWNER_KEYS = new Set([
   'LLM_BASE_URL', 'LLM_API_KEY', 'DECIDER_BASE_URL', 'DECIDER_API_TOKEN',
   'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT',
   'LLM_SKIP_SENSITIVE', 'SENSITIVE_SECRET_MAIL', 'LLM_REDACT_PII',
-  'PUSH_MIN_IMPORTANCE', 'DIGEST_ENABLED', 'DIGEST_HOUR', 'DIGEST_MIN_IMPORTANCE',
-  'SMTP_ENABLED', 'STATE_RETENTION_DAYS',
+  'PUSH_MIN_IMPORTANCE', 'DIGEST_ENABLED', 'DIGEST_HOUR', 'DIGEST_MIN_IMPORTANCE', 'TZ',
+  'ACCOUNT_ALERT_AFTER_FAILURES', 'ACCOUNT_ALERT_COOLDOWN_SECONDS', 'LLM_ALERT_AFTER_FAILURES',
+  'LLM_PROVIDER', 'SMTP_ENABLED', 'STATE_RETENTION_DAYS',
 ]);
 
 /**

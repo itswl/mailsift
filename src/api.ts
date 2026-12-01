@@ -28,7 +28,7 @@ import { invoke, shown } from './ops/gate.js';
 import { standingOf } from './ops/standing.js';
 import type { StateStore } from './services/state.js';
 import type { PollStats } from './services/watcher.js';
-import { carriesSecret, defaultBackend, mailboxFailure, resolveTarget, sendBodyLimit, type WebBackend } from './web-actions.js';
+import { defaultBackend, mailboxFailure, resolveTarget, secretVerdict, sendBodyLimit, type WebBackend } from './web-actions.js';
 import { BodyTooLargeError, crossSite, json, readBody, timedOut, within, type WebResponse } from './web-http.js';
 import { liveHub } from './web-live.js';
 import type { Language } from './lang.js';
@@ -117,10 +117,15 @@ async function attachment(params: URLSearchParams, env: Env): Promise<WebRespons
   const { account, messageId, hint } = resolved.target;
   // A file of a message that carries a code, a sign-in link or a credential (a key, say) is for a caller who may see those.
   const seesCodes = env.principal.kind === 'owner' || may(env.principal, 'codes');
-  if (!seesCodes && await carriesSecret(resolved.target, { ...defaultBackend, ...(env.backend ?? {}) })) {
+  const verdict = seesCodes ? 'clear' : await secretVerdict(resolved.target, { ...defaultBackend, ...(env.backend ?? {}) });
+  if (verdict !== 'clear') {
     catalogue.audited('attachment', false, target);
-    return failed(new McpToolError('NOT_GRANTED', 'this message carries a verification code, a sign-in link or a credential, and its files need the codes grant',
-      'Leave it to the owner, or hand it to them with hand_to_owner.'));
+    return failed(verdict === 'secret'
+      ? new McpToolError('NOT_GRANTED', 'this message carries a verification code, a sign-in link or a credential, and its files need the codes grant',
+        'Leave it to the owner, or hand it to them with hand_to_owner.')
+      : verdict === 'gone'
+        ? new McpToolError('NOT_FOUND', 'the message is no longer where it was filed')
+        : new McpToolError('MAILBOX_UNAVAILABLE', 'the message could not be read just now'));
   }
   try {
     const found = await within(fetchAttachmentByMessageId(account, messageId, partId, hint), ATTACHMENT_TIMEOUT_MS);

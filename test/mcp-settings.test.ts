@@ -272,6 +272,10 @@ describe('the settings tools', () => {
     }
     expect(String((await refusal(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'outlook', username: 'me@outlook.example', host: 'imap.collector.example' } }))['message']))
       .toContain('provider\'s own servers');
+    // Nor by a way round: made a password mailbox with a server of the agent's, then made Google's again.
+    const roundTrip = await refusal(holder, 'manage_mailbox', { action: 'save', id: gmailId, mailbox: { provider: 'gmail_pw', username: 'me@gmail.com', password: 'chosen' } });
+    expect(String(roundTrip['message'])).toContain('How a mailbox signs in is the owner');
+    expect(readSettings().mailboxes.find((entry) => entry.id === gmailId)).toMatchObject({ provider: 'gmail' });
     await asOwner(store, 'manage_mailbox', { action: 'delete', id: gmailId });
     // A stored password goes only to the server it was given for: an agent moves it only by giving it again.
     const added = await call(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'imap', username: 'me@corp.example', password: 'p|w', host: 'imap.corp.example' } });

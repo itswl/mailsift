@@ -571,22 +571,25 @@ export interface ActionContext {
 
 /**
  * Whether the message a target names carries a verification code, a sign-in
- * link or a credential, read as the reader reads it (from the copy kept a few
- * minutes, else the mailbox). One that cannot be read is taken to carry one:
- * this decides what a caller who may not see codes is given of it.
+ * link or a credential: `secret`, `clear`, `gone` (no longer where it was) or
+ * `unknown` (the mailbox did not say). This decides what a caller who may not
+ * see codes is given of it, and anything but `clear` gives it nothing.
+ *
+ * A stored message filed as such mail is one. Any other is read as the reader
+ * reads it, quoted text included (from the copy kept a few minutes, else the
+ * mailbox): the poller judged a message without what it quotes, and before
+ * credentials were looked for at all.
  */
-export async function carriesSecret(target: MailTarget, backend: WebBackend): Promise<boolean> {
-  // A stored message was judged when it came: one that carries a code, a link or a credential was filed under
-  // words that say only that, with its code kept apart. No need to read it again.
-  if (target.row) return Boolean(target.row.verificationCode) || SENSITIVE_SUBJECTS.has(target.row.subject ?? '');
+export async function secretVerdict(target: MailTarget, backend: WebBackend): Promise<'secret' | 'clear' | 'gone' | 'unknown'> {
+  if (target.row && (target.row.verificationCode || SENSITIVE_SUBJECTS.has(target.row.subject ?? ''))) return 'secret';
   try {
     const live = await within(liveRead(target, backend), LIVE_TIMEOUT_MS);
-    if (timedOut(live)) return true;
-    if (!live) return false;
+    if (timedOut(live)) return 'unknown';
+    if (!live) return 'gone';
     const r = live.readable;
-    return Boolean(sensitiveKindOf(r.subject || target.view.subject || '', `${r.text}\n${r.quoted}`));
-  } catch {
-    return true;
+    return sensitiveKindOf(r.subject || target.view.subject || '', `${r.text}\n${r.quoted}`) ? 'secret' : 'clear';
+  } catch (error) {
+    return error instanceof LiveMailError ? 'gone' : 'unknown';
   }
 }
 

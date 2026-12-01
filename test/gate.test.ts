@@ -331,12 +331,15 @@ describe('the gate', () => {
         return { account: 'me@qq.com', query: options.query, folders: ['INBOX'], items: [], total: 0, next: null };
       },
     } as unknown as Partial<WebBackend>;
-    const refusal = await refusalOf(asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query: 'code is 482' }, { backend: mailbox }));
-    expect(refusal).toMatchObject({ code: 'NOT_GRANTED' });
-    expect(await asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query: 'invoice 42' }, { backend: mailbox })).toMatchObject({ total: 0 });
+    // A digit in any form the search folds to one: plain, fullwidth, circled, another script's.
+    for (const query of ['code is 482', 'is 4', 'code is ４８２', 'code is ④', 'code is ٤']) {
+      const refusal = await refusalOf(asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query }, { backend: mailbox }));
+      expect(refusal.code, query).toBe('NOT_GRANTED');
+    }
+    expect(await asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query: 'invoice' }, { backend: mailbox })).toMatchObject({ total: 0 });
     expect(await asAgent(store, agent('keyholder', { codes: 'on' }), 'search_mailbox', { account: 'me@qq.com', query: 'invoice 4821' }, { backend: mailbox })).toMatchObject({ total: 0 });
     expect(await asOwner(store, 'search_mailbox', { account: 'me@qq.com', query: 'code is 482' }, { backend: mailbox })).toMatchObject({ total: 0 });
-    expect(searched).toEqual(['invoice 42', 'invoice 4821', 'code is 482']);
+    expect(searched).toEqual(['invoice', 'invoice 4821', 'code is 482']);
   });
 
   it('keeps a code out of a subject an agent not granted codes is shown, and the rest of the subject in', () => {

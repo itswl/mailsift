@@ -17,6 +17,15 @@ vi.mock('../src/imap/client.js', async (original) => {
   return {
     ...real, fetchAttachmentByMessageId: vi.fn(), scanAttachmentByMessageId: vi.fn(),
     fetchAttachmentManifestByMessageId: vi.fn(), inspectMailSafety: vi.fn(),
+    // Read as the reader reads it, for whether a file may go to an agent not granted codes: a plain message.
+    fetchReadableByMessageId: vi.fn(async (_account: unknown, messageId: string) => ({
+      folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 17, uidValidity: '9',
+      readable: {
+        html: null, htmlOmitted: false, text: 'The report is attached.', quoted: '', truncated: false,
+        from: { name: 'Vendor', address: 'billing@vendor.com' }, to: [], cc: [], replyTo: [], subject: 'Q3 report',
+        date: null, messageId, inReplyTo: null, references: [], auth: { result: 'none' }, unsubscribe: null, inlineImages: 0,
+      },
+    })),
   };
 });
 

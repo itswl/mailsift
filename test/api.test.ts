@@ -48,6 +48,23 @@ function mailbox(): Partial<WebBackend> {
       return { action, account: account.username, messageId, sourceFolder: 'INBOX', ...(action === 'archive' ? { destinationFolder: 'Archive', destinationIsSpam: false } : {}) };
     },
     openStore: () => Object.create(store, { close: { value: () => undefined } }) as StateStore,
+    // Read as the reader reads it, for whether a file may go to an agent not granted codes: a plain message.
+    read: async (_account, messageId) => (messageId === '<quoted-key@x>' ? {
+      folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 22, uidValidity: '9',
+      readable: {
+        html: null, htmlOmitted: false, text: 'Here it is again.', truncated: false,
+        quoted: '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUxOQAAACDx\n-----END OPENSSH PRIVATE KEY-----',
+        from: { name: 'Ops', address: 'ops@vendor.com' }, to: [], cc: [], replyTo: [], subject: 'Re: the server',
+        date: null, messageId, inReplyTo: null, references: [], auth: { result: 'none' }, unsubscribe: null, inlineImages: 0,
+      },
+    } : {
+      folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 17, uidValidity: '9',
+      readable: {
+        html: null, htmlOmitted: false, text: 'The report is attached.', quoted: '', truncated: false,
+        from: { name: 'Vendor', address: 'billing@vendor.com' }, to: [], cc: [], replyTo: [], subject: 'Q3 report',
+        date: null, messageId, inReplyTo: null, references: [], auth: { result: 'none' }, unsubscribe: null, inlineImages: 0,
+      },
+    }) as never,
   };
 }
 
@@ -376,6 +393,12 @@ describe('the bytes of one attachment', () => {
     // The owner, and an agent granted codes, have it.
     expect((await api(OWNER, '/v1/attachment?id=code-1&part=2')).answer.status).toBe(200);
     expect((await api(agentPrincipal('keyholder', { codes: 'on' }, 'http'), '/v1/attachment?id=code-1&part=2')).answer.status).toBe(200);
+    // Filed as plain mail, but quoting a key when it is read: the text as the reader has it decides too.
+    store.markSeen('quote-1', 'me@qq.com', 'Re: the server');
+    store.recordOutcome('quote-1', 'info', false, { messageId: '<quoted-key@x>', sender: 'ops@vendor.com', folder: 'INBOX' });
+    store.rememberUid('quote-1', 'INBOX', 22, '9');
+    const quoted = await api(READER, '/v1/attachment?id=quote-1&part=2');
+    expect(quoted.json).toMatchObject({ ok: false, error: { code: 'NOT_GRANTED' } });
   });
 
   it('needs the message and the part, and is read with GET', async () => {

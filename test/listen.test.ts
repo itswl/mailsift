@@ -5,7 +5,7 @@ import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  allowMcpRequest, allowWebRequest, clientAddress, healthReport, overBudget, RATE_TABLE_MAX, rateTableSize, STRANGER_PER_MINUTE,
+  allowMcpRequest, allowWebRequest, clientAddress, forgetBudgets, healthReport, overBudget, RATE_TABLE_MAX, rateTableSize, STRANGER_PER_MINUTE,
 } from '../src/listen.js';
 import { makeAgent } from '../src/agents/registry.js';
 import { resetRuntimeControl, setServerMode } from '../src/services/runtime-control.js';
@@ -86,6 +86,12 @@ describe('the budget of requests a minute', () => {
       const guesses = Array.from({ length: STRANGER_PER_MINUTE + 1 }, (_, n) => overBudget('guesser', n ? `ms_guess_${n}` : '', true, false, at + n));
       expect(guesses.filter((said) => said === undefined)).toHaveLength(STRANGER_PER_MINUTE);
       expect(guesses.at(-1)).toContain('names no agent');
+      // Tokens that name nobody spend only their own budget: an agent at work on the same address, its name not
+      // remembered (a restart), is looked up and let through.
+      forgetBudgets();
+      for (let n = 0; n <= STRANGER_PER_MINUTE; n += 1) overBudget('shared', `ms_wrong_${n}`, true, false, at + 1000 + n);
+      expect(overBudget('shared', `ms_wrong_more`, true, false, at + 1100)).toContain('names no agent');
+      expect(overBudget('shared', two, true, false, at + 1101)).toBeUndefined();
       // Past ten times an agent's budget, an address is refused whatever it presents.
       const crowd = Array.from({ length: 12 }, (_, n) => makeAgent(store, { name: `crowd-${n}` }).token);
       const said = crowd.flatMap((token, k) => Array.from({ length: 5 }, (_, n) => overBudget('crowded', token, true, false, at + k * 5 + n)));

@@ -316,12 +316,22 @@ const SERVER_FIELDS = ['host', 'port', 'ssl', 'smtpHost', 'smtpPort'] as const;
  * sets no server for such a mailbox, and changes none the owner set.
  */
 function passwordMoved(existing: MailboxSettings | undefined, raw: unknown, mailbox: MailboxSettings, lang: Language): string | undefined {
-  if (isOAuthProvider(mailbox.provider) || (existing && isOAuthProvider(existing.provider))) {
-    const moved = existing
-      ? SERVER_FIELDS.some((key) => String(existing[key] ?? '') !== String(mailbox[key] ?? ''))
+  const zh = lang === 'zh-CN';
+  const oauthNow = isOAuthProvider(mailbox.provider);
+  const oauthBefore = Boolean(existing && isOAuthProvider(existing.provider));
+  // How a stored mailbox signs in, with Google or Microsoft or with a password, is the owner's to change: a
+  // round trip through a password provider would otherwise carry a server of the agent's back into an OAuth one.
+  if (existing && oauthNow !== oauthBefore) {
+    return zh ? '邮箱的登录方式只能由主人在设置页修改。' : 'How a mailbox signs in is the owner\'s to change, at the settings page.';
+  }
+  if (oauthNow) {
+    // Compared only with this very sign-in as it is stored, never with servers an agent set on the way.
+    const same = existing && existing.provider === mailbox.provider ? existing : undefined;
+    const moved = same
+      ? SERVER_FIELDS.some((key) => String(same[key] ?? '') !== String(mailbox[key] ?? ''))
       : SERVER_FIELDS.some((key) => mailbox[key] !== undefined);
     if (!moved) return undefined;
-    return lang === 'zh-CN'
+    return zh
       ? '用 Google 或 Microsoft 登录的邮箱只连接服务商自己的服务器；服务器设置只能由主人在设置页修改。'
       : 'A mailbox that signs in with Google or Microsoft is reached only at the provider\'s own servers; its server settings are the owner\'s to change, at the settings page.';
   }

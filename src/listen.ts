@@ -119,17 +119,21 @@ export function rateTableSize(): number {
 export function forgetBudgets(): void {
   for (const table of [agentRate, addressRate, strangerRate, pageRate]) table.clear();
   knownTokens.clear();
+  missedTokens.clear();
 }
 
 /**
  * The agents tokens named lately, by digest, for their budgets: so that
  * counting a request costs no lookup each time. A name is looked up again
  * after a minute, so a token taken away stops counting against its agent.
- * Only tokens that named an agent are kept here: one that names nobody leaves
- * nothing behind, and cannot push the others out.
+ * Tokens that named nobody are remembered apart and briefly, so that one
+ * guessed again and again costs one lookup, and a flood of them cannot push a
+ * known agent out.
  */
 const knownTokens = new Map<string, { name: string; at: number }>();
+const missedTokens = new Map<string, number>();
 const KNOWN_FOR_MS = 60_000;
+const MISSED_FOR_MS = 10_000;
 const KNOWN_MAX = 1_000;
 const STRANGER = 'too many attempts with a token that names no agent; wait a minute';
 
@@ -142,36 +146,39 @@ function lookupName(token: string): string | undefined {
   }
 }
 
-function remember(digest: string, name: string, now: number): void {
-  knownTokens.delete(digest);
-  if (knownTokens.size >= KNOWN_MAX) {
-    const oldest = knownTokens.keys().next().value;
-    if (oldest !== undefined) knownTokens.delete(oldest);
+/** Keep at most `max` entries, the newest. */
+function bounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
   }
-  knownTokens.set(digest, { name, at: now });
+  map.set(key, value);
 }
 
 /**
  * The agent a token names, for its budget, or the refusal of an address that
- * spent its tries with tokens that name nobody. A token not seen lately is
- * charged to that small budget before it costs a lookup, unless it named an
- * agent the last time. Whether the request is let in is still the route's to
- * say, by its own lookup.
+ * spent its tries with tokens that name nobody. A token is looked up (each
+ * lookup is within the address's ceiling, counted before); only one that
+ * names nobody is charged to the small budget, so a stranger's guesses never
+ * cost an agent at work its way in. Whether the request is let in is still
+ * the route's to say, by its own lookup.
  */
 function agentOfToken(client: string, token: string, now: number): { name?: string; refused?: string } {
   if (!token || token.length > 512) return allowStrangerRequest(client, now) ? {} : { refused: STRANGER };
   const digest = tokenDigest(token);
   const known = knownTokens.get(digest);
   if (known && now - known.at < KNOWN_FOR_MS) return { name: known.name };
-  if (!known && !allowStrangerRequest(client, now)) return { refused: STRANGER };
-  const name = lookupName(token);
+  const missed = missedTokens.get(digest);
+  const name = missed !== undefined && now - missed < MISSED_FOR_MS ? undefined : lookupName(token);
   if (name) {
-    remember(digest, name, now);
+    missedTokens.delete(digest);
+    bounded(knownTokens, digest, { name, at: now }, KNOWN_MAX);
     return { name };
   }
   knownTokens.delete(digest);
-  if (known && !allowStrangerRequest(client, now)) return { refused: STRANGER };
-  return {};
+  if (missed === undefined || now - missed >= MISSED_FOR_MS) bounded(missedTokens, digest, now, KNOWN_MAX);
+  return allowStrangerRequest(client, now) ? {} : { refused: STRANGER };
 }
 
 /**

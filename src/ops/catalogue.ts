@@ -54,9 +54,9 @@ import { APP_VERSION } from '../version.js';
 import { insecureChannelResponse, requestChannel } from '../web-access.js';
 import { bootId, restartState, serverMode, startedAt } from '../services/runtime-control.js';
 import {
-  actOnMail, asWriteSession, awaitEarlierSend, carriesSecret, configuredAccounts, defaultBackend, earlierSend, forwardDraft,
+  actOnMail, asWriteSession, awaitEarlierSend, configuredAccounts, defaultBackend, earlierSend, forwardDraft,
   forgetLive, handlePush, letterText, routeActions,
-  liveRead, markHandled, rememberWhereabouts, replyDraft, requestTimeoutMs, resolveTarget, saveSignature, sendMessage,
+  liveRead, markHandled, rememberWhereabouts, replyDraft, requestTimeoutMs, resolveTarget, saveSignature, secretVerdict, sendMessage,
   SIGNATURE_MAX_CHARS, signatureOf, snoozeMail, webPushEnabled, whereabouts, type WebBackend,
 } from '../web-actions.js';
 import { timedOut, within, type WebResponse } from '../web-http.js';
@@ -1429,6 +1429,30 @@ export function buildCatalogue(env: Env): Catalogue {
     },
   );
 
+  /**
+   * What a message named in a resource address carries, for a caller who may
+   * not see codes (see secretVerdict): a stored record or a handle as the
+   * reader takes it, and a Message-ID mailsift never stored read from the
+   * mailbox where it was looked for.
+   */
+  const secretOfNamed = async (
+    account: ReturnType<typeof loadConfig>['accounts'][number], messageId: string, asked: { messageId: string; hint?: MessageHint | undefined },
+  ): Promise<'secret' | 'clear' | 'gone' | 'unknown'> => {
+    const stored = handleShaped(messageId) ? undefined : store.recordsFor(asked.messageId).find((record) => record.account === account.username);
+    if (stored || handleShaped(messageId)) {
+      useHandleKey(store);
+      const resolved = resolveTarget(store, stored ? stored.dedupKey : messageId.trim());
+      return 'target' in resolved ? secretVerdict(resolved.target, pageBackend) : 'gone';
+    }
+    try {
+      const message = await fetchByMessageId(account, asked.messageId, asked.hint);
+      if (!message) return 'gone';
+      return sensitiveKindOf(message.subject, message.body) ? 'secret' : 'clear';
+    } catch {
+      return 'unknown';
+    }
+  };
+
   /** A resource id arrives percent-encoded, and a malformed one must not throw inside the router. */
   const decodeVariable = (raw: unknown): string | undefined => {
     if (typeof raw !== 'string') return undefined;
@@ -1623,13 +1647,12 @@ export function buildCatalogue(env: Env): Catalogue {
       const asked = lookupOf(account.username, messageId);
       // A file of a message that carries a code, a sign-in link or a credential is for a caller who may see those.
       if (!seesCodes) {
-        // The stored record of the message, when there is one (its key is the record's own), else the handle or the id as given.
-        const stored = handleShaped(messageId) ? undefined : store.recordsFor(asked.messageId).find((record) => record.account === account.username);
-        const resolved = resolveTarget(store, stored ? stored.dedupKey : handleShaped(messageId) ? messageId : `${account.username}|${asked.messageId}`);
-        const target = 'target' in resolved ? resolved.target : undefined;
-        if (!target || await carriesSecret(target, pageBackend)) {
+        const verdict = await secretOfNamed(account, messageId, asked);
+        if (verdict !== 'clear') {
           store.recordMcpAudit('resource:mail-attachment', client, false, `${accountName}|${messageId}|${partId}`);
-          throw new McpToolError('NOT_GRANTED', 'this message carries a verification code, a sign-in link or a credential, or could not be read to say, and its files need the codes grant',
+          if (verdict === 'gone') throw new McpToolError('NOT_FOUND', 'message not found in configured read-only folders');
+          if (verdict === 'unknown') throw new McpToolError('MAILBOX_UNAVAILABLE', `could not read ${accountName}`);
+          throw new McpToolError('NOT_GRANTED', 'this message carries a verification code, a sign-in link or a credential, and its files need the codes grant',
             'Leave it to the owner, or hand it to them with hand_to_owner.');
         }
       }
@@ -2775,10 +2798,11 @@ export function buildCatalogue(env: Env): Catalogue {
       loadConfig();
       // Said in this tool's own words: the page's are about its search field.
       if (!args.query.trim()) throw new McpToolError('INVALID_ARGUMENT', 'query holds nothing to search for', 'Give the words to search for in query.');
-      // The mailbox matches inside a message's text: a number searched for digit by digit ("code is 4", "code is 48")
-      // would spell out a code. Three digits in a row are for a caller who may see codes.
-      if (!seesCodes && /\d{3,}/.test(args.query)) {
-        throw new McpToolError('NOT_GRANTED', 'searching the mailbox for three or more digits in a row needs the codes grant',
+      // The mailbox matches inside a message's text: a number searched for digit by digit ("code is 4", "is 48")
+      // would spell out a code. A digit of any script or form (fullwidth, circled), as the search folds it, is
+      // for a caller who may see codes.
+      if (!seesCodes && /\p{Nd}/u.test(args.query.normalize('NFKC'))) {
+        throw new McpToolError('NOT_GRANTED', 'searching the mailbox for digits needs the codes grant',
           'A search of the mailbox looks inside messages, where it could find a verification code a digit at a time. search_mail finds numbers in what mailsift stored (subjects and summaries).');
       }
       return json(pageAnswer(await asPage((ctx) => mailboxSearch({
