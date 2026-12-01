@@ -16,15 +16,17 @@ export const SHELL_HEADER = 'x-mailsift-shell';
 /**
  * The worker.
  *
- * Caching: exactly one thing is kept, the application shell at "/", which is
- * markup, styles and script and holds no mail. It is fetched from the network
- * every time and the stored copy is used only when the network does not
- * answer, or answers that it is too busy or failing, so an installed app
- * still opens in a tunnel and says it is offline instead of showing the
- * browser's error page. No API response is ever
- * stored here: a list of yesterday's judgements served as today's would be
- * worse than none. What the page shows while offline is its own last
- * snapshot, labelled with its time.
+ * Caching: the application shell at "/" and the two files it loads (the
+ * page's script and stylesheet, named by a digest of what is in them), which
+ * hold no mail. The shell is fetched from the network every time and the
+ * stored copy is used only when the network does not answer, or answers that
+ * it is too busy or failing, so an installed app still opens in a tunnel and
+ * says it is offline instead of showing the browser's error page. A file of
+ * the page never changes under its name, so it is served from the store once
+ * it is there; those of builds the shell no longer names are dropped. No API
+ * response is ever stored here: a list of yesterday's judgements served as
+ * today's would be worse than none. What the page shows while offline is its
+ * own last reading, labelled with its time.
  *
  * Notifications: the payload is the notice the server composed. Every push
  * shows one, because a browser withdraws the subscription of a site that
@@ -32,21 +34,43 @@ export const SHELL_HEADER = 'x-mailsift-shell';
  */
 export const SERVICE_WORKER = [
   "const SHELL = 'mailsift-shell-v1';",
+  "const ASSETS = 'mailsift-assets-v1';",
   "self.addEventListener('install', () => self.skipWaiting());",
   "self.addEventListener('activate', (event) => event.waitUntil((async () => {",
-  "  for (const name of await caches.keys()) if (name !== SHELL) await caches.delete(name);",
+  "  for (const name of await caches.keys()) if (name !== SHELL && name !== ASSETS) await caches.delete(name);",
   '  await self.clients.claim();',
   '})()));',
+  // The files a shell names, and no others: what an older build left behind goes.
+  'async function keepOnly(shell) {',
+  '  const named = new Set((await shell.text()).match(/\\/assets\\/[A-Za-z0-9._-]+/g) || []);',
+  '  const assets = await caches.open(ASSETS);',
+  '  for (const request of await assets.keys()) if (!named.has(new URL(request.url).pathname)) await assets.delete(request);',
+  '}',
   "self.addEventListener('fetch', (event) => {",
   '  const request = event.request;',
-  "  if (request.method !== 'GET' || request.mode !== 'navigate') return;",
+  "  if (request.method !== 'GET') return;",
   '  const url = new URL(request.url);',
-  "  if (url.origin !== self.location.origin || url.pathname !== '/') return;",
+  '  if (url.origin !== self.location.origin) return;',
+  "  if (url.pathname.startsWith('/assets/')) {",
+  '    event.respondWith((async () => {',
+  '      const assets = await caches.open(ASSETS);',
+  '      const kept = await assets.match(url.pathname);',
+  '      if (kept) return kept;',
+  '      const response = await fetch(request);',
+  '      if (response.ok) await assets.put(url.pathname, response.clone());',
+  '      return response;',
+  '    })());',
+  '    return;',
+  '  }',
+  "  if (request.mode !== 'navigate' || url.pathname !== '/') return;",
   '  event.respondWith((async () => {',
   '    const cache = await caches.open(SHELL);',
   '    try {',
   '      const response = await fetch(request);',
-  `      if (response.ok && response.headers.get('${SHELL_HEADER}') === '1') await cache.put('/', response.clone());`,
+  `      if (response.ok && response.headers.get('${SHELL_HEADER}') === '1') {`,
+  "        await cache.put('/', response.clone());",
+  '        event.waitUntil(keepOnly(response.clone()).catch(() => undefined));',
+  '      }',
   // Too busy, or failing: the page it kept opens instead, and says what its own requests are told.
   '      if (response.status === 429 || response.status >= 500) {',
   "        const kept = await cache.match('/');",
