@@ -190,7 +190,7 @@ What you are told, and when:
 | An agent settles it inside the hold | Never. It is marked as not notified because it was dealt with, and putting it back returns it to your inbox. |
 | An agent takes it | When the agent's time runs out, if it is still open. Taking it again moves the time. |
 | An agent gives it back unsettled (`release_mail`) | At once, as it was judged. |
-| An agent hands it to you | At once, with the agent's reason, on every output (see [Handing over](#handing-over)). |
+| An agent hands it to you | At once, with the agent's reason, wherever you are told of mail (see [Handing over](#handing-over)). |
 | You revoke the agent, or move its `triage` grant off On | At once, for each message it had taken. |
 | You deal with it first: mark it done, file it away, answer it | Never: it is dealt with. |
 | You put it off | At the time you chose, with the reminder. |
