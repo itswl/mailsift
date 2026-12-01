@@ -113,6 +113,37 @@ function Conversation(props: { id: string; current: string }): JSX.Element | nul
   );
 }
 
+interface SafetyReport {
+  findings: Array<{ code: string; severity: 'info' | 'caution' | 'warning'; detail: string; linkHost?: string; attachment?: string }>;
+  senderSignals: { replyToDomainMismatch: boolean; replyToAddresses: string[] };
+  limitations: string;
+}
+
+/** Clues about the sender and the links, asked for when wanted: what the mailbox's provider said, and what mailsift reads locally. */
+function Safety(props: { id: string; account: string }): JSX.Element {
+  const [report, setReport] = useState<SafetyReport | null>(null);
+  return (
+    <section class="reader-part">
+      <div class="reader-part-head">
+        <h2 class="t-label">{t('read.safety')}</h2>
+        {!report && <Do class="linkbtn t-meta" onDo={async () => setReport(await call<SafetyReport>('inspect_mail_safety', { account: props.account, messageId: props.id }))}>{t('read.safetyRun')}</Do>}
+      </div>
+      {report && (
+        <div class="stack" style="gap:6px">
+          {report.findings.length === 0 && <p class="t-meta">{t('read.scan.ok')}</p>}
+          {report.findings.map((finding, index) => (
+            <div class="row t-meta" style="align-items:flex-start" key={index}>
+              <span class={`dot ${finding.severity === 'warning' ? 'critical' : finding.severity === 'caution' ? 'warning' : ''}`} style="margin-top:6px" />
+              <span class="grow wrap">{finding.detail}{finding.linkHost ? ` · ${finding.linkHost}` : ''}{finding.attachment ? ` · ${finding.attachment}` : ''}</span>
+            </div>
+          ))}
+          <p class="t-micro">{report.limitations}</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Attachments(props: { id: string; account: string; row?: MailRow }): JSX.Element | null {
   const stored = props.row?.attachmentManifest?.items.filter((item) => !item.inline) ?? [];
   const [checked, setChecked] = useState<Record<string, { ok: boolean; n: number } | 'busy'>>({});
@@ -397,6 +428,7 @@ export function Reader(props: { id: string }): JSX.Element {
       </section>
 
       {account && <Attachments id={id} account={account} row={row} />}
+      {account && message && <Safety id={id} account={account} />}
       {row && <Conversation id={id} current={row.dedupKey} />}
 
       <div class="back-pad" />

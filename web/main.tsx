@@ -136,8 +136,57 @@ function MenuSheet(props: { open: boolean; onClose: () => void }): JSX.Element |
   );
 }
 
+/**
+ * ⌘K: one field to go anywhere. Typing narrows the places and the things to
+ * do; what is typed can also be searched for in the mail, or asked of the
+ * mail, from here.
+ */
+function Palette(props: { open: boolean; onClose: () => void }): JSX.Element | null {
+  const [q, setQ] = useState('');
+  const [at, setAt] = useState(0);
+  useEffect(() => { if (props.open) { setQ(''); setAt(0); } }, [props.open]);
+  if (!props.open) return null;
+  const text = q.trim();
+  const items: Array<{ label: string; icon: IconName; run: () => void }> = [
+    ...PLACE_ORDER.map((entry) => ({ label: t(`place.${entry}` as Key), icon: PLACE_ICON[entry], run: () => go(hashOf({ place: entry })) })),
+    { label: t('shell.write'), icon: 'pencil' as IconName, run: () => startCompose({ mode: 'new' }) },
+    { label: t('mail.folders'), icon: 'folder' as IconName, run: () => go('#/mail/folders') },
+    { label: t('settings.mailboxes'), icon: 'mail' as IconName, run: () => go('#/settings/mailboxes') },
+    { label: t('agents.add'), icon: 'plus' as IconName, run: () => go('#/agents') },
+  ].filter((item) => !text || item.label.toLowerCase().includes(text.toLowerCase()));
+  if (text) {
+    items.push({ label: `${t('do.search')}: “${text}”`, icon: 'search', run: () => go(hashOf({ place: 'mail', query: { q: text } })) });
+    items.push({ label: t('mail.searchMailbox'), icon: 'folder', run: () => go(hashOf({ place: 'mail', rest: ['folders'], query: { q: text } })) });
+  }
+  const pick = (index: number): void => { const item = items[index]; if (!item) return; props.onClose(); item.run(); };
+  return (
+    <Sheet open onClose={props.onClose} label={t('shell.palette')} head={
+      <div class="searchbox grow">
+        <Icon name="search" />
+        <input
+          class="input" value={q} placeholder={t('shell.palette')} data-autofocus aria-label={t('shell.palette')}
+          onInput={(event) => { setQ((event.target as HTMLInputElement).value); setAt(0); }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') { event.preventDefault(); setAt(Math.min(items.length - 1, at + 1)); }
+            else if (event.key === 'ArrowUp') { event.preventDefault(); setAt(Math.max(0, at - 1)); }
+            else if (event.key === 'Enter') { event.preventDefault(); pick(at); }
+          }}
+        />
+      </div>
+    }>
+      <div role="listbox">
+        {items.map((item, index) => (
+          <button class="menu-item" role="option" aria-selected={index === at} aria-current={index === at ? 'page' : undefined} key={item.label} onClick={() => pick(index)}>
+            <Icon name={item.icon} /><span class="grow clip">{item.label}</span>
+          </button>
+        ))}
+      </div>
+    </Sheet>
+  );
+}
+
 const KEYS: Array<[string, Key]> = [
-  ['j / k', 'keys.move'], ['Enter', 'keys.open'], ['e', 'keys.done'], ['r', 'keys.reply'], ['l', 'keys.later'], ['a', 'keys.archive'],
+  ['⌘K', 'keys.palette'], ['j / k', 'keys.move'], ['Enter', 'keys.open'], ['e', 'keys.done'], ['r', 'keys.reply'], ['l', 'keys.later'], ['a', 'keys.archive'],
   ['c', 'keys.write'], ['g i', 'keys.goInbox'], ['g m', 'keys.goMail'], ['g a', 'keys.goActivity'], ['Esc', 'keys.close'],
 ];
 
@@ -258,11 +307,12 @@ function PlaceView(): JSX.Element {
   }
 }
 
-function useKeys(openKeys: () => void): void {
+function useKeys(openKeys: () => void, openPalette: () => void): void {
   useEffect(() => {
     let leader = 0;
     const onKey = (event: KeyboardEvent): void => {
       const target = event.target as HTMLElement | null;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); openPalette(); return; }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
       if (document.querySelector('.sheet, .popover')) return;
@@ -289,7 +339,8 @@ function useKeys(openKeys: () => void): void {
 function Shell(): JSX.Element {
   const [menu, setMenu] = useState(false);
   const [keys, setKeys] = useState(false);
-  useKeys(() => setKeys(true));
+  const [palette, setPalette] = useState(false);
+  useKeys(() => setKeys(true), () => setPalette(true));
   useEffect(() => {
     void refreshOverview().catch(() => undefined);
     openLive();
@@ -343,6 +394,7 @@ function Shell(): JSX.Element {
       </div>
       <MenuSheet open={menu} onClose={() => setMenu(false)} />
       <KeysSheet open={keys} onClose={() => setKeys(false)} />
+      <Palette open={palette} onClose={() => setPalette(false)} />
       {composing.value && <Compose start={composing.value} onClose={() => { composing.value = null; }} />}
       <Toasts />
     </div>
