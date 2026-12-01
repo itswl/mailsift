@@ -28,7 +28,8 @@ import { auditTarget, buildCatalogue, type Catalogue, type Env } from './catalog
 import { grantFor, standingOf, type Standing } from './standing.js';
 import { containsSensitiveVerificationContent, extractVerificationCode } from '../imap/message.js';
 import type { MailRow } from '../services/state.js';
-import { withLink } from '../web-actions.js';
+import { resolveTarget, withLink } from '../web-actions.js';
+import { handleShaped, useHandleKey } from '../imap/mailbox.js';
 
 /** What a caller may say of a call, in its own words: kept in the ledger, and on a message the call settles. */
 const REASON_MAX = 500;
@@ -97,6 +98,12 @@ function ledger(
 /** The key of the stored record an id names, or undefined: for the ledger, which never fails a call. */
 function keyOf(env: Env, messageId: string, account?: string): string | undefined {
   try {
+    // A live handle names the stored record of that very message, when mailsift stored it.
+    if (handleShaped(messageId)) {
+      useHandleKey(env.store);
+      const resolved = resolveTarget(env.store, messageId.trim());
+      return 'target' in resolved ? resolved.target.row?.dedupKey : undefined;
+    }
     const records = env.store.recordsFor(messageId);
     const mine = account ? records.find((entry) => entry.account === account) : records[0];
     return mine?.dedupKey;
@@ -273,7 +280,7 @@ export async function decide(
   const actor: Principal = changed
     ? owner(env.principal.via)
     : agentPrincipal(before.agent, getAgent(store, before.agent)?.grants ?? {}, env.principal.via);
-  const runEnv: Env = { ...env, principal: actor, approved: true };
+  const runEnv: Env = { ...env, principal: actor, ...(before.key ? { approvedFor: before.key } : {}) };
   const args = { ...before.args, ...(changed ? withAskedFiles(changes, before.args) : {}), ...(before.reason ? { reason: before.reason } : {}) };
   try {
     const result = await invoke(runEnv, before.op, args, { approved: { proposalId: id, by } });

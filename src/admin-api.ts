@@ -28,7 +28,7 @@ import { imapErrorText } from './imap/connection.js';
 import { getLogger } from './logger.js';
 import { scopeAllowsSending } from './smtp.js';
 import {
-  checkField, crossFieldProblems, FIELD_BY_KEY, ownerOnlySetting, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, words,
+  checkField, crossFieldProblems, FIELD_BY_KEY, ownerOnlySetting, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, TRIAGE_RULE_KEYS, words,
   type FieldProblem,
 } from './settings-catalog.js';
 import { sendTestNotification } from './services/sink.js';
@@ -229,6 +229,11 @@ function mergeValues(
         problems.push({ key, message: { en: 'Only the owner changes this, at the settings page.', zh: '这一项只能由主人在设置页修改。' } });
         continue;
       }
+      // The rules that decide mail are the rules grant's, whichever operation an agent reaches them by.
+      if (byAgent && (TRIAGE_RULE_KEYS as readonly string[]).includes(key)) {
+        problems.push({ key, message: { en: 'An agent changes this with set_triage_rules, under the rules grant.', zh: '智能体需用 set_triage_rules 修改这一项（需要“修改规则”授权）。' } });
+        continue;
+      }
       if (raw === null) {
         delete values[key];
         continue;
@@ -299,13 +304,27 @@ function mailboxFrom(raw: unknown, existing: MailboxSettings | undefined): Mailb
 /** What decides which server a mailbox's password is sent to. */
 const CONNECTION_FIELDS = ['provider', 'username', 'host', 'port', 'ssl', 'smtpHost', 'smtpPort'] as const;
 
+/** Where a mailbox is read and sent from, apart from who it is: what an OAuth token is sent to. */
+const SERVER_FIELDS = ['host', 'port', 'ssl', 'smtpHost', 'smtpPort'] as const;
+
 /**
- * For an agent's save or test of a stored mailbox: a stored password goes
- * only to the server it was given for. A change of where it would be sent is
- * refused unless the password is given again with it, which the agent can
- * only do if it knows it already.
+ * For an agent's save or test of a mailbox: a credential mailsift keeps goes
+ * only to the server it was given for. A stored password: a change of where it
+ * would be sent is refused unless the password is given again with it, which
+ * the agent can only do if it knows it already. A Google or Microsoft sign-in:
+ * its token goes to the provider's own servers and nowhere else, so an agent
+ * sets no server for such a mailbox, and changes none the owner set.
  */
 function passwordMoved(existing: MailboxSettings | undefined, raw: unknown, mailbox: MailboxSettings, lang: Language): string | undefined {
+  if (isOAuthProvider(mailbox.provider) || (existing && isOAuthProvider(existing.provider))) {
+    const moved = existing
+      ? SERVER_FIELDS.some((key) => String(existing[key] ?? '') !== String(mailbox[key] ?? ''))
+      : SERVER_FIELDS.some((key) => mailbox[key] !== undefined);
+    if (!moved) return undefined;
+    return lang === 'zh-CN'
+      ? '用 Google 或 Microsoft 登录的邮箱只连接服务商自己的服务器；服务器设置只能由主人在设置页修改。'
+      : 'A mailbox that signs in with Google or Microsoft is reached only at the provider\'s own servers; its server settings are the owner\'s to change, at the settings page.';
+  }
   if (!existing?.password) return undefined;
   const typed = raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)['password'] === 'string'
     && ((raw as Record<string, unknown>)['password'] as string).length > 0;
@@ -691,7 +710,8 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
 
     case '/api/admin/test/notifications': {
       if (!allowTest(ctx.client)) return fail(429, 'rate_limited', zh ? '测试太频繁，请稍后再试。' : 'Too many tests; wait a moment.');
-      const merged = mergeValues(readSettings().values, body['values'], lang);
+      // Tried with what is stored: a value to try is held to what the caller may save, or a stored secret would go where it named.
+      const merged = mergeValues(readSettings().values, body['values'], lang, undefined, Boolean(ctx.byAgent));
       if (Object.keys(merged.errors).length) return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors: merged.errors });
       try {
         const delivered = await sendTestNotification(merged.values, lang);
@@ -703,7 +723,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
 
     case '/api/admin/test/model': {
       if (!allowTest(ctx.client)) return fail(429, 'rate_limited', zh ? '测试太频繁，请稍后再试。' : 'Too many tests; wait a moment.');
-      const merged = mergeValues(readSettings().values, body['values'], lang);
+      const merged = mergeValues(readSettings().values, body['values'], lang, undefined, Boolean(ctx.byAgent));
       if (Object.keys(merged.errors).length) return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors: merged.errors });
       const result = await testModel(merged.values, lang);
       return result.ok ? ok({ ok: true, message: result.message }) : fail(400, 'model_failed', result.message);

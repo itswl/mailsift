@@ -243,7 +243,7 @@ export function argsInView(op: string, args: Record<string, unknown>, secret: (k
       };
     });
   }
-  if (op === 'update_settings' && args['values'] && typeof args['values'] === 'object') {
+  if ((op === 'update_settings' || op === 'test_model' || op === 'test_notifications') && args['values'] && typeof args['values'] === 'object') {
     out['values'] = Object.fromEntries(Object.entries(args['values'] as Record<string, unknown>).map(([key, value]) => [
       key, secret(key) && typeof value === 'string' && value !== '' ? { secret: true } : value,
     ]));
@@ -253,6 +253,8 @@ export function argsInView(op: string, args: Record<string, unknown>, secret: (k
     if (typeof mailbox['password'] === 'string' && mailbox['password']) mailbox['password'] = { secret: true };
     out['mailbox'] = mailbox;
   }
+  // The address a provider's sign-in came back to carries its one-time code: said to be there, not shown.
+  if (op === 'manage_mailbox' && typeof args['url'] === 'string' && args['url']) out['url'] = { secret: true };
   return out;
 }
 

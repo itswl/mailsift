@@ -14,7 +14,8 @@ import { standing } from '../agents/principal.js';
 import { workedAgent } from '../agents/registry.js';
 import { handToOwner, hasWork, holdSeconds, listWork, releaseMail, takeMail, takenMinutes } from '../agents/work.js';
 import { APP_VERSION } from '../version.js';
-import { configuredAccounts } from '../web-actions.js';
+import { configuredAccounts, deviceId } from '../web-actions.js';
+import { readSettings } from '../services/settings-store.js';
 import { serverZone, type Builder } from './catalogue.js';
 import { decide } from './gate.js';
 import { grantsOf, standingOf } from './standing.js';
@@ -34,6 +35,24 @@ export function ownerInstructions(): string {
  * secrets masked), the message it is about, and up to ten of the messages an
  * action on several names, with how many there are.
  */
+function namedIn(store: Builder['store'], proposal: Proposal): Record<string, unknown> {
+  const id = typeof proposal.args['id'] === 'string' ? proposal.args['id'] : '';
+  if (!id) return {};
+  if (proposal.op === 'remove_push_device') {
+    const device = store.listPushSubscriptions().find((sub) => deviceId(sub.endpoint) === id);
+    return device ? { device: device.label || id } : {};
+  }
+  if (proposal.op === 'manage_mailbox') {
+    try {
+      const mailbox = readSettings().mailboxes.find((entry) => entry.id === id);
+      return mailbox ? { mailbox: mailbox.username } : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
 export function viewOfProposal(b: Builder, proposal: Proposal): Record<string, unknown> {
   const store = b.store;
   const row = proposal.key ? store.getMail(proposal.key) : undefined;
@@ -54,6 +73,8 @@ export function viewOfProposal(b: Builder, proposal: Proposal): Record<string, u
     ...(proposal.account ? { account: proposal.account } : {}),
     ...(row ? { mail: { subject: row.subject, sender: row.sender, senderName: row.senderName, importance: row.importance, summary: row.summary } } : {}),
     args: argsInView(proposal.op, proposal.args, (key) => SECRET_KEYS.has(key)),
+    // What an id in the arguments names, so the card can say it: a device, a mailbox.
+    ...namedIn(store, proposal),
     ...(Array.isArray(proposal.args['messageIds']) ? { targets: targetsOf(proposal.args['messageIds'] as unknown[]) } : {}),
     ...(proposal.decidedAt ? { decidedAt: proposal.decidedAt, decidedBy: proposal.decidedBy } : {}),
     ...(proposal.decisionNote ? { note: proposal.decisionNote } : {}),

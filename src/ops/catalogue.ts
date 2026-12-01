@@ -54,7 +54,7 @@ import { APP_VERSION } from '../version.js';
 import { insecureChannelResponse, requestChannel } from '../web-access.js';
 import { bootId, restartState, serverMode, startedAt } from '../services/runtime-control.js';
 import {
-  actOnMail, asWriteSession, awaitEarlierSend, configuredAccounts, defaultBackend, earlierSend, forwardDraft,
+  actOnMail, asWriteSession, awaitEarlierSend, carriesSecret, configuredAccounts, defaultBackend, earlierSend, forwardDraft,
   forgetLive, handlePush, letterText, routeActions,
   liveRead, markHandled, rememberWhereabouts, replyDraft, requestTimeoutMs, resolveTarget, saveSignature, sendMessage,
   SIGNATURE_MAX_CHARS, signatureOf, snoozeMail, webPushEnabled, whereabouts, type WebBackend,
@@ -507,12 +507,13 @@ export interface Env {
    */
   reason?: string | undefined;
   /**
-   * Carried out on the owner's word: a proposal they approved, run as the
-   * agent that asked. What waits for the owner (a message handed to them, one
-   * another agent has, mail carrying a code) is theirs to let through, and
-   * their yes does.
+   * Carried out on the owner's word: the stored message a proposal they
+   * approved is about, the one its card showed them. That message is theirs to
+   * let through (handed to them, or another agent's); every other message the
+   * act names is guarded as for the agent, and so is mail carrying a code,
+   * which their yes does not open to an agent not granted codes.
    */
-  approved?: boolean | undefined;
+  approvedFor?: string | undefined;
 }
 
 /** What a caller is told of an operation, and what it takes. */
@@ -606,10 +607,11 @@ export function buildCatalogue(env: Env): Catalogue {
   const writable = may(principal, 'send');
   /**
    * Whether this caller is shown what a verification code, a sign-in link or a
-   * credential mail says, and may quote or forward one: the owner, an agent
-   * granted codes, and an act the owner said yes to, card in hand.
+   * credential mail says, and may quote or forward one: the owner, and an
+   * agent granted codes. An approval does not stand in for the grant: a card
+   * need not show which message a live handle names.
    */
-  const seesCodes = principal.kind === 'owner' || may(principal, 'codes') || Boolean(env.approved);
+  const seesCodes = principal.kind === 'owner' || may(principal, 'codes');
   /**
    * The kind of sensitive message this is, when it is one and this caller is
    * not shown such: its subject and text are then given as WITHHELD says.
@@ -792,8 +794,8 @@ export function buildCatalogue(env: Env): Catalogue {
   const queueGuard = (ref: string): void => {
     const row = handleShaped(ref) ? storedOfHandle(ref) : store.getMail(ref);
     if (!row) return;
-    // The owner's own act, or one they said yes to: theirs, whatever waits for them or an agent has.
-    if (principal.kind === 'owner' || env.approved) {
+    // The owner's own act, or the message of one they said yes to, card in hand: theirs, whatever waits for them or an agent has.
+    if (principal.kind === 'owner' || (env.approvedFor !== undefined && row.dedupKey === env.approvedFor)) {
       store.ownerTouched(row.dedupKey);
       return;
     }
@@ -1619,6 +1621,18 @@ export function buildCatalogue(env: Env): Catalogue {
         throw new McpToolError('ACCOUNT_UNKNOWN', 'mail account not found');
       }
       const asked = lookupOf(account.username, messageId);
+      // A file of a message that carries a code, a sign-in link or a credential is for a caller who may see those.
+      if (!seesCodes) {
+        // The stored record of the message, when there is one (its key is the record's own), else the handle or the id as given.
+        const stored = handleShaped(messageId) ? undefined : store.recordsFor(asked.messageId).find((record) => record.account === account.username);
+        const resolved = resolveTarget(store, stored ? stored.dedupKey : handleShaped(messageId) ? messageId : `${account.username}|${asked.messageId}`);
+        const target = 'target' in resolved ? resolved.target : undefined;
+        if (!target || await carriesSecret(target, pageBackend)) {
+          store.recordMcpAudit('resource:mail-attachment', client, false, `${accountName}|${messageId}|${partId}`);
+          throw new McpToolError('NOT_GRANTED', 'this message carries a verification code, a sign-in link or a credential, or could not be read to say, and its files need the codes grant',
+            'Leave it to the owner, or hand it to them with hand_to_owner.');
+        }
+      }
       const downloaded = await fetchAttachmentByMessageId(account, asked.messageId, partId, asked.hint).catch((error: unknown) => {
         store.recordMcpAudit('resource:mail-attachment', client, false, `${accountName}|${messageId}|${partId}`);
         throw liveFailure(error, `could not read ${accountName}`);
@@ -2761,6 +2775,12 @@ export function buildCatalogue(env: Env): Catalogue {
       loadConfig();
       // Said in this tool's own words: the page's are about its search field.
       if (!args.query.trim()) throw new McpToolError('INVALID_ARGUMENT', 'query holds nothing to search for', 'Give the words to search for in query.');
+      // The mailbox matches inside a message's text: a number searched for digit by digit ("code is 4", "code is 48")
+      // would spell out a code. Three digits in a row are for a caller who may see codes.
+      if (!seesCodes && /\d{3,}/.test(args.query)) {
+        throw new McpToolError('NOT_GRANTED', 'searching the mailbox for three or more digits in a row needs the codes grant',
+          'A search of the mailbox looks inside messages, where it could find a verification code a digit at a time. search_mail finds numbers in what mailsift stored (subjects and summaries).');
+      }
       return json(pageAnswer(await asPage((ctx) => mailboxSearch({
         account: args.account, q: args.query, folder: args.folder ?? null, before: args.before ?? null, limit: args.limit,
       }, store, ctx))));

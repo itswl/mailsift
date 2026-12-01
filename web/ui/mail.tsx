@@ -241,7 +241,21 @@ function AskDetails(props: { proposal: Proposal }): JSX.Element | null {
       break;
     }
     case 'update_settings':
+    case 'test_model':
+    case 'test_notifications':
       for (const [key, value] of Object.entries((args['values'] ?? {}) as Record<string, unknown>)) add(key, settingValue(value));
+      break;
+    case 'remove_push_device':
+      add(t('ask.field.device'), String(proposal.device ?? args['id'] ?? ''));
+      break;
+    case 'retry_dead_letter':
+      add(t('ask.field.message'), String(args['deadKey'] ?? ''));
+      break;
+    case 'record_feedback':
+      add(t('ask.field.note'), String(args['note'] ?? ''));
+      break;
+    case 'hand_to_owner':
+      add(t('ask.field.tell'), args['tell'] === false ? t('ask.tell.no') : t('ask.tell.yes'));
       break;
     case 'set_triage_rules':
       add(t('ask.rules.always'), names(args['alwaysImportant']));
@@ -251,6 +265,8 @@ function AskDetails(props: { proposal: Proposal }): JSX.Element | null {
       break;
     case 'manage_mailbox': {
       add(t('ask.field.action'), String(args['action'] ?? ''));
+      add(t('ask.field.mailbox'), String(proposal.mailbox ?? args['id'] ?? ''));
+      if (args['url']) add(t('ask.field.signIn'), t('ask.secret'));
       for (const [key, value] of Object.entries((args['mailbox'] ?? {}) as Record<string, unknown>)) {
         add(key, value && typeof value === 'object' && !Array.isArray(value) ? t('ask.secret') : Array.isArray(value) ? value.join(', ') : String(value ?? ''));
       }

@@ -53,6 +53,8 @@ export interface Proposal {
   id: number; agent: string; op: string; title: string; reason: string; createdAt: string; expiresAt: string;
   status?: string; messageId?: string; account?: string; args?: Record<string, any>;
   mail?: { subject: string | null; sender: string | null; senderName: string | null; importance: string | null; summary?: string | null };
+  /** What an id in the arguments names: the device to stop telling, the mailbox to change. */
+  device?: string; mailbox?: string;
   /** For an action on several messages: how many, and the first ten as stored. */
   targets?: { count: number; mail: Array<{ messageId: string; subject?: string | null; sender?: string | null; senderName?: string | null }> };
   note?: string; error?: { code?: string; message?: string }; decidedAt?: string; decidedBy?: string;

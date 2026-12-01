@@ -305,19 +305,25 @@ export const SECTION_TITLES: Record<SectionId, Words> = {
 
 export const FIELD_BY_KEY = new Map(SETTING_FIELDS.map((field) => [field.key, field]));
 
-/** Sections an agent granted the settings reads and does not change: how agents are held, who reaches mailsift, and as whom it signs in to providers. */
-const OWNER_SECTIONS = new Set<SectionId>(['agents', 'access', 'oauth']);
+/**
+ * Sections an agent granted the settings reads and does not change: how agents
+ * are held, who reaches mailsift, as whom it signs in to providers, and how
+ * and where the owner is told (every output, its secrets, push, dry run).
+ */
+const OWNER_SECTIONS = new Set<SectionId>(['agents', 'access', 'oauth', 'notifications']);
 /**
  * Settings outside those an agent does not change either: where mailsift
- * sends what it holds (the model's endpoints, the notifications, the
- * heartbeat and the metrics) with the secrets sent there, and the switches
- * that keep codes and identifiers from the model.
+ * sends what it holds (the model's endpoints with their keys, the metrics),
+ * the switches that keep codes and identifiers from the model, when the owner
+ * is told (the push level, the digest), the switch that lets mail be sent at
+ * all, and how long the record of what was done is kept.
  */
 const OWNER_KEYS = new Set([
   'LLM_BASE_URL', 'LLM_API_KEY', 'DECIDER_BASE_URL', 'DECIDER_API_TOKEN',
-  'FEISHU_WEBHOOK_URL', 'FEISHU_WEBHOOK_SECRET', 'WEBHOOK_URL', 'WEBHOOK_TOKEN', 'HEARTBEAT_PING_URL',
   'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT',
   'LLM_SKIP_SENSITIVE', 'SENSITIVE_SECRET_MAIL', 'LLM_REDACT_PII',
+  'PUSH_MIN_IMPORTANCE', 'DIGEST_ENABLED', 'DIGEST_HOUR', 'DIGEST_MIN_IMPORTANCE',
+  'SMTP_ENABLED', 'STATE_RETENTION_DAYS',
 ]);
 
 /**

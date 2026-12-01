@@ -21,14 +21,14 @@
  */
 import type { IncomingMessage } from 'node:http';
 import { errorBody, McpToolError, statusOf } from './mcp-errors.js';
-import type { Principal } from './agents/principal.js';
+import { may, type Principal } from './agents/principal.js';
 import { AttachmentNotFoundError, AttachmentTooLargeError, fetchAttachmentByMessageId } from './imap/client.js';
 import { buildCatalogue, MCP_MAX_REQUEST_BODY_BYTES, type Env, type InFlight } from './ops/catalogue.js';
 import { invoke, shown } from './ops/gate.js';
 import { standingOf } from './ops/standing.js';
 import type { StateStore } from './services/state.js';
 import type { PollStats } from './services/watcher.js';
-import { mailboxFailure, resolveTarget, sendBodyLimit, type WebBackend } from './web-actions.js';
+import { carriesSecret, defaultBackend, mailboxFailure, resolveTarget, sendBodyLimit, type WebBackend } from './web-actions.js';
 import { BodyTooLargeError, crossSite, json, readBody, timedOut, within, type WebResponse } from './web-http.js';
 import { liveHub } from './web-live.js';
 import type { Language } from './lang.js';
@@ -115,6 +115,13 @@ async function attachment(params: URLSearchParams, env: Env): Promise<WebRespons
     return failed(new McpToolError('NOT_FOUND', 'mail record not found'));
   }
   const { account, messageId, hint } = resolved.target;
+  // A file of a message that carries a code, a sign-in link or a credential (a key, say) is for a caller who may see those.
+  const seesCodes = env.principal.kind === 'owner' || may(env.principal, 'codes');
+  if (!seesCodes && await carriesSecret(resolved.target, { ...defaultBackend, ...(env.backend ?? {}) })) {
+    catalogue.audited('attachment', false, target);
+    return failed(new McpToolError('NOT_GRANTED', 'this message carries a verification code, a sign-in link or a credential, and its files need the codes grant',
+      'Leave it to the owner, or hand it to them with hand_to_owner.'));
+  }
   try {
     const found = await within(fetchAttachmentByMessageId(account, messageId, partId, hint), ATTACHMENT_TIMEOUT_MS);
     if (timedOut(found)) {

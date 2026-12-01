@@ -134,7 +134,8 @@ export async function binsOrSpams(address: string, destination: string, backend:
   const account = accountNamed(address);
   if (!account) return false;
   try {
-    const folders = await within(backend.folders(account), BROWSE_TIMEOUT_MS);
+    // What each folder is for is all that is asked: not how many messages each holds.
+    const folders = await within(backend.folders(account, { counts: false }), BROWSE_TIMEOUT_MS);
     if (timedOut(folders)) return true;
     const path = destination.trim().toLowerCase();
     return folders.some((folder) => {

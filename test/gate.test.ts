@@ -321,6 +321,24 @@ describe('the gate', () => {
     }
   });
 
+  it('keeps a search of the mailbox for a number to callers who may see codes, which it could spell out a digit at a time', async () => {
+    const store = seeded();
+    const searched: string[] = [];
+    const mailbox = {
+      ...backend,
+      search: async (_account: unknown, options: { query: string }) => {
+        searched.push(options.query);
+        return { account: 'me@qq.com', query: options.query, folders: ['INBOX'], items: [], total: 0, next: null };
+      },
+    } as unknown as Partial<WebBackend>;
+    const refusal = await refusalOf(asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query: 'code is 482' }, { backend: mailbox }));
+    expect(refusal).toMatchObject({ code: 'NOT_GRANTED' });
+    expect(await asAgent(store, OPERATOR, 'search_mailbox', { account: 'me@qq.com', query: 'invoice 42' }, { backend: mailbox })).toMatchObject({ total: 0 });
+    expect(await asAgent(store, agent('keyholder', { codes: 'on' }), 'search_mailbox', { account: 'me@qq.com', query: 'invoice 4821' }, { backend: mailbox })).toMatchObject({ total: 0 });
+    expect(await asOwner(store, 'search_mailbox', { account: 'me@qq.com', query: 'code is 482' }, { backend: mailbox })).toMatchObject({ total: 0 });
+    expect(searched).toEqual(['invoice 42', 'invoice 4821', 'code is 482']);
+  });
+
   it('keeps a code out of a subject an agent not granted codes is shown, and the rest of the subject in', () => {
     const value = { mail: [{ subject: '482913 is your verification code' }, { subject: 'Invoice 482913 is due' }] };
     const forAgent = shown(value, agentPrincipal('b', ROLES.operator));
@@ -396,32 +414,53 @@ describe('the queue, with agents at work', () => {
     expect(store.getMail('k1')!.handledAt).toBeNull();
   });
 
-  it('lets the owner’s yes carry an agent’s letter to a message handed to them, and the forward of a code they saw', async () => {
+  it('lets the owner’s yes carry an agent’s letter to the message its card showed, and not a code to an agent without the grant', async () => {
     const store = seeded();
     store.handOver('k1', 'agent:hermes', 'needs your signature', false);
-    const original = {
+    const message = (id: string, subject: string, text: string) => ({
       folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 17, uidValidity: '9',
       readable: {
-        html: null, htmlOmitted: false, text: 'Your verification code is 482913.', quoted: '', truncated: false,
-        from: { name: 'Bank', address: 'no-reply@bank.example' }, to: [{ name: '', address: 'me@qq.com' }], cc: [], replyTo: [],
-        subject: 'Your code', date: '2026-11-10T08:00:00.000Z', messageId: '<k1@x>', inReplyTo: null, references: [],
+        html: null, htmlOmitted: false, text, quoted: '', truncated: false,
+        from: { name: 'Vendor', address: 'billing@vendor.com' }, to: [{ name: '', address: 'me@qq.com' }], cc: [], replyTo: [],
+        subject, date: '2026-11-10T08:00:00.000Z', messageId: id, inReplyTo: null, references: [],
         auth: { result: 'pass' }, unsubscribe: null, inlineImages: 0,
       },
-    };
+    });
     const sent: Array<Record<string, any>> = [];
     const mailbox = {
-      ...backend, read: async () => original, attachments: async () => ({ folder: 'INBOX', manifest: { items: [], truncated: false } }),
+      ...backend,
+      read: async (_account: unknown, messageId: string) => (messageId === '<k2@x>'
+        ? message('<k2@x>', 'Your code', 'Your verification code is 482913.')
+        : message('<k1@x>', 'Contract', 'Please sign the attached contract.')),
+      attachments: async () => ({ folder: 'INBOX', manifest: { items: [], truncated: false } }),
       sending: () => ({ available: true }), savesSentCopy: () => false, appendSent: async () => 'Sent',
       send: async (_account: unknown, mail: Record<string, any>) => { sent.push(mail); return { messageId: `<sent${sent.length}@x>`, raw: Buffer.from('r'), copy: Buffer.from('r'), accepted: mail['to'], rejected: [] }; },
     } as unknown as Partial<WebBackend>;
     await asAgent(store, APPRENTICE, 'send_mail', { replyTo: 'k1', text: 'Signed and attached.', quote: false, reason: 'the owner signed it' }, { backend: mailbox });
-    await asAgent(store, APPRENTICE, 'send_mail', { forward: 'k1', to: ['me@other.example'], text: '', reason: 'the owner asked for it on the other address' }, { backend: mailbox });
-    for (const asked of listProposals(store).reverse()) {
-      const decided = await asOwner(store, 'decide_proposal', { id: asked.id, decision: 'approve' }, { backend: mailbox });
-      expect(decided['proposal'], asked.title).toMatchObject({ status: 'approved' });
-    }
-    expect(sent).toHaveLength(2);
-    expect(String(sent[1]!['text'])).toContain('482913');
+    await asAgent(store, APPRENTICE, 'send_mail', { forward: 'k2', to: ['me@other.example'], text: '', reason: 'the owner asked for it on the other address' }, { backend: mailbox });
+    const [forward, reply] = listProposals(store);
+    // The answer to the message handed to the owner, which its card showed: the owner's yes lets it through.
+    const answered = await asOwner(store, 'decide_proposal', { id: reply!.id, decision: 'approve' }, { backend: mailbox });
+    expect(answered['proposal'], JSON.stringify(answered['error'])).toMatchObject({ status: 'approved' });
+    // A code is the codes grant's: the owner's yes on a card does not open it to an agent that has not got it.
+    const refused = await asOwner(store, 'decide_proposal', { id: forward!.id, decision: 'approve' }, { backend: mailbox });
+    expect(refused).toMatchObject({ proposal: { status: 'failed' }, error: { code: 'NOT_GRANTED' } });
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent)).not.toContain('482913');
+  });
+
+  it('lets the owner’s yes on an action on several messages through only for what no one handed over or took', async () => {
+    const store = seeded();
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageIds: ['k1', 'k2', 'k3'], reason: 'all receipts' }, { backend });
+    // Handed to the owner after the proposal was filed: the card the owner said yes to did not show that.
+    store.handOver('k1', 'agent:hermes', 'the bank needs a signature', false);
+    const [asked] = listProposals(store);
+    const decided = await asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'approve' }, { backend });
+    expect(decided['proposal']).toMatchObject({ status: 'approved' });
+    const results = (decided['result'] as { results: Array<{ messageId: string; status: string; code?: string }> }).results;
+    expect(results.find((result) => result.messageId === 'k1')).toMatchObject({ status: 'failed', code: 'ACTION_REFUSED' });
+    expect(store.getMail('k1')!.handledAt).toBeNull();
+    expect(store.getMail('k2')!.handledBy).toBe('agent:trainee');
   });
 
   it('tells nobody of a message the owner takes over from an agent: they have it in front of them', async () => {

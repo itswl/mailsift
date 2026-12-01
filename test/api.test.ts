@@ -6,6 +6,7 @@ import { listProposals } from '../src/agents/proposals.js';
 import { routeApi } from '../src/api.js';
 import * as imap from '../src/imap/client.js';
 import { liveHandle } from '../src/imap/mailbox.js';
+import { SENSITIVE_WORDS } from '../src/imap/message.js';
 import { MCP_MAX_REQUEST_BODY_BYTES } from '../src/ops/catalogue.js';
 import { closeSettingsStore } from '../src/services/settings-store.js';
 import { StateStore } from '../src/services/state.js';
@@ -361,6 +362,21 @@ describe('the live line', () => {
 
 describe('the bytes of one attachment', () => {
   const pdf = { partId: '2', filename: 'Q3 report.pdf', contentType: 'application/pdf', inline: false };
+
+  it('keeps the files of a message carrying a code, a sign-in link or a credential from an agent not granted codes', async () => {
+    // Filed as such mail is: under words that say only what it is, with its code kept apart.
+    store.markSeen('code-1', 'me@qq.com', SENSITIVE_WORDS.secret.subject);
+    store.recordOutcome('code-1', 'warning', true, { messageId: '<key@x>', sender: 'ops@vendor.com', folder: 'INBOX' });
+    store.rememberUid('code-1', 'INBOX', 21, '9');
+    vi.mocked(imap.fetchAttachmentByMessageId).mockResolvedValue({ metadata: { ...pdf, filename: 'id_ed25519' }, content: Buffer.from('-----BEGIN KEY-----') });
+    const refused = await api(READER, '/v1/attachment?id=code-1&part=2');
+    expect(refused.answer.status).toBe(403);
+    expect(refused.json).toMatchObject({ ok: false, error: { code: 'NOT_GRANTED' } });
+    expect(vi.mocked(imap.fetchAttachmentByMessageId)).not.toHaveBeenCalled();
+    // The owner, and an agent granted codes, have it.
+    expect((await api(OWNER, '/v1/attachment?id=code-1&part=2')).answer.status).toBe(200);
+    expect((await api(agentPrincipal('keyholder', { codes: 'on' }, 'http'), '/v1/attachment?id=code-1&part=2')).answer.status).toBe(200);
+  });
 
   it('needs the message and the part, and is read with GET', async () => {
     for (const path of ['/v1/attachment', '/v1/attachment?id=k1', '/v1/attachment?part=2', '/v1/attachment?id=%20&part=2']) {

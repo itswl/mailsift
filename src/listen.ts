@@ -118,33 +118,60 @@ export function rateTableSize(): number {
 /** Every budget whole again, and no token remembered: for a server started anew in the same process (the tests). */
 export function forgetBudgets(): void {
   for (const table of [agentRate, addressRate, strangerRate, pageRate]) table.clear();
-  namedTokens.clear();
+  knownTokens.clear();
 }
 
-/** Who a token names, remembered for a few seconds so that counting a request costs no lookup each time. */
-const namedTokens = new Map<string, { name: string | null; at: number }>();
-const NAMED_FOR_MS = 10_000;
-
 /**
- * The agent a token names, for its budget: the request itself is refused or
- * admitted by the lookup its route makes, so a name remembered a moment too
- * long only counts against an agent that is already refused.
+ * The agents tokens named lately, by digest, for their budgets: so that
+ * counting a request costs no lookup each time. A name is looked up again
+ * after a minute, so a token taken away stops counting against its agent.
+ * Only tokens that named an agent are kept here: one that names nobody leaves
+ * nothing behind, and cannot push the others out.
  */
-function tokenOwner(token: string, now = Date.now()): string | undefined {
-  if (!token || token.length > 512) return undefined;
-  const digest = tokenDigest(token);
-  const known = namedTokens.get(digest);
-  if (known && now - known.at < NAMED_FOR_MS) return known.name ?? undefined;
-  let name: string | null = null;
+const knownTokens = new Map<string, { name: string; at: number }>();
+const KNOWN_FOR_MS = 60_000;
+const KNOWN_MAX = 1_000;
+const STRANGER = 'too many attempts with a token that names no agent; wait a minute';
+
+function lookupName(token: string): string | undefined {
   const store = new StateStore();
   try {
-    name = agentByToken(store, token)?.name ?? null;
+    return agentByToken(store, token)?.name;
   } finally {
     store.close();
   }
-  if (namedTokens.size >= 1_000) namedTokens.clear();
-  namedTokens.set(digest, { name, at: now });
-  return name ?? undefined;
+}
+
+function remember(digest: string, name: string, now: number): void {
+  knownTokens.delete(digest);
+  if (knownTokens.size >= KNOWN_MAX) {
+    const oldest = knownTokens.keys().next().value;
+    if (oldest !== undefined) knownTokens.delete(oldest);
+  }
+  knownTokens.set(digest, { name, at: now });
+}
+
+/**
+ * The agent a token names, for its budget, or the refusal of an address that
+ * spent its tries with tokens that name nobody. A token not seen lately is
+ * charged to that small budget before it costs a lookup, unless it named an
+ * agent the last time. Whether the request is let in is still the route's to
+ * say, by its own lookup.
+ */
+function agentOfToken(client: string, token: string, now: number): { name?: string; refused?: string } {
+  if (!token || token.length > 512) return allowStrangerRequest(client, now) ? {} : { refused: STRANGER };
+  const digest = tokenDigest(token);
+  const known = knownTokens.get(digest);
+  if (known && now - known.at < KNOWN_FOR_MS) return { name: known.name };
+  if (!known && !allowStrangerRequest(client, now)) return { refused: STRANGER };
+  const name = lookupName(token);
+  if (name) {
+    remember(digest, name, now);
+    return { name };
+  }
+  knownTokens.delete(digest);
+  if (known && !allowStrangerRequest(client, now)) return { refused: STRANGER };
+  return {};
 }
 
 /**
@@ -156,9 +183,10 @@ function tokenOwner(token: string, now = Date.now()): string | undefined {
 export function overBudget(client: string, token: string, mcp: boolean, asset: boolean, now = Date.now()): string | undefined {
   if (!mcp && !token) return asset || allowWebRequest(client, now) ? undefined : 'too many requests from this address; wait a moment';
   if (!allowAddressRequest(client, now)) return 'too many requests from this address; wait a moment';
-  const name = tokenOwner(token, now);
-  if (name) return allowMcpRequest(`agent:${name}`, now) ? undefined : `too many requests from ${name} this minute; wait a moment`;
-  return allowStrangerRequest(client, now) ? undefined : 'too many attempts with a token that names no agent; wait a minute';
+  const who = agentOfToken(client, token, now);
+  if (who.refused) return who.refused;
+  if (who.name) return allowMcpRequest(`agent:${who.name}`, now) ? undefined : `too many requests from ${who.name} this minute; wait a moment`;
+  return undefined;
 }
 
 function clientFingerprint(value: string): string {

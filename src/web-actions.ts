@@ -59,7 +59,7 @@ import {
 import type { Language } from './lang.js';
 import { getLogger } from './logger.js';
 import { suppressSelfForwards } from './services/triage.js';
-import { sensitiveKindOf, type SensitiveKind } from './imap/message.js';
+import { SENSITIVE_WORDS, sensitiveKindOf, type SensitiveKind } from './imap/message.js';
 
 const log = getLogger('web');
 
@@ -84,7 +84,8 @@ export interface WebBackend {
   draft: (input: DraftInput) => Promise<{ draft: string }>;
   testPush: (store: StateStore, endpoint: string) => Promise<PushSendResult>;
   /** A mailbox's folders, with their counts where the server gives them cheaply. */
-  folders: (account: Account) => Promise<MailboxFolder[]>;
+  /** A mailbox's folders; with `counts: false`, without asking the server how many each holds, which is one request a folder. */
+  folders: (account: Account, options?: { counts?: boolean }) => Promise<MailboxFolder[]>;
   /** One page of a folder, newest first, live. */
   browse: (account: Account, folder: string, options: { before?: string | null; limit?: number; firstOf?: FirstOf }) => Promise<LivePage>;
   /**
@@ -133,7 +134,7 @@ export const defaultBackend: WebBackend = {
     }
   },
   openStore: () => new StateStore(),
-  folders: (account) => mailboxFolders(account, { counts: true }),
+  folders: (account, options) => mailboxFolders(account, { counts: options?.counts ?? true }),
   browse: browseFolder,
   search: searchMailbox,
   bulk: applyMailActions,
@@ -567,6 +568,30 @@ export interface ActionContext {
    */
   codes?: boolean;
 }
+
+/**
+ * Whether the message a target names carries a verification code, a sign-in
+ * link or a credential, read as the reader reads it (from the copy kept a few
+ * minutes, else the mailbox). One that cannot be read is taken to carry one:
+ * this decides what a caller who may not see codes is given of it.
+ */
+export async function carriesSecret(target: MailTarget, backend: WebBackend): Promise<boolean> {
+  // A stored message was judged when it came: one that carries a code, a link or a credential was filed under
+  // words that say only that, with its code kept apart. No need to read it again.
+  if (target.row) return Boolean(target.row.verificationCode) || SENSITIVE_SUBJECTS.has(target.row.subject ?? '');
+  try {
+    const live = await within(liveRead(target, backend), LIVE_TIMEOUT_MS);
+    if (timedOut(live)) return true;
+    if (!live) return false;
+    const r = live.readable;
+    return Boolean(sensitiveKindOf(r.subject || target.view.subject || '', `${r.text}\n${r.quoted}`));
+  } catch {
+    return true;
+  }
+}
+
+/** The subjects a sensitive message is stored under in place of its own (see the watcher). */
+const SENSITIVE_SUBJECTS = new Set(Object.values(SENSITIVE_WORDS).map((words) => words.subject));
 
 /** What each kind of sensitive message carries, as a refusal names it. */
 const SENSITIVE_CARRIES: Record<SensitiveKind, string> = {
@@ -1940,7 +1965,7 @@ function requestOrigin(req: IncomingMessage): string | undefined {
 }
 
 /** A name for a device that is safe to hand to the page: not the endpoint, which is where pushes go. */
-const deviceId = (endpoint: string): string => createHash('sha256').update(endpoint, 'utf8').digest('hex').slice(0, 16);
+export const deviceId = (endpoint: string): string => createHash('sha256').update(endpoint, 'utf8').digest('hex').slice(0, 16);
 
 /**
  * The page's notification routes: which devices are told about mail by push,
