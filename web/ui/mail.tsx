@@ -19,7 +19,8 @@ import { Actor, Do, Ring, Sheet } from './kit.tsx';
 export function dueWords(deadline: string | null | undefined): { text: string; late: boolean } | undefined {
   if (!deadline) return undefined;
   const at = Date.parse(deadline);
-  if (!Number.isFinite(at)) return { text: deadline, late: false };
+  // What the model wrote when it is not a date ("10 minutes", "end of week"): said as a deadline, as written.
+  if (!Number.isFinite(at)) return { text: `${t('read.deadline')} ${deadline}`, late: false };
   const days = Math.round((at - Date.now()) / 86_400_000);
   if (at < Date.now() && days < 0) return { text: t('mail.overdue'), late: true };
   return { text: t('mail.due', { when: when(deadline) }), late: days <= 0 };
