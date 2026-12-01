@@ -16,8 +16,9 @@
  *   there were no agent.
  *
  * Two things keep the hold from costing the owner anything. Nothing is held
- * unless an agent that may take mail is listening: one that asked for work in
- * the last few minutes, or that is woken at an address which last answered.
+ * unless an agent that may take mail is listening: one that asked for work
+ * (list_work) in the last few minutes, or that is woken at an address which
+ * last answered. An agent that only reads mail now and then is not one.
  * And a verification code is never held: it is gone in minutes.
  *
  * Whatever an agent keeps from the owner, it keeps only while it has the
@@ -56,10 +57,10 @@ export function takenMinutes(): number {
   return boundedSetting('AGENT_TAKEN_MINUTES', DEFAULT_TAKEN_MINUTES, 5, 240);
 }
 
-/** Whether this agent could be the one a message is held for: it may take mail, and it is there to do it. */
+/** Whether this agent could be the one a message is held for: it may take mail, and it is working the queue. */
 function listens(agent: Agent, now: number): boolean {
   if (!agent.active || modeOf(agent.grants, 'triage') !== 'on') return false;
-  if (agent.lastSeenAt && now - Date.parse(agent.lastSeenAt) <= LISTENING_MS) return true;
+  if (agent.lastWorkAt && now - Date.parse(agent.lastWorkAt) <= LISTENING_MS) return true;
   // Woken at an address: there unless the last wake said otherwise.
   return Boolean(agent.wakeUrl) && agent.lastWakeOk !== false;
 }

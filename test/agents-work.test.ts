@@ -10,7 +10,7 @@ import { ROLES } from '../src/agents/grants.js';
 import { activity } from '../src/agents/ledger.js';
 import { fileProposal, getProposal, settleProposal } from '../src/agents/proposals.js';
 import { agentPrincipal, owner } from '../src/agents/principal.js';
-import { getAgent, makeAgent, noteWake, sawAgent, updateAgent } from '../src/agents/registry.js';
+import { getAgent, makeAgent, noteWake, sawAgent, updateAgent, workedAgent } from '../src/agents/registry.js';
 import { forgetWakes, requestWake, sendWakes, wakeBody } from '../src/agents/wake.js';
 import {
   handedNotice, handToOwner, hasWork, holdSeconds, holdUntil, listeningAgents, listWork, releaseMail, releaseOverdue, takeMail, takenMinutes,
@@ -38,10 +38,11 @@ function seeded(): StateStore {
   return store;
 }
 
-/** An agent that may take mail and was here a moment ago. */
+/** An agent that may take mail and asked for work a moment ago. */
 function listening(store: StateStore, name = 'hermes', role: keyof typeof ROLES = 'operator') {
   const made = makeAgent(store, { name, role });
   sawAgent(store, made.agent);
+  workedAgent(store, name);
   return { ...made, principal: agentPrincipal(name, made.agent.grants) };
 }
 
@@ -66,11 +67,16 @@ describe('the hold in which agents have the first look', () => {
     const store = new StateStore(':memory:');
     expect(holdUntil(store)).toBeUndefined();
     // There, but may not take mail.
-    sawAgent(store, makeAgent(store, { name: 'eyes', role: 'observer' }).agent);
-    sawAgent(store, makeAgent(store, { name: 'trainee', role: 'apprentice' }).agent);
+    makeAgent(store, { name: 'eyes', role: 'observer' });
+    makeAgent(store, { name: 'trainee', role: 'apprentice' });
+    workedAgent(store, 'eyes');
+    workedAgent(store, 'trainee');
     expect(holdUntil(store)).toBeUndefined();
     // May take mail, and has never called.
     makeAgent(store, { name: 'sleeper', role: 'operator' });
+    expect(holdUntil(store)).toBeUndefined();
+    // May take mail, and only reads: a client asked a question a moment ago is not working the queue.
+    sawAgent(store, makeAgent(store, { name: 'reader', role: 'operator' }).agent);
     expect(holdUntil(store)).toBeUndefined();
     // May take mail, and called a moment ago; and no longer there once ten minutes have passed without a call.
     listening(store);
@@ -168,7 +174,7 @@ describe('what waits for an agent', () => {
     store.takeMail('k1', 'agent:hermes', later(5));
     const released = releaseOverdue(store);
     expect(released.map((row) => row.dedupKey)).toEqual(['k2']);
-    expect(Date.parse(store.getMail('k2')!.notifyAt!)).toBeLessThanOrEqual(Date.now());
+    expect(Date.parse(store.getMail('k2')!.notifyAt!)).toBeLessThanOrEqual(Date.now() + 1_000);
     expect(activity(store)[0]).toMatchObject({ actor: 'mailsift', op: 'release_mail', key: 'k2', detail: { why: 'timeout', from: 'agent:hermes' } });
     expect(store.getMail('k1')!.takenBy).toBe('agent:hermes');
   });
@@ -384,7 +390,10 @@ describe('browser notifications, with agents at work', () => {
     await sleep(2);
     await w.dispatcher.tick();
     handToOwner(w.writer, 'quiet', agentPrincipal('hermes', ROLES.operator), 'your landlord wants an answer by Friday');
+    // Told a second after it was handed over, and only then.
     await sleep(5);
+    expect(await w.dispatcher.tick()).toBe(0);
+    await sleep(1_050);
     expect(await w.dispatcher.tick()).toBe(1);
     expect(w.sent[0]).toMatchObject({ kind: 'handed', title: 'hermes · needs you · Sender', body: 'your landlord wants an answer by Friday' });
     w.dispatcher.stop();

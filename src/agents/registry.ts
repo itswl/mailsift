@@ -36,6 +36,8 @@ export interface Agent {
   rotatedAt: string | null;
   revokedAt: string | null;
   lastSeenAt: string | null;
+  /** When it last asked what waits (list_work): an agent at work, as opposed to one that only reads. */
+  lastWorkAt: string | null;
   lastWakeAt: string | null;
   lastWakeOk: boolean | null;
   lastWakeError: string | null;
@@ -93,6 +95,7 @@ function toAgent(raw: Record<string, unknown>): Agent {
     rotatedAt: (raw['rotated_at'] as string) ?? null,
     revokedAt: (raw['revoked_at'] as string) ?? null,
     lastSeenAt: (raw['last_seen_at'] as string) ?? null,
+    lastWorkAt: (raw['last_work_at'] as string) ?? null,
     lastWakeAt: (raw['last_wake_at'] as string) ?? null,
     lastWakeOk: wakeOk === null || wakeOk === undefined ? null : Boolean(wakeOk),
     lastWakeError: (raw['last_wake_error'] as string) ?? null,
@@ -100,7 +103,7 @@ function toAgent(raw: Record<string, unknown>): Agent {
 }
 
 const COLUMNS =
-  'name, token_hash, note, grants, wake_url, wake_token, created_at, rotated_at, revoked_at, last_seen_at, last_wake_at, last_wake_ok, last_wake_error';
+  'name, token_hash, note, grants, wake_url, wake_token, created_at, rotated_at, revoked_at, last_seen_at, last_work_at, last_wake_at, last_wake_ok, last_wake_error';
 
 export function getAgent(store: StateStore, name: string): Agent | undefined {
   const raw = store.sql.prepare(`SELECT ${COLUMNS} FROM agents WHERE name = ?`).get(name) as Record<string, unknown> | undefined;
@@ -270,6 +273,19 @@ const SEEN_EVERY_MS = 30_000;
 export function sawAgent(store: StateStore, agent: Agent, at = Date.now()): void {
   if (agent.lastSeenAt && at - Date.parse(agent.lastSeenAt) < SEEN_EVERY_MS) return;
   store.sql.prepare('UPDATE agents SET last_seen_at = ? WHERE name = ?').run(new Date(at).toISOString(), agent.name);
+}
+
+/**
+ * Note that an agent asked what waits for it. This, and not any call, is what
+ * makes it one the first look is held for: a client that only reads the mail
+ * now and then is not working the queue, and holding the owner's
+ * notifications for it would delay them for nothing.
+ */
+export function workedAgent(store: StateStore, name: string, at = Date.now()): void {
+  const known = store.sql.prepare('SELECT last_work_at FROM agents WHERE name = ?').get(name) as Record<string, unknown> | undefined;
+  const last = typeof known?.['last_work_at'] === 'string' ? Date.parse(known['last_work_at']) : 0;
+  if (at - last < SEEN_EVERY_MS) return;
+  store.sql.prepare('UPDATE agents SET last_work_at = ? WHERE name = ?').run(new Date(at).toISOString(), name);
 }
 
 /** What the last wake came to, for the owner to read beside the agent. */

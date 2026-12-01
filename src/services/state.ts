@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS sent_cursors (
 CREATE TABLE IF NOT EXISTS agents (
   name TEXT PRIMARY KEY, token_hash TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
   grants TEXT NOT NULL DEFAULT '{}', wake_url TEXT NOT NULL DEFAULT '', wake_token TEXT,
-  created_at TEXT NOT NULL, rotated_at TEXT, revoked_at TEXT, last_seen_at TEXT,
+  created_at TEXT NOT NULL, rotated_at TEXT, revoked_at TEXT, last_seen_at TEXT, last_work_at TEXT,
   last_wake_at TEXT, last_wake_ok INTEGER, last_wake_error TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_token ON agents (token_hash) WHERE token_hash != '';
@@ -489,6 +489,15 @@ const HELD_FOR_SNOOZE = 'COALESCE(s.snoozed_until > ?1 AND s.handled_at IS NULL,
  * time, not for an output that failed, and is no delivery problem.
  */
 const HELD_FOR_LATER = 'COALESCE((s.snoozed_until > ?1 OR s.notify_at > ?1) AND s.handled_at IS NULL, 0)';
+/**
+ * How far ahead "tell the owner now" is set. The push dispatcher looks at
+ * windows that end where its last look began; a time already past when it is
+ * written can fall between two of them and never be told. A second ahead, the
+ * row is committed before any window reaches it.
+ */
+const TELL_MARGIN_MS = 1_000;
+const tellSoon = (): string => new Date(Date.now() + TELL_MARGIN_MS).toISOString();
+
 /** A mark no older than this says a dispatcher is keeping the time: it looks once a minute. */
 const FRESH_WAKE_MARK_MS = 3 * 60_000;
 /** Nobody may be reading the list (notifications off); it must not grow without end. */
@@ -827,6 +836,15 @@ export class StateStore {
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_notify ON seen (notify_at) WHERE notify_at IS NOT NULL');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_taken ON seen (taken_until) WHERE taken_by IS NOT NULL');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_handed ON seen (handed_at) WHERE handed_at IS NOT NULL');
+    // When an agent last asked for work: what makes it one the first look is held for (added after the agents table).
+    const agentColumns = this.db.prepare('PRAGMA table_info(agents)').all() as Array<Record<string, unknown>>;
+    if (!agentColumns.some((column) => column['name'] === 'last_work_at')) {
+      try {
+        this.db.exec('ALTER TABLE agents ADD COLUMN last_work_at TEXT');
+      } catch (error) {
+        if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
+      }
+    }
     // Before 0.1.98, code mail mailsift handled itself was labelled
     // 'fallback', which reads as a failed model and made it a candidate for
     // re-triage after an LLM outage, where its stored code was lost. It was
@@ -1955,12 +1973,12 @@ export class StateStore {
     const before = key === undefined ? undefined : this.getMail(key);
     if (!key || !before?.takenBy) return undefined;
     if (onlyFrom !== undefined && before.takenBy !== onlyFrom) return undefined;
-    const at = now();
-    const waiting = before.notifyAt !== null && before.notifyAt > at;
+    const waiting = before.notifyAt !== null && before.notifyAt > now();
+    const soon = tellSoon();
     this.db.prepare(
       'UPDATE seen SET taken_by = NULL, taken_until = NULL, notify_at = CASE WHEN ? THEN ? ELSE notify_at END WHERE dedup_key = ?',
-    ).run(waiting ? 1 : 0, at, key);
-    if (waiting) this.deferNotification(key, at);
+    ).run(waiting ? 1 : 0, soon, key);
+    if (waiting) this.deferNotification(key, soon);
     this.bumpMailRevision();
     return this.getMail(key);
   }
@@ -2010,7 +2028,7 @@ export class StateStore {
          snoozed_until = NULL, handled_at = NULL, handled_by = NULL, handled_note = NULL, done_by_spam = 0,
          kept_at = ?, notify_at = CASE WHEN ? THEN ? ELSE NULL END
        WHERE dedup_key = ?`,
-    ).run(at, actor, reason.slice(0, 500), at, tell ? 1 : 0, at, key);
+    ).run(at, actor, reason.slice(0, 500), at, tell ? 1 : 0, tellSoon(), key);
     if (!tell) this.db.prepare('DELETE FROM notification_outbox WHERE notification_key = ? AND delivered_at IS NULL').run(key);
     this.bumpMailRevision();
     return this.getMail(key);

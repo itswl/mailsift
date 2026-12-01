@@ -85,7 +85,7 @@ describe('the agents', () => {
     // Whoever waited to be told of it is told now, not when the agent's time would have run out.
     const row = store.getMail('k2')!;
     expect(row.takenBy).toBeNull();
-    expect(Date.parse(row.notifyAt!)).toBeLessThanOrEqual(Date.now());
+    expect(Date.parse(row.notifyAt!)).toBeLessThanOrEqual(Date.now() + 1_000);
     expect(listProposals(store, { status: 'withdrawn' })).toHaveLength(1);
     expect(activity(store, { actor: 'agent:hermes' })).toHaveLength(1);
   });
@@ -326,8 +326,9 @@ describe('what the store keeps about who has a message', () => {
     expect(store.releaseMail('k2', 'agent:scout')).toBeUndefined();
     const released = store.releaseMail('k2', 'agent:hermes')!;
     expect(released.takenBy).toBeNull();
-    expect(Date.parse(released.notifyAt!)).toBeLessThanOrEqual(Date.now());
-    expect(store.pendingNotifications(10, true).map((entry) => entry.notificationKey)).toEqual(['k2']);
+    // Told in a moment: a second ahead, so the push dispatcher's look cannot step over it.
+    expect(Date.parse(released.notifyAt!) - Date.now()).toBeLessThanOrEqual(1_000);
+    expect(store.pendingNotifications(10).map((entry) => [entry.notificationKey, entry.nextAttemptAt])).toEqual([['k2', released.notifyAt]]);
   });
 
   it('finds what agents kept past their time', () => {

@@ -10,6 +10,7 @@ import { everyGrant, GRANT_WORDS, GRANTS } from '../agents/grants.js';
 import { activity, storyOf } from '../agents/ledger.js';
 import { getProposal, listProposals, ProposalError, withdrawProposal, type Proposal } from '../agents/proposals.js';
 import { standing } from '../agents/principal.js';
+import { workedAgent } from '../agents/registry.js';
 import { handToOwner, hasWork, holdSeconds, listWork, releaseMail, takeMail, takenMinutes } from '../agents/work.js';
 import { APP_VERSION } from '../version.js';
 import { configuredAccounts } from '../web-actions.js';
@@ -142,6 +143,8 @@ export function defineWork(b: Builder): void {
       inputSchema: { wait: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(0) },
     },
     async (args) => {
+      // Asking what waits is working the queue: from now on the first look is held for this agent.
+      if (principal.kind === 'agent') workedAgent(store, principal.name);
       const until = Date.now() + args.wait * 1000;
       while (args.wait > 0 && Date.now() < until && !hasWork(store, principal)) await sleep(WAIT_STEP_MS);
       return listWork(store, principal);

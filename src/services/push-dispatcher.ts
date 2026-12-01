@@ -192,11 +192,11 @@ function isCodeRow(row: MailRow): boolean {
   return Boolean(row.verificationCode) || Boolean(row.summary?.startsWith(VERIFICATION_SUMMARY_PREFIX));
 }
 
-/** Handed to the owner by an agent just now, to be told of: still open, and its telling came due. */
+/** Handed to the owner by an agent just now, to be told of: still open, and its telling came due (set a moment after the handing over). */
 function isHanded(row: MailRow, now: number): boolean {
   if (!row.handedAt || row.handledAt || !row.notifyAt) return false;
   const told = Date.parse(row.notifyAt);
-  return told <= now && Math.abs(told - Date.parse(row.handedAt)) < 2_000;
+  return told <= now && Math.abs(told - Date.parse(row.handedAt)) < 3_000;
 }
 
 /** How far behind its filing a message's own Date may be before it counts as old mail arriving late. */

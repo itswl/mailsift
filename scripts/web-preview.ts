@@ -52,7 +52,7 @@ import { HEARTBEAT_KEY, type PollStats } from '../src/services/watcher.js';
 import { record } from '../src/agents/ledger.js';
 import { agentPrincipal } from '../src/agents/principal.js';
 import { fileProposal } from '../src/agents/proposals.js';
-import { getAgent, makeAgent, sawAgent } from '../src/agents/registry.js';
+import { getAgent, makeAgent, sawAgent, workedAgent } from '../src/agents/registry.js';
 import { handToOwner, takeMail } from '../src/agents/work.js';
 import { startHttp } from '../src/listen.js';
 import { setServerMode } from '../src/services/runtime-control.js';
@@ -652,6 +652,7 @@ if (!values['no-agents']) {
   const scout = makeAgent(store, { name: 'scout', role: 'apprentice', note: 'On trial: files newsletters.' });
   tokens.push(`hermes  ${hermes.token}`, `scout   ${scout.token}`);
   sawAgent(store, getAgent(store, 'hermes')!);
+  workedAgent(store, 'hermes');
   const asHermes = agentPrincipal('hermes', hermes.agent.grants, 'mcp');
   const asScout = agentPrincipal('scout', scout.agent.grants, 'mcp');
   const queue = store.attention(20);
