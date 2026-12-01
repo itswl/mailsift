@@ -15,7 +15,7 @@ import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { ConfigError, loadConfig } from './config.js';
+import { ConfigError, loadConfig, type Account } from './config.js';
 import { authorizedUsernames } from './imap/auth.js';
 import { StateStore } from './services/state.js';
 import { buildSink, usesLegacyWebhookNames, webhookEndpoint, webhookToken, WebhookSink } from './services/sink.js';
@@ -27,8 +27,9 @@ import { digestHour, sendDigest } from './services/digest.js';
 import { recordStartupFailure } from './services/health.js';
 import { Watcher } from './services/watcher.js';
 import { PollCoordinator } from './services/poll-scheduler.js';
+import { MailboxRefresher } from './services/mailbox-refresh.js';
 import { IdleSupervisor, idleEnabled, idleFolderTokens } from './imap/idle.js';
-import { stopConnecting } from './imap/connection.js';
+import { forgetSessions, stopConnecting } from './imap/connection.js';
 import { sentLookbackDays, sentMailEnabled } from './imap/sent.js';
 import { flushHeartbeats, heartbeatProblem, heartbeatUrl } from './services/heartbeat.js';
 import { getLogger } from './logger.js';
@@ -39,7 +40,7 @@ import { startHttp } from './listen.js';
 import { adminPasswordSet, issueSetupCode, readSettings, resetAdmin } from './services/settings-store.js';
 import { mailboxReadiness } from './services/settings-runtime.js';
 import {
-  onRestartRequested, RESTART_EXIT_CODE, restartRequested, setServerMode, supervised, type ServerMode,
+  onMailboxesChanged, onRestartRequested, RESTART_EXIT_CODE, restartRequested, setServerMode, supervised, type ServerMode,
 } from './services/runtime-control.js';
 
 const log = getLogger('main');
@@ -427,11 +428,27 @@ async function monitor(): Promise<number> {
     idle.start();
   }
 
+  // A mailbox added, changed or removed in Settings is taken in place: only its own connections change.
+  const listeners = idle;
+  const mailboxes = new MailboxRefresher(watcher.config.accounts, {
+    setAccounts: (accounts) => watcher.setAccounts(accounts),
+    ...(listeners
+      ? {
+        listen: (accounts: readonly Account[]) => listeners.reconcile(accounts),
+        checked: (accounts: readonly Account[]) => listeners.catchUp(accounts),
+      }
+      : {}),
+    forget: (username) => forgetSessions(username),
+    poll: (accounts) => watcher.pollAccounts(accounts),
+  });
+  onMailboxesChanged((accounts) => mailboxes.update(accounts));
+
   let server: Server;
   try {
     server = await startHttp({ onRefresh: () => coordinator.now(), adminAuth: true });
   } catch (error) {
     log.error(`Web server failed to start: ${error}`);
+    onMailboxesChanged(undefined);
     await idle?.stop().catch(() => undefined);
     return 1;
   }
@@ -447,6 +464,8 @@ async function monitor(): Promise<number> {
     stopped = true;
     log.info(`${why}; exiting after the current poll.`);
     stopping = true;
+    // A mailbox saved from now on is read by the next start instead.
+    onMailboxesChanged(undefined);
     clock.stop();
     coordinator.wake();
     // Hang up on connections still being made and make no more: a poll
@@ -461,6 +480,8 @@ async function monitor(): Promise<number> {
   onRestartRequested(() => stop('Restarting to apply settings'));
 
   await runForever(coordinator);
+  // A check of mailboxes just saved finishes too, as the scheduled one does; bounded, because a stop cannot hang.
+  await Promise.race([mailboxes.stop(), sleep(30_000, undefined, { ref: false })]);
   // The page stays up while the last poll finishes, so it can see the restart through.
   server.close();
   server.closeAllConnections();

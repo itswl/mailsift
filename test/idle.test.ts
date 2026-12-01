@@ -104,6 +104,38 @@ describe('IDLE listener', () => {
     await listener.stop();
   });
 
+  it('fetches once, when asked to catch up, now if it listens and otherwise as soon as it does', async () => {
+    // Listening already: at once.
+    const client = new FakeClient();
+    const onWake = vi.fn(async () => undefined);
+    const listener = new FolderListener(ACCOUNT, 'INBOX', onWake, { ...harness([client]).deps, checkMs: 0 });
+    listener.start();
+    await settle();
+    listener.catchUp();
+    await settle();
+    expect(onWake).toHaveBeenCalledTimes(1);
+    await listener.stop();
+
+    // Not listening yet: once it does, and once only.
+    let connected: ((client: ImapFlow) => void) | undefined;
+    const later = new FakeClient();
+    const slowWake = vi.fn(async () => undefined);
+    const slow = new FolderListener(ACCOUNT, 'INBOX', slowWake, {
+      connect: () => new Promise<ImapFlow>((resolve) => { connected = resolve; }), sleep: () => new Promise(() => undefined), debounceMs: 5, checkMs: 0,
+    });
+    slow.start();
+    await settle();
+    slow.catchUp();
+    await settle();
+    expect(slowWake).not.toHaveBeenCalled();
+    connected!(later.asImapFlow());
+    await settle();
+    expect(slowWake).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(slowWake).toHaveBeenCalledTimes(1);
+    await slow.stop();
+  });
+
   it('does not ask the folder when the check is off', async () => {
     const client = new FakeClient();
     const status = vi.fn(async () => ({ path: 'INBOX', uidNext: 99 }));
@@ -289,5 +321,55 @@ describe('IDLE supervisor', () => {
     expect(supervisor.listeners.map((l) => `${l.account.name}:${l.token}`).sort()).toEqual([
       'qq:INBOX', 'qq:spam', 'work:INBOX', 'work:spam',
     ]);
+  });
+
+  it('changes only the listeners of the mailboxes saved, and leaves the others connected', async () => {
+    process.env.IMAP_IDLE_FOLDERS = 'INBOX';
+    const WORK: Account = { ...ACCOUNT, name: 'work', username: 'w@qq.com' };
+    const OLD: Account = { ...ACCOUNT, name: 'old', username: 'old@qq.com' };
+    // Each sign-in gets a client of its own, named by who signed in; the sign-ins and sign-outs are written down in order.
+    const clients: Array<{ who: string; client: FakeClient }> = [];
+    const events: string[] = [];
+    const connect = vi.fn(async (account: Account) => {
+      const who = `${account.name}:${account.password}`;
+      const client = new FakeClient();
+      const logout = client.logout;
+      client.logout = vi.fn(async () => { events.push(`out ${who}`); await logout(); });
+      clients.push({ who, client });
+      events.push(`in ${who}`);
+      return client.asImapFlow();
+    });
+    const supervisor = new IdleSupervisor([ACCOUNT, WORK, OLD], vi.fn(), { connect, sleep: () => new Promise(() => undefined), debounceMs: 5 });
+    supervisor.start();
+    await settle();
+    expect(clients.map((c) => c.who)).toEqual(['qq:x', 'work:x', 'old:x']);
+
+    // One added, one with a new password, one removed, and one as it was.
+    const NEW: Account = { ...ACCOUNT, name: 'new', username: 'new@qq.com' };
+    await supervisor.reconcile([ACCOUNT, { ...WORK, password: 'y' }, NEW]);
+    await settle();
+    const by = (who: string): FakeClient => clients.find((c) => c.who === who)!.client;
+    // The one as it was keeps its connection: no logout, no second sign-in.
+    expect(by('qq:x').logout).not.toHaveBeenCalled();
+    expect(clients.filter((c) => c.who.startsWith('qq:'))).toHaveLength(1);
+    // The changed one signed out before it signed in again; the removed one signed out; the new one signed in.
+    expect(by('work:x').logout).toHaveBeenCalledTimes(1);
+    expect(by('old:x').logout).toHaveBeenCalledTimes(1);
+    expect(clients.map((c) => c.who)).toEqual(['qq:x', 'work:x', 'old:x', 'work:y', 'new:x']);
+    expect(events.indexOf('out work:x')).toBeLessThan(events.indexOf('in work:y'));
+    expect(supervisor.listeners.map((l) => `${l.account.name}:${l.account.password}`).sort()).toEqual(['new:x', 'qq:x', 'work:y']);
+
+    // The same list again changes nothing.
+    await supervisor.reconcile([ACCOUNT, { ...WORK, password: 'y' }, NEW]);
+    expect(connect).toHaveBeenCalledTimes(5);
+
+    // Stopped, every listener signs out, and a later change starts nothing.
+    await supervisor.stop();
+    expect(by('qq:x').logout).toHaveBeenCalledTimes(1);
+    expect(by('work:y').logout).toHaveBeenCalledTimes(1);
+    expect(by('new:x').logout).toHaveBeenCalledTimes(1);
+    await supervisor.reconcile([ACCOUNT, WORK]);
+    await settle();
+    expect(connect).toHaveBeenCalledTimes(5);
   });
 });

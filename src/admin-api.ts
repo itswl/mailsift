@@ -36,10 +36,10 @@ import { resolveLlmBaseUrl } from './services/triage.js';
 import { aiGatewayHeaders, askDecision, DECIDER_QUESTIONS } from './services/decider.js';
 import type { StateStore } from './services/state.js';
 import {
-  bootId, restartState, requestRestart, serverMode, supervised, type RestartOutcome,
+  bootId, changeMailboxes, mailboxesChangeInPlace, restartState, requestRestart, serverMode, supervised, type RestartOutcome,
 } from './services/runtime-control.js';
 import {
-  applyLiveSettings, applySettings, differsFromBoot, effectiveValue, isOAuthProvider, mailboxReadiness,
+  applyLiveSettings, applySettings, effectiveValue, isOAuthProvider, mailboxReadiness, pendingChange, putMailboxesInPlace, readyAccounts,
 } from './services/settings-runtime.js';
 import {
   ADMIN_PASSWORD_MIN, adminPasswordSet, adminSessionValid, changeAdminPassword, claimAdmin, endOtherAdminSessions,
@@ -212,7 +212,9 @@ type Applied = 'none' | RestartOutcome;
 /**
  * After a save: during setup nothing is running that read the old values,
  * so they are applied in place; afterwards a restart applies them, and only
- * when what the service runs on actually changed.
+ * when what the service runs on actually changed. The mailboxes are the
+ * exception: while mail is being checked, a mailbox added, changed, removed
+ * or signed in is taken in place, and only its own connections change.
  */
 function apply(doc: SettingsDocument, reason: string): Applied {
   const authorized = authorizedUsernames();
@@ -222,8 +224,21 @@ function apply(doc: SettingsDocument, reason: string): Applied {
     applySettings(doc, authorized);
     return 'none';
   }
-  if (!differsFromBoot(doc, authorized)) return restartState().pending ? 'scheduled' : 'none';
+  const change = pendingChange(doc, authorized);
+  if (change === 'none') return restartState().pending ? 'scheduled' : 'none';
+  if (change === 'mailboxes' && takeMailboxes(doc, authorized)) return 'none';
   return requestRestart(reason);
+}
+
+/**
+ * Hand the running service its new mailboxes, when it can take them: it is
+ * checking mail, no restart is coming, and a mailbox is left to check. The
+ * last one going away is a restart, into serving the page alone.
+ */
+function takeMailboxes(doc: SettingsDocument, authorized: ReadonlySet<string>): boolean {
+  if (!mailboxesChangeInPlace() || readyAccounts(doc, authorized).length === 0) return false;
+  changeMailboxes(putMailboxesInPlace(doc, authorized));
+  return true;
 }
 
 function fieldErrors(problems: FieldProblem[], lang: Language): Record<string, string> {

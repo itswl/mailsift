@@ -435,6 +435,8 @@ const SESSION_WORK_MS = 30_000;
 interface Session {
   client: ImapFlow;
   timer?: NodeJS.Timeout;
+  /** Its mailbox was removed or changed: closed once the work on it is done, never kept for more. */
+  retired?: boolean;
 }
 
 const sessions = new Map<string, Session>();
@@ -448,6 +450,29 @@ function endSession(key: string, session: Session, polite: boolean): void {
   if (sessions.get(key) === session) sessions.delete(key);
   if (polite && session.client.usable) void session.client.logout().catch(() => hangUp(session.client));
   else hangUp(session.client);
+}
+
+/**
+ * Let go of what is kept for one mailbox: its reader's connection (once the
+ * work on it is done), its kept search connections, and the memory of its last
+ * failure to connect. For a mailbox removed, or whose settings changed, while
+ * the service runs: the next request connects afresh, as the mailbox is now.
+ */
+export function forgetSessions(username: string): void {
+  const session = sessions.get(username);
+  if (session) {
+    if (queues.has(username)) session.retired = true;
+    else endSession(username, session, true);
+  }
+  failures.delete(username);
+  warmed.delete(username);
+  const pool = ownPools.get(username);
+  if (pool) {
+    for (const kept of pool.kept) { clearTimeout(kept.timer); void kept.client.logout().catch(() => hangUp(kept.client)); }
+    pool.open = Math.max(0, pool.open - pool.kept.length);
+    pool.kept = [];
+    if (pool.open <= 0 && !pool.waiting.length) ownPools.delete(username);
+  }
 }
 
 /** Close every kept connection. Called on shutdown; a later request simply connects again. */
@@ -561,6 +586,7 @@ async function onSession<T>(account: Account, work: (client: ImapFlow) => Promis
   } finally {
     const current = session;
     if (!current.client.usable) endSession(key, current, false);
+    else if (current.retired) endSession(key, current, true);
     else {
       current.timer = setTimeout(() => endSession(key, current, true), SESSION_IDLE_MS);
       current.timer.unref();

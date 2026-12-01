@@ -2614,8 +2614,9 @@ export function buildCatalogue(env: Env): Catalogue {
           'yahoo, zoho, yandex, gmx or imap (which needs host). delete (id) removes one. test (id, or mailbox for one ' +
           'not saved yet) connects to it and lists its folders. A gmail or outlook mailbox signs in with OAuth instead ' +
           'of a password: after saving it, start_sign_in (id) gives a URL for the owner to open within fifteen minutes; ' +
-          'then finish_sign_in (url) takes the address the provider sent their browser to. The answer says whether a ' +
-          'restart is coming or due.',
+          'then finish_sign_in (url) takes the address the provider sent their browser to. While mail is being checked, ' +
+          'a mailbox saved, removed or signed in is in effect at once, without a restart, and a new or changed one is ' +
+          'checked straight away; the answer says whether a restart is coming or due.',
         inputSchema: {
           action: z.enum(['save', 'delete', 'test', 'start_sign_in', 'finish_sign_in']),
           id: z.string().min(1).max(40).optional(),

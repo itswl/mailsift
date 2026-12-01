@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup.js';
 import { makeMessage, makeResult, RecordingSink } from './helpers.js';
 import { StateStore } from '../src/services/state.js';
-import { Watcher } from '../src/services/watcher.js';
+import { HEARTBEAT_KEY, Watcher } from '../src/services/watcher.js';
 import type { WatchConfig } from '../src/config.js';
 import * as triageModule from '../src/services/triage.js';
 import * as health from '../src/services/health.js';
@@ -467,6 +467,44 @@ describe('IDLE wake-ups', () => {
     expect(state.getMeta('idle_last_wake_at:me@qq.com|INBOX')).toBeTruthy();
     expect(state.listMeta('idle_last_wake_at:').map((r) => r.key))
       .toEqual(['idle_last_wake_at:me@qq.com|INBOX']);
+  });
+});
+
+describe('mailboxes saved while the service runs', () => {
+  const account = (name: string): Account => ({
+    name, provider: 'qq', username: `${name}@qq.com`, host: 'imap.qq.com', port: 993,
+    auth: 'password', password: 'x', folders: ['INBOX'], useSsl: true,
+  });
+
+  it('checks the new list from the next poll on, and keeps the rules it started with', async () => {
+    const rules = { alwaysImportant: ['boss@x.com'], neverImportant: [], keywords: [], context: 'about me' };
+    const w = new Watcher({ accounts: [account('old')], rules }, new StateStore(':memory:'), new RecordingSink());
+    const collected: string[] = [];
+    vi.spyOn(w, 'collectAccount').mockImplementation(async (a) => { collected.push(a.username); return { messages: [], cursors: [] }; });
+    w.setAccounts([account('old'), account('new')]);
+    expect(w.config.rules).toEqual(rules);
+    await w.pollOnce();
+    expect(collected.sort()).toEqual(['new@qq.com', 'old@qq.com']);
+  });
+
+  it('checks the mailboxes just saved on their own, and leaves the heartbeat to the scheduled poll', async () => {
+    const { w, state } = watcher();
+    w.setAccounts([account('old'), account('new')]);
+    const collected: string[] = [];
+    vi.spyOn(w, 'collectAccount').mockImplementation(async (a) => {
+      collected.push(a.username);
+      return { messages: [], cursors: [[a.username, 'INBOX', '7', 42]] };
+    });
+    const success = vi.spyOn(health, 'recordAccountSuccess');
+    const stats = await w.pollAccounts([account('new')]);
+    expect(collected).toEqual(['new@qq.com']);
+    expect(stats).toMatchObject({ accountsOk: 1, accountsFailed: 0 });
+    // Its first check gives it its cursors, which its IDLE wake-ups start from, and its health is recorded.
+    expect(state.getCursor('new@qq.com', 'INBOX')).toEqual({ uidValidity: '7', lastUid: 42 });
+    expect(success).toHaveBeenCalledWith(state, expect.anything(), expect.objectContaining({ username: 'new@qq.com' }));
+    expect(state.getMeta(HEARTBEAT_KEY)).toBeFalsy();
+    expect(await w.pollAccounts([])).toMatchObject({ accountsOk: 0 });
+    expect(collected).toEqual(['new@qq.com']);
   });
 });
 

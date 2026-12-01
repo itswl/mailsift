@@ -2,9 +2,10 @@
  * The server's entry point: a small supervisor around src/main.
  *
  * Saving settings on the web page restarts the service so every module reads
- * them afresh. main exits with RESTART_EXIT_CODE for that, and this process
- * starts it again at once, which works the same under Docker, systemd and a
- * plain `node`. Any other exit is passed on, so a crash still reaches the
+ * them afresh; a mailbox saved while mail is being checked is the exception,
+ * taken in place. main exits with RESTART_EXIT_CODE for that, and this
+ * process starts it again at once, which works the same under Docker, systemd
+ * and a plain `node`. Any other exit is passed on, so a crash still reaches the
  * container's or the unit's restart policy. SIGTERM and SIGINT are passed to
  * the service, which finishes its current poll before it exits.
  *

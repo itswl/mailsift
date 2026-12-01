@@ -224,7 +224,7 @@ vi.mock('../src/imap/auth.js', async (original) => ({
 }));
 
 import {
-  closeSessions, connectInteractive, MailboxUnreachableError, openSessions, resumeConnecting, setSignInGap,
+  closeSessions, connectInteractive, forgetSessions, MailboxUnreachableError, openSessions, resumeConnecting, setSignInGap,
   stopConnecting, warmSession, withSession,
 } from '../src/imap/connection.js';
 import {
@@ -996,6 +996,30 @@ describe('the reader\'s kept connection', () => {
     expect(openSessions()).toBe(0);
     await withSession(ME, async () => undefined);
     expect(connects()).toBe(2);
+  });
+
+  it('lets go of a mailbox removed or changed while the service runs: at once when idle, after its work otherwise', async () => {
+    await withSession(ME, async () => undefined);
+    expect(openSessions()).toBe(1);
+    forgetSessions(ME.username);
+    expect(openSessions()).toBe(0);
+    expect(fake.server.calls.at(-1)).toBe('logout');
+    // In use, it finishes the work it has, and is not kept after it.
+    let release: (() => void) | undefined;
+    const busy = withSession(ME, () => new Promise<string>((resolve) => { release = () => resolve('done'); }));
+    while (!release) await new Promise((resolve) => setTimeout(resolve, 1));
+    forgetSessions(ME.username);
+    expect(openSessions()).toBe(1);
+    release();
+    await expect(busy).resolves.toBe('done');
+    expect(openSessions()).toBe(0);
+    // The next request signs in afresh, as the mailbox is now.
+    await withSession(ME, async () => undefined);
+    expect(connects()).toBe(3);
+    // Another mailbox's connection is left alone.
+    await withSession(GMAIL, async () => undefined);
+    forgetSessions(ME.username);
+    expect(openSessions()).toBe(1);
   });
 
   it('gives up on a request that outlasts its time, and frees the mailbox for the next', async () => {

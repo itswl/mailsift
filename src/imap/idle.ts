@@ -106,6 +106,8 @@ export class FolderListener {
   private inFlight: Promise<void> | undefined;
   /** When this session actually began listening, not when the connect started. */
   private listeningSince: number | undefined;
+  /** Fetch once as soon as it listens: asked for when its mailbox was just checked (see catchUp). */
+  private catchUpDue = false;
   private done: Promise<void> = Promise.resolve();
   private releaseStop: () => void = () => undefined;
   /** Settles when stop() is called, so a reconnect backoff does not delay shutdown. */
@@ -126,6 +128,19 @@ export class FolderListener {
 
   start(): void {
     this.done = this.run();
+  }
+
+  /**
+   * Fetch what came in after its mailbox's last check, now if it listens, or
+   * as soon as it does. A mailbox just saved is checked beside its listener's
+   * first connection: mail that lands between that check and the listener's
+   * first moment of listening is announced to nobody, and would otherwise
+   * wait for the next look at the folder.
+   */
+  catchUp(): void {
+    if (this.stopping) return;
+    if (this.listeningSince !== undefined && this.client?.usable) this.scheduleWake();
+    else this.catchUpDue = true;
   }
 
   /** Log out and wait for the supervise loop to end; safe to call more than once. */
@@ -204,6 +219,10 @@ export class FolderListener {
       client.on('exists', () => { announced = true; this.scheduleWake(); });
       log.info(`[${this.label}] IDLE listening`);
       this.listeningSince = Date.now();
+      if (this.catchUpDue) {
+        this.catchUpDue = false;
+        this.scheduleWake();
+      }
       metrics.addCounter('mailsift.idle.sessions', 1, { provider: this.account.provider });
       // A notification the server never sends is a message left to the next poll. So the folder is asked, now and
       // then, where its next UID stands: grown, it is fetched as a notification would have it fetched. Fetching
@@ -308,20 +327,31 @@ export class FolderListener {
   }
 }
 
+/** Whether two versions of a mailbox connect the same way: anything else needs its listeners anew. */
+function sameAccount(a: Account | undefined, b: Account): boolean {
+  return a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+}
+
 /** All IDLE listeners of a process: one per configured account and IDLE folder. */
 export class IdleSupervisor {
   readonly listeners: FolderListener[] = [];
+  private readonly tokens: string[];
+  private readonly deps: ListenerDeps;
+  private stopped = false;
 
-  constructor(accounts: readonly Account[], onWake: WakeHandler, deps: Partial<ListenerDeps> = {}) {
-    const resolved = { ...DEFAULT_DEPS, ...deps };
-    for (const token of idleFolderTokens()) {
-      if (token.toLowerCase() === ALL_TOKEN) {
-        // One connection per folder; "all" would open one per mailbox folder.
-        log.warn('IMAP_IDLE_FOLDERS does not accept "all"; list the folders explicitly');
-        continue;
-      }
-      for (const account of accounts) this.listeners.push(new FolderListener(account, token, onWake, resolved));
-    }
+  constructor(accounts: readonly Account[], private readonly onWake: WakeHandler, deps: Partial<ListenerDeps> = {}) {
+    this.deps = { ...DEFAULT_DEPS, ...deps };
+    this.tokens = idleFolderTokens().filter((token) => {
+      if (token.toLowerCase() !== ALL_TOKEN) return true;
+      // One connection per folder; "all" would open one per mailbox folder.
+      log.warn('IMAP_IDLE_FOLDERS does not accept "all"; list the folders explicitly');
+      return false;
+    });
+    this.listeners.push(...this.listenersFor(accounts));
+  }
+
+  private listenersFor(accounts: readonly Account[]): FolderListener[] {
+    return this.tokens.flatMap((token) => accounts.map((account) => new FolderListener(account, token, this.onWake, this.deps)));
   }
 
   start(): void {
@@ -329,7 +359,40 @@ export class IdleSupervisor {
     log.info(`IMAP IDLE enabled: ${this.listeners.length} listener(s); the poll interval is now the reconciliation pass`);
   }
 
+  /**
+   * Listen to these mailboxes from now on, as they were saved while the
+   * service runs. A mailbox that is gone, or whose settings changed, has its
+   * listeners logged out; a new or changed one gets listeners of its own; and
+   * every other mailbox keeps the connections it has. A changed mailbox signs
+   * out before it signs in again, since providers count an account's sessions.
+   */
+  async reconcile(accounts: readonly Account[]): Promise<void> {
+    if (this.stopped) return;
+    const wanted = new Map(accounts.map((account) => [account.username.toLowerCase(), account]));
+    const keep: FolderListener[] = [];
+    const drop: FolderListener[] = [];
+    for (const listener of this.listeners) {
+      (sameAccount(wanted.get(listener.account.username.toLowerCase()), listener.account) ? keep : drop).push(listener);
+    }
+    const kept = new Set(keep.map((listener) => listener.account.username.toLowerCase()));
+    const fresh = this.listenersFor(accounts.filter((account) => !kept.has(account.username.toLowerCase())));
+    // In the list before anything is awaited, so a stop that comes meanwhile stops them too.
+    this.listeners.splice(0, this.listeners.length, ...keep, ...fresh);
+    if (drop.length === 0 && fresh.length === 0) return;
+    await Promise.allSettled(drop.map((listener) => listener.stop()));
+    if (this.stopped) return;
+    for (const listener of fresh) listener.start();
+    log.info(`IMAP IDLE: ${fresh.length} listener(s) started and ${drop.length} stopped for the mailboxes saved; ${keep.length} kept`);
+  }
+
+  /** Have the listeners of these mailboxes fetch what came in since their check (see FolderListener.catchUp). */
+  catchUp(accounts: readonly Account[]): void {
+    const checked = new Set(accounts.map((account) => account.username.toLowerCase()));
+    for (const listener of this.listeners) if (checked.has(listener.account.username.toLowerCase())) listener.catchUp();
+  }
+
   async stop(): Promise<void> {
+    this.stopped = true;
     await Promise.allSettled(this.listeners.map((listener) => listener.stop()));
   }
 }

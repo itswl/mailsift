@@ -12,10 +12,10 @@ import {
 } from '../src/services/settings-store.js';
 import type { WebResponse } from '../src/web-http.js';
 import { jsonOf, localUrl, makeRequest } from './helpers.js';
-import { resetRuntimeControl, setServerMode } from '../src/services/runtime-control.js';
+import { onMailboxesChanged, onRestartRequested, resetRuntimeControl, restartState, setServerMode } from '../src/services/runtime-control.js';
 import { rememberBootState } from '../src/services/settings-runtime.js';
 import { authorizedUsernames } from '../src/imap/auth.js';
-import { setSettingsAccounts } from '../src/config.js';
+import { loadConfig, setSettingsAccounts, type Account } from '../src/config.js';
 import { healthReport } from '../src/mcp.js';
 
 let dir: string;
@@ -227,6 +227,73 @@ describe('the settings API', { timeout: 30_000 }, () => {
     expect(fields.find((field) => field['key'] === 'PUSH_MIN_IMPORTANCE')).toMatchObject({
       options: ['critical', 'warning', 'info'], choices: expect.arrayContaining([expect.objectContaining({ value: 'critical', label: expect.any(String) })]),
     });
+  });
+
+  it('hands a mailbox added, changed or removed to the running service, with no restart', async () => {
+    await claim();
+    setServerMode('running');
+    updateSettings((doc) => {
+      doc.setupCompletedAt = new Date().toISOString();
+      doc.mailboxes.push({ id: 'qq', provider: 'qq', username: 'me@qq.com', password: 'pw', enabled: true });
+    });
+    rememberBootState(readSettings(), authorizedUsernames());
+    const handed: string[][] = [];
+    onMailboxesChanged((accounts: Account[]) => { handed.push(accounts.map((account) => account.username)); });
+
+    const added = await call('/api/admin/mailboxes/save', { body: { mailbox: { provider: '163', username: 'me@163.com', password: 'pw' } } });
+    expect(added.json).toMatchObject({ saved: true, applied: 'none' });
+    expect(handed).toEqual([['me@qq.com', 'me@163.com']]);
+    // Everything that reads the mailboxes as it works has the new one, and nothing waits for a restart.
+    expect(loadConfig().accounts.map((account) => account.username)).toEqual(['me@qq.com', 'me@163.com']);
+    expect(restartState()).toEqual({ pending: false, manual: false });
+
+    // Saved as it is, it is handed over no second time.
+    const id = String((added.json['mailbox'] as Record<string, unknown>)['id']);
+    await call('/api/admin/mailboxes/save', { body: { id, mailbox: { provider: '163', username: 'me@163.com' } } });
+    expect(handed).toHaveLength(1);
+    // Changed, or switched off, it is.
+    await call('/api/admin/mailboxes/save', { body: { id, mailbox: { provider: '163', username: 'me@163.com', folders: ['INBOX'] } } });
+    expect(handed.at(-1)).toEqual(['me@qq.com', 'me@163.com']);
+    await call('/api/admin/mailboxes/save', { body: { id, mailbox: { provider: '163', username: 'me@163.com', enabled: false } } });
+    expect(handed.at(-1)).toEqual(['me@qq.com']);
+    expect(handed).toHaveLength(3);
+    const removed = await call('/api/admin/mailboxes/delete', { body: { id } });
+    expect(removed.json).toMatchObject({ deleted: true, applied: 'none' });
+    expect(handed).toHaveLength(3);
+
+    // A setting the service read as it started still restarts it, and a mailbox saved after that waits for the restart too.
+    process.env.MAILSIFT_SUPERVISED = '1';
+    onRestartRequested(() => undefined);
+    const value = await call('/api/admin/settings', { body: { values: { DIGEST_HOUR: '7' } } });
+    expect(value.json).toMatchObject({ applied: 'scheduled' });
+    const later = await call('/api/admin/mailboxes/save', { body: { mailbox: { provider: '126', username: 'me@126.com', password: 'pw' } } });
+    expect(later.json).toMatchObject({ applied: 'scheduled' });
+    expect(handed).toHaveLength(3);
+  });
+
+  it('restarts for the last mailbox going away, and when no mail is being checked', async () => {
+    await claim();
+    setServerMode('running');
+    updateSettings((doc) => {
+      doc.setupCompletedAt = new Date().toISOString();
+      doc.mailboxes.push({ id: 'qq', provider: 'qq', username: 'me@qq.com', password: 'pw', enabled: true });
+    });
+    rememberBootState(readSettings(), authorizedUsernames());
+    const handed: Account[][] = [];
+    onMailboxesChanged((accounts) => { handed.push(accounts); });
+    // With none left the service serves the page alone, which only a start puts in place. No supervisor in a test: by hand.
+    const removed = await call('/api/admin/mailboxes/delete', { body: { id: 'qq' } });
+    expect(removed.json).toMatchObject({ deleted: true, applied: 'manual' });
+    expect(handed).toEqual([]);
+
+    // Serving the page alone, a first mailbox starts the checking, by a restart as well.
+    resetRuntimeControl();
+    setServerMode('idle');
+    rememberBootState(readSettings(), authorizedUsernames());
+    onMailboxesChanged((accounts) => { handed.push(accounts); });
+    const first = await call('/api/admin/mailboxes/save', { body: { mailbox: { provider: 'qq', username: 'me@qq.com', password: 'pw' } } });
+    expect(first.json).toMatchObject({ applied: 'manual' });
+    expect(handed).toEqual([]);
   });
 
   it('keeps a mailbox password when the field is left empty, and checks the mailbox', async () => {

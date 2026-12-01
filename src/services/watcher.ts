@@ -113,12 +113,29 @@ interface Collected {
 export class Watcher {
   /** Tail of the exclusive-section chain; see exclusive(). */
   private chain: Promise<unknown> = Promise.resolve();
+  private settings: WatchConfig;
 
   constructor(
-    readonly config: WatchConfig,
+    config: WatchConfig,
     readonly state: StateStore,
     readonly sink: Sink,
-  ) {}
+  ) {
+    this.settings = config;
+  }
+
+  /** The mailboxes this watcher checks, as last put in place, and the rules it was started with. */
+  get config(): WatchConfig {
+    return this.settings;
+  }
+
+  /**
+   * Check these mailboxes from the next poll on: one was added, changed or
+   * removed while the service runs. A poll under way finishes on the list it
+   * started with.
+   */
+  setAccounts(accounts: readonly Account[]): void {
+    this.settings = { ...this.settings, accounts: accounts.map((account) => ({ ...account, folders: [...account.folders] })) };
+  }
 
   /**
    * Run state-changing work one job at a time.
@@ -213,7 +230,7 @@ export class Watcher {
     }
   }
 
-  async collectAll(stats: PollStats): Promise<Collected> {
+  async collectAll(stats: PollStats, accounts: readonly Account[] = this.config.accounts): Promise<Collected> {
     const limit = Math.max(1, Number(process.env.MAX_CONCURRENT_ACCOUNTS ?? 5));
     const rawBudget = Number(process.env.MAX_MESSAGES_PER_POLL_TOTAL ?? 500);
     const budget: MessageBudget = {
@@ -223,7 +240,7 @@ export class Watcher {
     const cursors: PendingCursor[] = [];
     const deadLetters: Array<FetchFailure & { account: string }> = [];
     const sent: SentBatch[] = [];
-    const queue = [...this.config.accounts];
+    const queue = [...accounts];
 
     const worker = async (): Promise<void> => {
       for (;;) {
@@ -849,6 +866,23 @@ export class Watcher {
       metrics.recordHistogram('mailsift.poll.duration_ms', performance.now() - started);
       metrics.addCounter('mailsift.polls.completed');
       log.info(summarizeStats(stats));
+      return stats;
+    });
+  }
+
+  /**
+   * Check these mailboxes now, apart from the scheduled poll: ones just added
+   * or changed, which should not wait out the interval for their first check.
+   * Each one's health is recorded as a poll records it; the digest, the
+   * pruning and the heartbeat stay the scheduled poll's, which checks them all.
+   */
+  async pollAccounts(accounts: readonly Account[]): Promise<PollStats> {
+    const stats = newStats();
+    if (accounts.length === 0) return stats;
+    const collected = await this.collectAll(stats, accounts);
+    return this.exclusive(async () => {
+      await this.commit(collected, stats, true);
+      log.info(`Checked ${accounts.map((account) => account.name).join(', ')} as just saved | ${summarizeStats(stats)}`);
       return stats;
     });
   }

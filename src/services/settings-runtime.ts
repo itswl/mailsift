@@ -76,25 +76,56 @@ export function applySettings(doc: SettingsDocument, authorized: ReadonlySet<str
 }
 
 /**
- * What the running process loaded, reduced to what a restart would change:
- * the settings it reads and the mailboxes it checks. A save that leaves this
- * as it was (a mailbox added that still waits for authorization, a value set
- * back to what it was) needs no restart.
+ * What the running process loaded of the settings, reduced to what only a
+ * restart changes: the values it read as it started, and whether setup was
+ * finished. A value set back to what it was changes nothing here.
  */
-export function runtimeFingerprint(doc: SettingsDocument, authorized: ReadonlySet<string>): string {
+function settingsFingerprint(doc: SettingsDocument): string {
   // What is read where it is used (the agents' hold, their instructions) is put in place as it is saved,
   // and is no part of what the running service was started with.
   const values = Object.entries(doc.values)
     .filter(([key]) => (FIELD_BY_KEY.has(key) && !LIVE_KEYS.has(key)) || (ACCESS_TOKEN_KEYS as readonly string[]).includes(key))
     .sort(([a], [b]) => a.localeCompare(b));
-  const accounts = readyAccounts(doc, authorized).map((account) => ({ ...account }));
-  return JSON.stringify({ values, accounts, setup: Boolean(doc.setupCompletedAt) });
+  return JSON.stringify({ values, setup: Boolean(doc.setupCompletedAt) });
+}
+
+/** The mailboxes a process on this document checks: the ready ones, as each is connected to. */
+function mailboxesFingerprint(doc: SettingsDocument, authorized: ReadonlySet<string>): string {
+  return JSON.stringify(readyAccounts(doc, authorized));
 }
 
 let bootFingerprint: string | undefined;
+let runningMailboxes: string | undefined;
 
 export function rememberBootState(doc: SettingsDocument, authorized: ReadonlySet<string>): void {
-  bootFingerprint = runtimeFingerprint(doc, authorized);
+  bootFingerprint = settingsFingerprint(doc);
+  runningMailboxes = mailboxesFingerprint(doc, authorized);
+}
+
+/**
+ * What it takes for the running service to run on this document: nothing; the
+ * mailboxes put in place (one added, changed, removed, or signed in), which the
+ * service can do while it checks mail; or a restart, for any other setting it
+ * read as it started. A mailbox added that still waits for authorization
+ * changes nothing that runs.
+ */
+export type PendingChange = 'none' | 'mailboxes' | 'restart';
+
+export function pendingChange(doc: SettingsDocument, authorized: ReadonlySet<string>): PendingChange {
+  if (bootFingerprint === undefined || settingsFingerprint(doc) !== bootFingerprint) return 'restart';
+  return mailboxesFingerprint(doc, authorized) === runningMailboxes ? 'none' : 'mailboxes';
+}
+
+/**
+ * Make the document's ready mailboxes the ones this process checks, for
+ * everything that reads them as it works (loadConfig), and remember them as
+ * running. The caller hands the same list to the poller and the listeners.
+ */
+export function putMailboxesInPlace(doc: SettingsDocument, authorized: ReadonlySet<string>): Account[] {
+  const accounts = readyAccounts(doc, authorized);
+  setSettingsAccounts(accounts);
+  runningMailboxes = JSON.stringify(accounts);
+  return accounts;
 }
 
 /**
@@ -131,7 +162,7 @@ export function effectiveValue(doc: SettingsDocument, key: string): string {
   return (original.has(key) ? original.get(key) : process.env[key]) ?? '';
 }
 
-/** Whether the stored settings now differ from what this process started with. */
+/** Whether the stored settings now differ from what this process runs on (see pendingChange). */
 export function differsFromBoot(doc: SettingsDocument, authorized: ReadonlySet<string>): boolean {
-  return bootFingerprint === undefined || runtimeFingerprint(doc, authorized) !== bootFingerprint;
+  return pendingChange(doc, authorized) !== 'none';
 }

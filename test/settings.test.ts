@@ -10,7 +10,9 @@ import {
   issueSetupCode, normalizeSetupCode, readSettings, resetAdmin, savePendingSignIn, settingsKeyPath,
   signInAdmin, SettingsKeyError, startAdminSession, takePendingSignIn, updateSettings,
 } from '../src/services/settings-store.js';
-import { applyLiveSettings, applySettings, differsFromBoot, mailboxReadiness, rememberBootState } from '../src/services/settings-runtime.js';
+import {
+  applyLiveSettings, applySettings, differsFromBoot, mailboxReadiness, pendingChange, putMailboxesInPlace, rememberBootState,
+} from '../src/services/settings-runtime.js';
 import {
   ACCESS_TOKEN_KEYS, checkField, crossFieldProblems, FIELD_BY_KEY, LIVE_KEYS, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, TRIAGE_RULE_KEYS,
 } from '../src/settings-catalog.js';
@@ -310,6 +312,36 @@ describe('handing the settings to the service', () => {
     expect(differsFromBoot(waiting, new Set(['me@gmail.com']))).toBe(true);
     const changed = updateSettings((d) => { d.values['POLL_INTERVAL_SECONDS'] = '900'; });
     expect(differsFromBoot(changed, new Set())).toBe(true);
+  });
+
+  it('tells a change of the mailboxes, which the running service can take in place, from one that needs a restart', () => {
+    const boot = updateSettings((d) => {
+      d.setupCompletedAt = 'now';
+      d.mailboxes.push({ id: 'q', provider: 'qq', username: 'me@qq.com', password: 'pw', enabled: true });
+    });
+    rememberBootState(boot, new Set());
+    expect(pendingChange(boot, new Set())).toBe('none');
+    // One added, changed or removed, or signed in: the mailboxes.
+    const added = updateSettings((d) => { d.mailboxes.push({ id: 'w', provider: '163', username: 'me@163.com', password: 'pw', enabled: true }); });
+    expect(pendingChange(added, new Set())).toBe('mailboxes');
+    const gmail = updateSettings((d) => { d.mailboxes.push({ id: 'g', provider: 'gmail', username: 'me@gmail.com', enabled: true }); });
+    expect(pendingChange(gmail, new Set(['me@gmail.com']))).toBe('mailboxes');
+    // Put in place, the list is what the process checks, and what it runs on.
+    const accounts = putMailboxesInPlace(gmail, new Set(['me@gmail.com']));
+    expect(accounts.map((account) => account.username)).toEqual(['me@qq.com', 'me@163.com', 'me@gmail.com']);
+    expect(loadConfig().accounts.map((account) => account.username)).toEqual(['me@qq.com', 'me@163.com', 'me@gmail.com']);
+    expect(pendingChange(gmail, new Set(['me@gmail.com']))).toBe('none');
+    // Switched off, or its folders changed: the mailboxes again.
+    const off = updateSettings((d) => { d.mailboxes[1]!.enabled = false; });
+    expect(pendingChange(off, new Set(['me@gmail.com']))).toBe('mailboxes');
+    const folders = updateSettings((d) => { d.mailboxes[1]!.enabled = true; d.mailboxes[0]!.folders = ['INBOX']; });
+    expect(pendingChange(folders, new Set(['me@gmail.com']))).toBe('mailboxes');
+    // Any other setting the service read as it started is a restart, whatever the mailboxes did.
+    const value = updateSettings((d) => { d.values['POLL_INTERVAL_SECONDS'] = '600'; });
+    expect(pendingChange(value, new Set(['me@gmail.com']))).toBe('restart');
+    // Set back, it is the mailboxes alone once more.
+    const back = updateSettings((d) => { delete d.values['POLL_INTERVAL_SECONDS']; });
+    expect(pendingChange(back, new Set(['me@gmail.com']))).toBe('mailboxes');
   });
 
   it('keeps OAuth records encrypted beside the settings, and can forget one', async () => {

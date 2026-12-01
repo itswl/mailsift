@@ -6,8 +6,13 @@
  * with RESTART_EXIT_CODE and the supervisor (src/server.ts) starts it again
  * straight away. Without a supervisor (main.js run directly) nothing would
  * start it again, so the change is saved and the page says a restart is due.
+ *
+ * The mailboxes are the exception while mail is being checked: the running
+ * service takes a new list in place (see onMailboxesChanged), so adding,
+ * changing or removing one touches only that mailbox's connections.
  */
 import { randomBytes } from 'node:crypto';
+import type { Account } from '../config.js';
 import { getLogger } from '../logger.js';
 
 const log = getLogger('runtime');
@@ -31,6 +36,7 @@ let restartHandler: (() => void) | undefined;
 let restartTimer: NodeJS.Timeout | undefined;
 let restartPending = false;
 let manualRestartNeeded = false;
+let mailboxHandler: ((accounts: Account[]) => void) | undefined;
 
 export function bootId(): string {
   return BOOT_ID;
@@ -56,6 +62,27 @@ export function supervised(): boolean {
 /** How the running service stops for a restart; set by main once it is serving. */
 export function onRestartRequested(handler: (() => void) | undefined): void {
   restartHandler = handler;
+}
+
+/**
+ * How the running service takes a new list of mailboxes without a restart;
+ * set by main while it checks mail, and cleared as it stops.
+ */
+export function onMailboxesChanged(handler: ((accounts: Account[]) => void) | undefined): void {
+  mailboxHandler = handler;
+}
+
+/**
+ * Whether the running service can take a new list of mailboxes in place: it
+ * is checking mail, and no restart is coming that would read them anyway.
+ */
+export function mailboxesChangeInPlace(): boolean {
+  return Boolean(mailboxHandler) && !restartPending && mode === 'running';
+}
+
+/** Hand the running service the mailboxes it is to check from now on (when mailboxesChangeInPlace says it can). */
+export function changeMailboxes(accounts: Account[]): void {
+  mailboxHandler?.(accounts);
 }
 
 export type RestartOutcome = 'scheduled' | 'manual';
@@ -91,6 +118,7 @@ export function resetRuntimeControl(): void {
   if (restartTimer) clearTimeout(restartTimer);
   restartTimer = undefined;
   restartHandler = undefined;
+  mailboxHandler = undefined;
   restartPending = false;
   manualRestartNeeded = false;
   mode = 'setup';
