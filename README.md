@@ -1,10 +1,10 @@
 # mailsift
 
-mailsift watches all your IMAP mailboxes, spam folders included. It judges each new message with your own rules and an LLM, pushes the ones that matter to Feishu or a webhook, and gathers the rest into a daily digest. Its web view is a mail client built on that judgement: it opens on what needs you, and you read, file and answer it there.
+mailsift watches all your IMAP mailboxes, spam folders included. It judges each new message with your own rules and an LLM, tells you of the ones that matter (on Feishu, through a webhook, or on your phone) and gathers the rest into a daily digest. It is run by agents and supervised by you: an agent you connect takes the first look at what matters, settles what needs nobody, files and answers mail as far as you let it, and hands you what needs a person, with its reason. You see everything it did, decide what it asks for, and can still do all of it yourself in mailsift's own mail client.
 
-![The mailsift web view on a desktop: what needs you and the day's mail on the left, the selected message as it was sent on the right](docs/images/web-desktop.png)
+![The mailsift page on a desktop: the inbox on the left, with a fresh code and what two agents ask for, and an invoice open on the right while an agent has the first look at it](docs/images/web-desktop.png)
 
-> mailsift reads your mail. Signed in with the administrator password, the web view can also file, bin and answer it, and so can an MCP client you give the write token; every such action is audited. Classification can be wrong, so keep your provider's mailbox as the source of truth.
+> mailsift reads your mail, and so does every agent you give a token. An agent acts on mail only as far as you grant it, cannot change what it is granted, and everything it does is recorded under its name with its reason. Classification can be wrong, and so can an agent: keep your provider's mailbox as the source of truth.
 
 中文文档：[README.zh-CN.md](README.zh-CN.md)。
 
@@ -12,10 +12,13 @@ mailsift watches all your IMAP mailboxes, spam folders included. It judges each 
 
 - **Every mailbox, spam included.** Any IMAP provider and any number of accounts, Gmail and Outlook through OAuth. Spam folders are found per provider and checked like the inbox.
 - **Judged, not just filtered.** Your sender rules decide first; an LLM rates the rest critical, warning or info, with a one-line summary and the reason. Without an LLM, or while it fails, keyword rules keep mail moving.
-- **Pushed when it matters.** Important mail goes to Feishu or your webhook as soon as mailsift sees it, within seconds with IMAP IDLE. The rest waits for one daily digest.
-- **Codes at a glance.** A verification code is shown in the Feishu card and, in the web view, as one large copy button. Codes and sign-in links never reach the LLM.
-- **A mail client built on the triage.** The web view opens on what needs you. Read each message as it was sent, safely; mark it done, archive it or answer it, one or many at a time; open any folder or search the whole mailbox, live; ask a question across your mail. It installs to a phone's home screen and notifies you there.
-- **An MCP server**, so an AI assistant can see what needs you, list, search and read your triaged mail, and reach the rest of the mailbox live.
+- **Told when it matters.** Important mail reaches Feishu, your webhook or your phone as soon as mailsift sees it, within seconds with IMAP IDLE. The rest waits for one daily digest.
+- **Codes at a glance.** A verification code is shown in the Feishu card and, in the page, as one large copy button. Codes and sign-in links never reach the LLM, and no agent sees one unless you allow it.
+- **Agents work the mailbox.** Each agent has a token of its own and eight grants (work the queue, tidy, bin, send, hand to you, change rules, change settings, see codes), each set to Off, Ask me or On. On, what it does stands; Ask me, it waits for your word; Off, it is refused. A new agent starts as an assistant: it works the queue and tidies, and asks before it sends, bins or changes a rule.
+- **The first look.** While an agent is at work, mail that matters is held for two minutes before you are told: the agent can settle it, take it to look into, or hand it to you at once with its reason. Codes are never held, and without an agent nothing is.
+- **You hold the leash.** The inbox says in one sentence what needs you: what agents ask to do, approved, edited or turned down with a tap; what they handed over, and why; and the mail that matters. Activity is the record of who did what and why. Who the agents are and what each may do are yours alone.
+- **A mail client of its own.** Read each message as it was sent, safely; mark it done, put it off, file it, answer or forward it, one or many at a time; open any folder or search the whole mailbox, live; ask a question across your mail. It installs to a phone's home screen and notifies you there.
+- **Three ways in for an agent**: MCP at `/mcp`, the same operations over HTTP under `/v1`, and a command line. The server serves its own skill and a `work_the_queue` prompt, which tell an agent how to work the queue.
 - **Says when it cannot see.** Alerts when a mailbox or the LLM keeps failing, and an optional heartbeat lets an outside monitor notice if mailsift itself stops.
 
 ## Quick start
@@ -41,30 +44,40 @@ The port is published on the server's loopback address only, and mailsift accept
 
 Gmail and Outlook sign in with OAuth, through an OAuth app you register once with Google or Microsoft; see [Gmail and Outlook sign-in](docs/deployment.md#gmail-and-outlook-sign-in). A personal Gmail account can use an app password instead, or be forwarded into a mailbox that signs in with a password ([Forwarding between mailboxes](docs/configuration.md#forwarding-between-mailboxes)). Both are walked through step by step in the discussions [Gmail / Outlook OAuth sign-in](../../discussions/99) and [Mail forwarding](../../discussions/100).
 
-## Settings
+## Agents
 
-Everything else is in Settings (the gear in the web view): mailboxes, the AI model, notifications, triage rules, checking and the daily digest, privacy and retention, web mail, MCP tokens and limits. Values are checked when saved, the AI model and notifications can be tested before saving, and secrets are never shown again once saved. A change the running service depends on restarts it on its own, after the poll in progress. Settings and credentials live encrypted in the Docker volumes; back them up together. See [Configuration](docs/configuration.md).
+Open **Agents** in the page and press **Add agent**. Give it a name, choose how it starts (assistant, operator, apprentice or observer) and copy its token: it is shown once, with the three ways to connect it.
 
-## Web view
+```bash
+claude mcp add --transport http mailsift https://mail.example.com/mcp --header "Authorization: Bearer <token>"
+curl -s https://mail.example.com/v1/list_work -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{}'
+MAILSIFT_URL=https://mail.example.com MAILSIFT_TOKEN=<token> node dist/src/main.js call whoami
+```
 
-Open the page and sign in with the administrator password.
+At the server's own keyboard, without a browser:
 
-- **What needs you** comes first: mail judged important that you have not dealt with. Tick it off, swipe it away, put it off until later (it comes back when you said, with a notification), or open it.
-- **Read** a message as it was sent. Remote images wait until you ask, tracking pixels are dropped, a link that goes somewhere other than it says is marked, and your provider's verdict on the sender is shown.
-- **The whole conversation** under each message, your own replies included, read from your Sent folder. A message you answered from another mail app leaves what needs you, and the people you write to are suggested as you type.
-- **Act**: done, archive, bin, star, not spam. Reply, forward or write a new message, with Cc and Bcc, attachments (pasted pictures too), a signature for each mailbox, a first draft from the model if you want one and five seconds to undo a send.
-- **Ask** a question across your mail and get an answer that cites the messages it came from.
-- **Codes** are set large and copy on tap. On a phone, the **Latest code** home-screen shortcut opens on the newest one and waits for one still on its way.
-- **Notifications** on your phone or desktop for codes and important mail, and a list that updates as mail is judged.
-- `⌘K` opens a command palette, and `?` lists the keys.
+```bash
+docker compose exec mailsift node dist/src/main.js agent hermes            # makes the agent and prints its token once
+docker compose exec mailsift node dist/src/main.js agent hermes --revoke   # its token stops working
+```
 
-<img src="docs/images/web-mobile.png" alt="The same view on a phone: what needs you, each with a ring to tick it off, above the day's mail" width="340">
+Then move each of its grants on its page, and write under **Instructions for agents** what you want of them, in your own words: every agent reads it first. Upgrading from 0.3, the read, write and admin tokens become the agents `reader`, `operator` and `admin`, and go on working. See [Agents](docs/agents.md).
+
+## The page
+
+Open the page and sign in with the administrator password. It has five places; a wide window shows them in a rail, and on a phone they are in the menu.
+
+- **Inbox**: what needs you, said first, in a sentence. A fresh code to copy; what agents ask to do, with Do it, Edit first and No; what they handed to you, with their reason; the mail that was judged to matter, each with a ring to tick it off or a swipe to put it off until later; and what agents have in hand.
+- **Mail**: everything judged, by day, with filters and the search; ask a question across your mail; open any folder, read live; select several to act on at once.
+- **Activity**: what the agents, you and mailsift did, with the reasons, as a timeline.
+- **Agents**: each agent's grants, moved between Off, Ask me and On; its wake address, a new token, Revoke; the instructions for agents, and how long the first look lasts.
+- **Settings**: mailboxes, this device's notifications, the AI model, notifications, triage rules, checking and the daily digest, privacy, web mail, access, the password, and how the system stands. A change the running service depends on restarts it on its own; see [Configuration](docs/configuration.md).
+
+Each message opens as it was sent: remote images wait until you ask, tracking pixels are dropped, and a link that goes somewhere other than it says is marked. Under it are how it was judged, who handed it over, what an agent asks to do with it, and its story.
+
+<img src="docs/images/web-mobile.png" alt="The inbox on a phone: eight things need you, a fresh code to copy, and what two agents ask for: one to archive six messages, the other to send a reply, with its letter and its reason" width="340">
 
 Notifications and installing to a home screen need HTTPS (or the page opened at localhost). More in [docs/web-view.md](docs/web-view.md).
-
-## MCP
-
-The MCP server runs inside mailsift at `/mcp` on the same address (Streamable HTTP, `Authorization: Bearer <token>`). Add it to an MCP client and an assistant can see what needs you, list, search and read your triaged mail, preview the digest, or check mailbox health. It also ships the workflows those tools are meant to be used in, as prompts: catch up on the mailbox, or work out why something never reached you. Settings → Access generates the tokens, each shown once: the read token only looks; the write token also gives an assistant what the web view's owner has: marking mail done, putting it off until later, filing and binning it, and sending and forwarding mail, all audited. Give that token only to a client you would hand your mailbox to. A third, the admin token, is made only when you ask for it and gives an assistant what you have in Settings, down to the other tokens: give it only to a client you would hand the settings page to. The server also serves its own skill, which says how those tools are meant to be used together: a client that supports skills over MCP loads it from the server (`skill://mailsift/SKILL.md`), and any other can be given [.agents/skills/mailsift/SKILL.md](.agents/skills/mailsift/SKILL.md), the same file. See [docs/mcp.md](docs/mcp.md).
 
 ## Everyday commands
 
@@ -72,6 +85,7 @@ The MCP server runs inside mailsift at `/mcp` on the same address (Streamable HT
 docker compose logs -f                                              # follow the log
 docker compose pull && docker compose up -d                         # upgrade to the current image
 docker compose exec mailsift node dist/src/main.js --check          # report on the stored configuration
+docker compose exec mailsift node dist/src/main.js agents           # list the agents and what each is granted
 docker compose exec mailsift node dist/src/main.js --reset-admin    # forgot the administrator password
 ```
 
@@ -79,11 +93,12 @@ Every command and flag is in [docs/deployment.md](docs/deployment.md#commands).
 
 ## Documentation
 
-- [Configuration](docs/configuration.md): mailboxes and folders, outputs, push thresholds, your own rules, the digest, polling limits, IMAP IDLE, alerts.
+- [Agents](docs/agents.md): who does what, making and connecting an agent, grants and roles, the leash, proposals, the first look, handing over, waking, the ledger, and every operation.
+- [Configuration](docs/configuration.md): mailboxes and folders, outputs, push thresholds, your own rules, the digest, polling limits, IMAP IDLE, alerts, the agents' settings.
 - [Triage](docs/triage.md): how mail is judged, the LLM and what it sees, two-stage triage, fallback, verification codes and sign-in links.
-- [Web view](docs/web-view.md): the queue, reading and what keeps it safe, acting, writing, asking, notifications, the keyboard, and how the page is protected.
-- [MCP](docs/mcp.md): tools, resources, the write token and the admin token, attachments, safety clues, audit.
-- [Deployment and operations](docs/deployment.md): Docker, first start, remote access and HTTPS, sign-in, Gmail and Outlook OAuth, backups, upgrades, systemd, commands, monitoring, recovery.
+- [Web view](docs/web-view.md): the five places, reading and what keeps it safe, acting, writing, asking, notifications, the keyboard, and how the page is protected.
+- [MCP](docs/mcp.md): connecting, tools by grant, resources, live handles, prompts, errors, attachments, safety clues, the audit.
+- [Deployment and operations](docs/deployment.md): Docker, first start, remote access and HTTPS, signing in, Gmail and Outlook OAuth, backups, upgrades, systemd, commands, monitoring, recovery.
 - [Troubleshooting](docs/troubleshooting.md)
 - [Signal event v1](docs/signal-event-v1.md): the `signal` object in webhook payloads.
 - [Development](docs/development.md)
