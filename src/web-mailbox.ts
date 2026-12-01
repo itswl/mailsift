@@ -19,11 +19,12 @@ import { MailboxUnreachableError } from './imap/connection.js';
 import {
   firstKey, SearchCancelled, SearchTimedOut, LIVE_PAGE_MAX, useHandleKey, type FirstAsked, type FirstOf, type LiveItem,
 } from './imap/mailbox.js';
-import type { MailRow, StateStore } from './services/state.js';
+import { NOBODYS, type MailRow, type StateStore } from './services/state.js';
+import { subjectCarriesSecret } from './imap/message.js';
 import { getLogger } from './logger.js';
 import {
   configuredAccounts, fileBeforeMoving, keepBooks, mailAudit, mailboxFailure, newlyMuted, quietly, readOnly, record, recordOf, resolveTarget,
-  snoozeTime,
+  snoozeTime, whoOf,
   type ActionContext, type Life, type MailTarget,
 } from './web-actions.js';
 import { json, readJson, text, timedOut, within, type WebResponse } from './web-http.js';
@@ -74,10 +75,11 @@ export function withStored(
       // As above: the list without what was judged.
     }
     // The provider's own link to the message, as a stored row carries one, where the caller is shown links.
-    const linked = ctx.origin === 'mcp' || !item.messageId ? {} : ctx.decorate({
+    const linked = (ctx.origin === 'mcp' && !ctx.links) || !item.messageId ? {} : ctx.decorate({
       dedupKey: item.handle, messageId: item.messageId, account, threadKey: null, accountLabel: null, subject: null, sender: null,
       senderName: null, folder: item.folder, inSpam: false, importance: null, category: null, summary: null, reason: null,
       deadline: null, decidedBy: null, pushed: false, withheld: false, mailDate: null, createdAt: '', handledAt: null, snoozedUntil: null,
+      ...NOBODYS,
     });
     return {
       handle: item.handle, folder: item.folder, uid: item.uid, messageId: item.messageId,
@@ -121,6 +123,31 @@ function accountNamed(address: string): Account | undefined {
 }
 
 const unconfigured = (): WebResponse => json(409, { error: 'this mailbox is not configured', code: 'unconfigured' });
+
+/**
+ * Whether a folder path of a mailbox is its bin or its spam folder, or a
+ * folder inside one of them: where a move takes mail as binning it does.
+ * Yes, too, when the mailbox cannot say in time what its folders are, so that
+ * a caller who may only file mail is never let bin it by a move. A mailbox
+ * that is not configured is no: the move itself is refused there.
+ */
+export async function binsOrSpams(address: string, destination: string, backend: Pick<ActionContext['backend'], 'folders'>): Promise<boolean> {
+  const account = accountNamed(address);
+  if (!account) return false;
+  try {
+    // What each folder is for is all that is asked: not how many messages each holds.
+    const folders = await within(backend.folders(account, { counts: false }), BROWSE_TIMEOUT_MS);
+    if (timedOut(folders)) return true;
+    const path = destination.trim().toLowerCase();
+    return folders.some((folder) => {
+      if (folder.role !== 'trash' && folder.role !== 'junk') return false;
+      const own = folder.path.toLowerCase();
+      return path === own || (Boolean(folder.delimiter) && path.startsWith(`${own}${folder.delimiter}`));
+    });
+  } catch {
+    return true;
+  }
+}
 
 function limitOf(value: unknown): number | undefined {
   const n = Number(value);
@@ -220,9 +247,14 @@ export async function mailboxSearch(
     if (ctx.origin !== 'mcp') store.recordMcpAudit('web:search', ctx.client, ok, `${account.username}|${asked.folder ?? ''}`.slice(0, 500));
   };
   try {
+    // A caller who may not see codes searches subjects and senders, never the text of a message, where a search
+    // could spell a code out a letter at a time; and is given no message whose subject says it carries one, nor
+    // how many matched in all.
+    const withoutCodes = ctx.codes === false;
     const page = await within(ctx.backend.search(account, {
       query, signal: controller.signal, firstOf: firstOfFor(store, account.username),
       ...(asked.folder ? { folder: asked.folder } : {}), ...(asked.before ? { before: asked.before } : {}), ...(limit ? { limit } : {}),
+      ...(withoutCodes ? { subjectsOnly: true } : {}),
     }), SEARCH_TIMEOUT_MS);
     if (timedOut(page)) {
       controller.abort();
@@ -230,10 +262,12 @@ export async function mailboxSearch(
       return json(504, { error: 'the mailbox did not answer the search in time', code: 'searchTimeout' });
     }
     audit(true);
+    const items = withoutCodes ? page.items.filter((item) => !subjectCarriesSecret(item.subject)) : page.items;
     return json(200, {
-      account: account.username, query: page.query, folders: page.folders, total: page.total, next: page.next,
+      account: account.username, query: page.query, folders: page.folders, total: withoutCodes ? null : page.total, next: page.next,
       ...(page.limited ? { limited: page.limited } : {}),
-      items: withStored(page.items, store, ctx, account.username, page.firstUids),
+      ...(withoutCodes ? { subjectsOnly: true } : {}),
+      items: withStored(items, store, ctx, account.username, page.firstUids),
     });
   } catch (error) {
     if (error instanceof SearchCancelled) return json(409, { error: 'a newer search took the place of this one', code: 'superseded' });
@@ -431,7 +465,7 @@ function bulkQueue(
         results[index] = { key, status: 'skipped', code: 'unchanged', row: ctx.decorate(row) };
         continue;
       }
-      after = store.setHandled(row.dedupKey, handled);
+      after = store.setHandled(row.dedupKey, handled, false, whoOf(ctx));
       audit = handled ? 'web:handled' : 'web:unhandled';
       if (handled && ctx.session === 'write' && (target.messageId || target.handle)) {
         const group = reading.get(target.account.username) ?? { account: target.account, targets: [], audits: [] };
@@ -489,7 +523,7 @@ async function bulkMailbox(
         const audit = audits[at]!;
         quietly('One action of a batch', () => record(ctx, store, life, (db) => {
           if ('done' in outcome) {
-            const kept = keepBooks(db, target, action, outcome.done, audit);
+            const kept = keepBooks(db, target, action, outcome.done, audit, whoOf(ctx));
             // Already where the action puts it: done, and nothing moved, which the page says apart.
             results[index] = {
               key, status: 'done', ...(outcome.done.already ? { already: true } : {}),

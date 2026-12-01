@@ -1,6 +1,6 @@
 # Deployment and operations
 
-This page describes a fresh install of mailsift 0.2.0. Nothing is configured in a file: the server starts with a setup page, and every setting is made in the web view and kept in its database. There is no migration from an older deployment configured with a `.env` file; start with empty volumes and set it up in the browser.
+This page describes installing and running mailsift. Nothing is configured in a file: the server starts with a setup page, and every setting is made in the page and kept in its database. A deployment of 0.1 configured with a `.env` file is not migrated; start it with empty volumes and set it up in the browser. An upgrade from 0.2 or 0.3 keeps everything (see [Upgrading](#upgrading)).
 
 - [Docker](#docker)
 - [First start](#first-start)
@@ -28,7 +28,7 @@ docker compose up -d
 What it sets up:
 
 - **The port**, published as `127.0.0.1:8410` only. The server itself can reach it and nothing else can; see [Reaching it from another computer](#reaching-it-from-another-computer).
-- **Two named volumes.** `mailsift-data`, at `/app/data`, holds the SQLite database: the settings, the mailboxes with their passwords and OAuth records (encrypted), and the triage records. `mailsift-secrets`, at `/app/secrets`, holds the 32-byte key those credentials are encrypted with (AES-256-GCM). See [Backups and the encryption key](#backups-and-the-encryption-key).
+- **Two named volumes.** `mailsift-data`, at `/app/data`, holds the SQLite database: the settings, the mailboxes with their passwords and OAuth records (encrypted), the triage records, and the agents with what each is granted (a token only as its SHA-256), their proposals and the ledger. `mailsift-secrets`, at `/app/secrets`, holds the 32-byte key those credentials are encrypted with (AES-256-GCM). See [Backups and the encryption key](#backups-and-the-encryption-key).
 - **`restart: unless-stopped`** and **`init: true`**. Logs go to Docker's json-file driver, rotated at 10 MB, three files. **`stop_grace_period: 60s`**, because on a stop mailsift finishes the poll in progress first.
 
 The container runs as uid `10001`. The image sets `MCP_BIND=0.0.0.0` and `MCP_PORT=8410` (so Docker's port forwarding reaches the service; Compose then publishes it on loopback only), `STATE_DB_PATH` and `MAILSIFT_KEY_FILE` (the database and the key, one in each volume), and `TZ=Asia/Shanghai`. The time zone is a setting like the others: Settings → Checking and digest → Time zone. Its command is the supervisor, `node dist/src/server.js`, which runs the service and starts it again when saved settings need a restart (see [How saved settings are applied](#how-saved-settings-are-applied)).
@@ -58,29 +58,30 @@ On a remote server, run the `ssh` line on your own computer, with your login and
 
 Until the code is used, every start prints a new one and the previous one stops working. A code lost with the log is therefore not a dead end: `docker compose restart mailsift` prints a fresh one.
 
-The page opens on **Set up mailsift**. Enter the code and choose an administrator password of at least 10 characters. The code is then spent, and the browser is signed in.
+The page opens on **Make this mailsift yours**. Enter the code, choose an administrator password of at least 10 characters, and press **Claim this server**. The code is then spent, and the browser is signed in.
 
 ## Setup
 
-Four steps follow:
+The page is then the setup, **Set mailsift up**: three steps, and only the first is required.
 
-1. **Mailboxes.** Add at least one that is ready: a password mailbox with its app password (**Test connection** signs in once and lists its folders), or a Gmail or Outlook mailbox signed in with OAuth (see [Gmail and Outlook sign-in](#gmail-and-outlook-sign-in)). The fields are described in [Configuration](configuration.md#mailboxes-and-folders).
-2. **AI model.** Optional. A provider, a model and an API key; **Test** sends one short request with the values as typed. Without a model, mail is judged by your rules and keywords. See [Triage](triage.md#the-llm).
-3. **Notifications.** Optional. A Feishu or Lark bot, a webhook of your own, or both; **Send a test** sends one with the values as typed. See [Configuration](configuration.md#outputs).
-4. **Start.** A summary of the above and the time zone. **Start mailsift** restarts the service into monitoring, the first check of your mailboxes begins, and the page moves to the mail view.
+1. **Add a mailbox.** At least one that is ready: a password mailbox with its app password (**Test connection** signs in once and says how many folders it has), or a Gmail or Outlook mailbox signed in with OAuth (see [Gmail and Outlook sign-in](#gmail-and-outlook-sign-in)). The fields are described in [Configuration](configuration.md#mailboxes-and-folders).
+2. **Choose a model.** Settings → AI model: a provider, a model and an API key; **Ask the model once** tries the values as typed. Without a model, mail is judged by your rules and keywords. See [Triage](triage.md#the-llm).
+3. **Where to be told.** Settings → Notifications: a Feishu or Lark bot, a webhook of your own, or both; **Send a test notification** sends one with the values as typed. See [Configuration](configuration.md#outputs). The page can notify your phone by itself as well, once it runs (Settings → This device).
 
-Before Start, nothing connects to a mailbox and nothing is polled, and MCP answers `503` (`setup_required`). Everything else (triage rules, checking and the digest, privacy, web mail, access, limits) is in Settings whenever you want it: the gear icon in the mail view, or `/settings`.
+**Start mailsift** restarts the service into monitoring, the first check of your mailboxes begins, and the page opens on the inbox.
 
-Once setup is finished, a server with no mailbox it can check (all switched off, or all waiting for sign-in) serves the web view only, and Settings says so.
+Before Start, nothing connects to a mailbox and nothing is polled; MCP answers `503` (`setup_required`), and an agent's call under `/v1` is refused with `SERVER_MISCONFIGURED`. Every place of the page is the setup until then, so an agent made before Start is made with the `agent` command (see [Commands](#commands)); it starts working when Start is pressed. Everything else (triage rules, checking and the digest, privacy, web mail, access, limits) is in Settings whenever you want it.
+
+Once setup is finished, a server with no mailbox it can check (all switched off, or all waiting for sign-in) serves the page only, and Settings → System says that no mailbox is being checked.
 
 ## Reaching it from another computer
 
-mailsift has no TLS of its own. It accepts passwords, setup codes, OAuth codes and API tokens only on a channel where they cannot cross a network in clear:
+mailsift has no TLS of its own. It accepts passwords, setup codes, OAuth codes and agents' tokens only on a channel where they cannot cross a network in clear:
 
 - **A loopback address.** The address in the browser is `localhost`, `127.0.0.1` or `[::1]`: the server itself, or your computer at the end of an SSH tunnel.
 - **HTTPS.** TLS on the connection, or a reverse proxy that terminated TLS and says so with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`).
 
-Anything else, such as plain `http://<public-ip>:8410/` on a port published beyond loopback, gets a 403 page that explains the tunnel and the proxy; MCP and `/api` get a JSON 403 with `https_required`. The decision is made on the address the browser was pointed at (its `Host` and `Origin` headers), not on the connection's peer address, because behind Docker's port forwarding every peer is the bridge gateway. `/healthz` is exempt.
+Anything else, such as plain `http://<public-ip>:8410/` on a port published beyond loopback, gets a 403 page that explains the tunnel and the proxy; `/mcp`, and a call that does not ask for a page (an agent's, under `/v1`), get a JSON 403 with `https_required`. The decision is made on the address the browser was pointed at (its `Host` and `Origin` headers), not on the connection's peer address, because behind Docker's port forwarding every peer is the bridge gateway. `/healthz` is exempt.
 
 **An SSH tunnel** is enough for setup and for occasional use:
 
@@ -115,12 +116,12 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8410;
     }
-    location /api/events {             # the page's live updates: never buffered, long-lived
+    location /v1/events {              # the page's live updates: never buffered, long-lived
         proxy_pass http://127.0.0.1:8410;
         proxy_buffering off;
         proxy_read_timeout 1h;
     }
-    location /api/send {               # a send can wait minutes for the mail server
+    location /v1/send_mail {           # a send can wait minutes for the mail server
         proxy_pass http://127.0.0.1:8410;
         proxy_read_timeout 10m;
     }
@@ -135,17 +136,16 @@ With the proxy in place:
 - Cookies are marked `Secure` automatically when a request comes over HTTPS. Settings → Access → More options → **Secure cookies** can make that Always or Never instead of Automatic.
 - Browser notifications and installing the page as an app need HTTPS, or a localhost address.
 
-The MCP endpoint is then `https://mail.example.com/mcp`; see [MCP](mcp.md#connecting).
+Agents then reach `https://mail.example.com/mcp` and the operations under `https://mail.example.com/v1/`; see [Connecting it](agent-model.md#connecting-it).
 
 ## Signing in
 
-The web view and Settings are opened with the administrator password, on the sign-in form at `/signin`. A browser stays signed in for 30 days. Settings need that password: the read and write MCP tokens can open the mail view (see [Web view](web-view.md#signing-in-and-what-a-session-may-do)) but never Settings, so a client holding one can act on mail and cannot reconfigure the server. The exception is the admin token (below): the administrator's own credential, which opens Settings too. Give it only to a client you would hand the settings page to.
+The page is opened with the administrator password, on its sign-in form. A browser stays signed in for 30 days. The password is the owner's alone: no token opens the page, and an agent never uses the password. Agents present their own tokens to `/mcp` and `/v1`, and are made and stopped under Agents (see [Agents](agent-model.md)).
 
-Settings → Access:
+Settings → Password and sessions:
 
 - **Change password** asks for the current one and signs out every other browser.
 - **Sign out other browsers** ends every session but your own.
-- **MCP** shows the endpoint and generates tokens: a new read or write token to replace the current one, and the admin token, which does not exist until you generate it; see [MCP](mcp.md#connecting).
 
 If the password is forgotten:
 
@@ -153,13 +153,13 @@ If the password is forgotten:
 docker compose exec mailsift node dist/src/main.js --reset-admin
 ```
 
-This clears the password and every browser session, and prints a new one-time setup code. Open the page, which shows **Set up mailsift** again, enter the code and choose a new password. Mailboxes, settings and tokens are not touched, the admin token included: it does nothing while no password is set, and a client holding it has the administrator's rights again once a new one has been chosen. If the password was reset because a credential may have leaked, sign in and generate a new admin token as well.
+This clears the password and every browser session, and prints a new one-time setup code. Open the page, which asks for a setup code again (**Make this mailsift yours**), enter the code and choose a new password. Mailboxes, settings and agents are not touched: the agents go on working with their tokens meanwhile. If the password was reset because a credential may have leaked, give the agents new tokens as well (**Give it a new token** on each agent's page, or `agent <name>` at the server), or revoke them.
 
 ## Gmail and Outlook sign-in
 
 Gmail and Outlook have switched off plain password sign-in to IMAP for most accounts, so their mailboxes sign in with OAuth, through an OAuth app you register once with Google or Microsoft. The other providers (QQ, 163, iCloud, Fastmail and the rest) keep using an app password or authorization code and need none of this.
 
-Enter the app under Settings → Mailboxes → **Gmail and Outlook sign-in**, or in the dialog when you add the first such mailbox; every mailbox of that provider then uses it. Two ways round it without an app at all are a personal Gmail account's app password (the **Gmail (app password)** preset, below) and forwarding Gmail into a mailbox that signs in with a password ([Forwarding between mailboxes](configuration.md#forwarding-between-mailboxes)).
+Enter the app under Settings → **Gmail and Outlook sign-in**; the mailbox form points there for a Gmail or Outlook mailbox while there is none. Every mailbox of that provider then uses it. Two ways round it without an app at all are a personal Gmail account's app password (the **Gmail (app password)** preset, below) and forwarding Gmail into a mailbox that signs in with a password ([Forwarding between mailboxes](configuration.md#forwarding-between-mailboxes)).
 
 The same steps as a walkthrough, with room for questions, are in the discussion [Gmail / Outlook OAuth sign-in](../../../discussions/99).
 
@@ -178,7 +178,7 @@ A personal Gmail account with 2-step verification can skip all of this: create a
 
 1. In the Microsoft Entra admin center, go to App registrations → New registration. Under supported account types, choose personal Microsoft accounts only, or any organisational directory plus personal accounts if work mailboxes should sign in too.
 2. Under Authentication, add the platform **Mobile and desktop applications** with the redirect URI `http://localhost`, and turn on **Allow public client flows**. mailsift uses no client secret here, and without public client flows the token exchange is refused.
-3. Under API permissions, add the delegated permissions `IMAP.AccessAsUser.All`, `SMTP.Send` (for sending from the web view and MCP) and `offline_access`.
+3. Under API permissions, add the delegated permissions `IMAP.AccessAsUser.All`, `SMTP.Send` (for sending, from the page or by an agent) and `offline_access`.
 4. Enter the **Microsoft application (client) ID**. Leave the client secret empty. **Microsoft tenant** is `common` (personal and work accounts), `consumers` (personal accounts only), or your organisation's tenant ID.
 5. Outlook.com keeps IMAP off by default, which is the usual reason a correct sign-in still fails: in Outlook on the web, Settings → Mail → Forwarding and IMAP → allow devices and apps to use IMAP.
 
@@ -186,16 +186,16 @@ Right after signing in, Outlook's IMAP sometimes answers `User is authenticated 
 
 ### Signing a mailbox in
 
-Add the mailbox and press **Save and sign in**, or **Sign in** on one already saved. The provider's page opens in a new tab. After you allow access:
+Add the mailbox and press **Sign in with Google** (or **Microsoft**), which saves it first; a mailbox that is signed in offers **Sign in again**. The provider's page opens in a new tab. After you allow access:
 
-- If the page is open at a loopback address (on the server, or through the SSH tunnel), the provider sends the browser straight back to `http://localhost:<port>/`, and the page finishes by itself and tests the mailbox.
-- If the page is reached over HTTPS through a proxy, the provider sends the browser to `http://localhost:8765/`, which does not load. Copy that full address from the address bar and paste it into the **Finish signing in** dialog.
+- If the page is open at a loopback address (on the server, or through the SSH tunnel), the provider sends the browser straight back to `http://localhost:<port>/`, and the sign-in finishes by itself; the page says so when it opens.
+- If the page is reached over HTTPS through a proxy, the provider sends the browser to `http://localhost:8765/`, which does not load. Copy that full address from the address bar, paste it into the mailbox form under **The address you landed on**, and press **Finish sign-in**.
 
 The code in that address is exchanged by the server and works once; a sign-in left unfinished expires after 15 minutes. A Google desktop client accepts both addresses without registering them, and Microsoft's registered `http://localhost` covers them because Microsoft ignores the port of a localhost redirect.
 
-Gmail's one scope covers reading and sending. Outlook asks for permission to send only while sending is on (Settings → Web mail → **Allow sending from the web view and MCP**); a mailbox signed in before that shows "Signed in for reading only — sign in again to send", and **Sign in again** asks for it.
+Gmail's one scope covers reading and sending. Outlook asks for permission to send only while sending is on (Settings → Web mail → **Allow sending from the web view and MCP**); a mailbox signed in before that is marked "reads only" under Settings → Mailboxes, and **Sign in again** asks for it.
 
-The sign-in records are encrypted in the database and refreshed automatically. Deleting a mailbox forgets its record. If the provider revokes access, the web view's status line names the mailbox (see [Web view](web-view.md#mailboxes-that-cannot-be-read)); sign in again from its entry under Settings → Mailboxes.
+The sign-in records are encrypted in the database and refreshed automatically. Deleting a mailbox forgets its record. If the provider revokes access, the inbox says the mailbox is not answering (see [Web view](web-view.md#mailboxes-that-cannot-be-read)); sign in again from its entry under Settings → Mailboxes.
 
 ### Borrowing a public client ID
 
@@ -221,11 +221,11 @@ Add `--send` for an Outlook mailbox that should send, and `--force` to sign in a
 
 ## How saved settings are applied
 
-Each section of Settings has its own **Save**. Values are checked on the server, and one it refuses is marked at its field with the reason. Secrets (API keys, webhook addresses, passwords) are never sent back to the page: a secret field shows only **Set** or **Not set**, a value typed into it replaces what is stored, and **Remove** clears it. The AI model and Notifications sections have test buttons, which use the values as typed, before they are saved.
+Each section of Settings has its own **Save**. Values are checked on the server, and nothing is saved unless every value passes; what it refuses is said under the section, with the reason. Secrets (API keys, webhook addresses, passwords) are never sent back to the page: a stored secret's field says only that one is stored, a value typed into it replaces it, and **Clear** removes it. The AI model and Notifications sections have test buttons, which use the values as typed, before they are saved.
 
-Most settings are read when the service starts, so a save that changes what the running service uses restarts it. The poll in progress finishes, the service exits, and the supervisor (`node dist/src/server.js`, the image's command) starts it again at once; saves in quick succession restart once. The page shows "Applying changes — mailsift is restarting…" and then "Changes applied." A save that changes nothing the service runs on, such as adding a Gmail mailbox that still waits for sign-in, does not restart it. Generating a new MCP token restarts it too, which is when the old token stops working.
+Most settings are read when the service starts, so a save that changes what the running service uses restarts it. The poll in progress finishes, the service exits, and the supervisor (`node dist/src/server.js`, the image's command) starts it again at once; saves in quick succession restart once. The page says that mailsift restarts to use the new settings, and reads everything again once it is back. A save that changes nothing the service runs on, such as adding a Gmail mailbox that still waits for sign-in, does not restart it, and neither does a save of the agents' settings, which take effect at once. Nothing about the agents themselves needs a restart either: a new agent, a new token, a revoked one or a moved grant holds from the agent's next call.
 
-An MCP client holding the write token or the admin token saves through the same routes, and its answer says the same in `applied`: `scheduled` (the restart is coming), `manual` (it has to be done by hand) or `none` (the change is in effect now).
+An agent granted `settings` (or `rules`) saves through the same layer, and its answer says the same in `applied`: `scheduled` (the restart is coming), `manual` (it has to be done by hand) or `none` (the change is in effect now).
 
 Started without the supervisor (`node dist/src/main.js` directly), mailsift cannot start itself again: the page says the change is saved and that mailsift has to be restarted by hand. Any exit other than a restart for settings, a crash included, is passed on to Docker's or systemd's restart policy.
 
@@ -233,7 +233,7 @@ Started without the supervisor (`node dist/src/main.js` directly), mailsift cann
 
 Back up both volumes, together:
 
-- `mailsift-data` (`/app/data`): `mailsift.db`, the SQLite database. It holds the settings and the mailboxes, with their passwords and OAuth records encrypted, the triage records, the audit and the notification subscriptions.
+- `mailsift-data` (`/app/data`): `mailsift.db`, the SQLite database. It holds the settings and the mailboxes, with their passwords and OAuth records encrypted, the triage records, the agents (their tokens only as SHA-256 digests), their proposals, the ledger, the audit and the notification subscriptions.
 - `mailsift-secrets` (`/app/secrets`): `mailsift.key`, the key the settings and credentials are encrypted with.
 
 Neither is of use without the other. A copy of the database alone carries no credential, and the key alone is 32 random bytes. Together they hold every mailbox credential, so keep the backup as safe as the mailboxes themselves. One way, with the service stopped so the database is quiet:
@@ -261,7 +261,21 @@ That deletes every setting, credential and triage record. Mail on the servers is
 docker compose pull && docker compose up -d
 ```
 
-When running from a git checkout, pull the source as well so the compose file matches the release. Settings, credentials and records stay in the volumes. To stay on one release, replace `latest` in the compose file's `image:` line with its version, written without the leading `v` (`0.2.0`); the Releases page lists them.
+When running from a git checkout, pull the source as well so the compose file matches the release. Settings, credentials and records stay in the volumes. To stay on one release, replace `latest` in the compose file's `image:` line with its version, written without the leading `v` (`0.3.5`, say); the Releases page lists them.
+
+### From 0.3
+
+An upgrade from 0.3 needs nothing more. 0.3 had three API tokens instead of agents; at the first start each token it kept is carried over, once, as an agent of its own, so that a client connected before the upgrade goes on working with exactly what it had:
+
+| Token of 0.3 | Agent | Granted |
+| --- | --- | --- |
+| read (`MCP_TOKEN`) | `reader` | nothing: it reads (an observer) |
+| write (`MCP_WRITE_TOKEN`) | `operator` | everything about mail, on (an operator) |
+| admin (`MCP_ADMIN_TOKEN`) | `admin` | an operator's grants, and `settings` |
+
+The log says which were carried over, and each agent's note says where it came from. A name that is already taken gets `-2`. Each token is carried over once, by its digest: an agent you later revoke, remove or give a new token is not made again from it. From then on they are agents like any other, to be moved and revoked under Agents. What 0.3's admin token could do besides the settings (make tokens, change the password, end browser sessions) is the owner's alone now, and so are the settings that decide who reaches mailsift and where what it holds goes: `admin` reads them, and changes the rest (see [The leash](agent-model.md#the-leash)).
+
+The tokens themselves stay in the stored settings, where nothing reads them any more, so that a server rolled back to 0.3 finds the tokens its clients hold. Revoking one of these agents, or giving it a new token, removes its token from the stored settings too, so a rollback does not bring back a token you took away. A token set in the environment (`MCP_TOKEN` and the others in the compose file) is the environment's: remove it there. Agents made after the upgrade, and anything they were granted, do not exist for 0.3.
 
 ## Building the image from source
 
@@ -281,7 +295,7 @@ npm run build
 npm start
 ```
 
-`npm start` runs the supervisor, `dist/src/server.js`, and the setup block appears in the terminal. By default the service listens on `127.0.0.1:8410`, keeps its database in `data/mailsift.db` and the key in `data/mailsift.key`, relative to the working directory. Where it keeps its files and where it listens are the only things set outside the web view: `STATE_DB_PATH` and `MAILSIFT_KEY_FILE` move the database and the key (the image puts them in separate volumes), and `MCP_BIND` and `MCP_PORT` move the listening address.
+`npm start` runs the supervisor, `dist/src/server.js`, and the setup block appears in the terminal. By default the service listens on `127.0.0.1:8410`, keeps its database in `data/mailsift.db` and the key in `data/mailsift.key`, relative to the working directory. Where it keeps its files and where it listens are the only things set outside the page: `STATE_DB_PATH` and `MAILSIFT_KEY_FILE` move the database and the key (the image puts them in separate volumes), and `MCP_BIND` and `MCP_PORT` move the listening address.
 
 For a persistent install, use [deploy/mailsift.service](../deploy/mailsift.service), which runs `dist/src/server.js` under systemd. Set `WorkingDirectory` to the application directory and `ExecStart` to the absolute Node path, and run it as a dedicated low-privilege user that owns the directory (the unit's comments show how). It gives a stop 90 seconds, so the poll in progress can finish.
 
@@ -313,13 +327,31 @@ docker compose exec mailsift node dist/src/main.js --check
 
 Without a flag, `main.js` is the service itself; the supervisor runs it.
 
+Given a command instead of a flag, `main.js` is the command line of the agents:
+
+| Command | Does |
+|---|---|
+| `agent <name> [--role R] [--note "…"]` | Makes an agent, as an assistant unless `--role` says `operator`, `apprentice` or `observer`, and prints its token once, alone on the first line, with what it is granted on the lines after. For a name that exists it gives that agent a new token (the old one stops working) and keeps its grants unless `--role` is given; a revoked agent is put back to work that way. |
+| `agent <name> --revoke` | Takes the agent's token away: it is refused from its next call. What it had taken is given back, and what it was asking for is withdrawn. |
+| `agent <name> --forget` | Removes a revoked agent from the list; what it did stays in the ledger. |
+| `agents` | Lists the agents, revoked ones included, with their role, when each was last seen and what each is granted. |
+| `call <operation> [key=value …]` | Runs one operation through the running service's `/v1`, as the agent whose token is in `MAILSIFT_TOKEN`, at `MAILSIFT_URL` (`http://127.0.0.1:8410` by default), and prints the answer as JSON. A value that reads as JSON is taken as that. |
+| `operations [detail=true]` | Lists the operations, with whether that agent may run each. |
+
+`agent` and `agents` write to the database directly and need no token and no password: whoever can run a command on the machine is the owner. They are how the first agent is made on a server nobody has opened in a browser, and how an agent is stopped when the page cannot be reached. `call` and `operations` are a client like any other and need an agent's token; see [Agents](agent-model.md#the-command-line). In Docker:
+
+```bash
+docker compose exec mailsift node dist/src/main.js agent hermes --note "works the queue at night"
+docker compose exec -e MAILSIFT_TOKEN=ms_... mailsift node dist/src/main.js call list_work wait=30
+```
+
 From a source checkout, `npm run check` is `--check`, and `npm run probe` signs in to each stored mailbox and lists its folders, their recent message counts, and whether the server supports IMAP IDLE (`npm run probe -- --account me@example.com` for one mailbox, `-- --no-counts` for a lighter look). In Docker: `docker compose exec mailsift node dist/scripts/probe.js`.
 
 ## Monitoring
 
 The image's healthcheck runs `node dist/src/main.js --healthcheck` every minute, which asks the service's `/healthz`. Waiting for setup counts as healthy, and so does a server with no mailbox to check. While mailboxes are being checked, it is unhealthy only when no check has finished for three poll intervals, after a 15-minute grace at start for a first check that takes long (a large backfill, say). `/healthz` needs no credential and answers `{status, mode, version, boot}`, where `mode` is `setup`, `idle` or `running`, with `lastPollAt` once a check has finished.
 
-A healthy container does not prove that every mailbox, LLM call or notification output is healthy. The web view's status line names a mailbox that cannot be read, and MCP `health` and `recovery_status` give the details (see [MCP](mcp.md#health-and-recovery)). mailsift alerts through the configured outputs when a mailbox or the LLM keeps failing; see [Configuration](configuration.md#alerts).
+A healthy container does not prove that every mailbox, LLM call or notification output is healthy. The inbox names a mailbox that cannot be read, Settings → System has the details, and so do `health` and `recovery_status` for an agent (see [MCP](mcp.md#health-and-recovery)). mailsift alerts through the configured outputs when a mailbox or the LLM keeps failing; see [Configuration](configuration.md#alerts).
 
 To notice when the host or the process stops, enter a monitor's address under Settings → Notifications → **Heartbeat URL** (`HEARTBEAT_PING_URL`). mailsift sends it a plain GET after each completed poll; the request carries no mail data, does not hold up a poll, and only the monitor's host is logged.
 

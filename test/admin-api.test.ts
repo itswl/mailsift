@@ -3,16 +3,17 @@ import './setup.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { IncomingMessage } from 'node:http';
-import { Readable } from 'node:stream';
-import { routeWeb } from '../src/web.js';
-import { ADMIN_COOKIE, callAdmin } from '../src/admin-api.js';
+import { ADMIN_COOKIE, adminSessionOf, callAdmin, routeAdmin, settingsCatalog } from '../src/admin-api.js';
 import { TRIAGE_RULE_KEYS } from '../src/settings-catalog.js';
+import { routeSite } from '../src/site.js';
 import { StateStore } from '../src/services/state.js';
 import {
   adminPasswordSet, adminSessionValid, closeSettingsStore, issueSetupCode, readSettings, signInAdmin, startAdminSession, updateSettings,
 } from '../src/services/settings-store.js';
+import type { WebResponse } from '../src/web-http.js';
+import { jsonOf, localUrl, makeRequest } from './helpers.js';
 import { resetRuntimeControl, setServerMode } from '../src/services/runtime-control.js';
+import { rememberBootState } from '../src/services/settings-runtime.js';
 import { authorizedUsernames } from '../src/imap/auth.js';
 import { setSettingsAccounts } from '../src/config.js';
 import { healthReport } from '../src/mcp.js';
@@ -37,36 +38,50 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function request(options: { method?: string; url?: string; headers?: Record<string, string>; body?: string } = {}): IncomingMessage {
-  const stream = Readable.from(options.body ? [Buffer.from(options.body)] : []);
-  return Object.assign(stream, {
-    method: options.method ?? 'GET',
-    url: options.url ?? '/',
-    headers: { host: '127.0.0.1:8410', ...(options.headers ?? {}) },
-  }) as unknown as IncomingMessage;
-}
-
+/**
+ * The settings action layer (admin-api.ts): what the settings operations run,
+ * and the three things a request reaches directly because they make or change
+ * the owner's own session. A call here is one of its routes, answered for the
+ * administrator session the request's cookie carries, as the site hands one
+ * on. Who may ask an operation for a setting is the gate's
+ * (test/mcp-settings.test.ts, test/ops-gate.test.ts); signing in and the
+ * page's own addresses are the site's (test/site.test.ts).
+ */
 let cookie = '';
 let client = 0;
 
-async function call(
-  path: string,
-  options: { method?: string; body?: unknown; headers?: Record<string, string>; setupMode?: boolean; adminToken?: string } = {},
-) {
+type Called = { answer: WebResponse; json: Record<string, unknown> };
+
+function requestTo(path: string, options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) {
   const method = options.method ?? (options.body !== undefined ? 'POST' : 'GET');
-  const headers: Record<string, string> = {
-    ...(cookie ? { cookie } : {}),
-    ...(method === 'POST' ? { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' } : {}),
-    ...(options.headers ?? {}),
-  };
-  const answer = await routeWeb(
-    request({ method, url: path, headers, ...(options.body !== undefined ? { body: typeof options.body === 'string' ? options.body : JSON.stringify(options.body) } : {}) }),
-    new URL(path, 'http://127.0.0.1:8410'), 'read-token', store, `client-${client}`,
-    { adminAuth: true, setupMode: options.setupMode ?? false, writeToken: 'write-token', adminToken: options.adminToken ?? '' },
-  );
-  let json: Record<string, unknown> = {};
-  try { json = JSON.parse(String(answer.body)) as Record<string, unknown>; } catch { /* a page */ }
-  return { answer, json };
+  return makeRequest({
+    method, url: path,
+    headers: {
+      host: '127.0.0.1:8410',
+      ...(cookie ? { cookie } : {}),
+      ...(method === 'POST' ? { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' } : {}),
+      ...(options.headers ?? {}),
+    },
+    ...(options.body !== undefined ? { body: options.body } : {}),
+  });
+}
+
+/** One route of the settings layer, for whoever the cookie says is signed in. */
+async function call(path: string, options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Called> {
+  const req = requestTo(path, options);
+  const answer = await routeAdmin(req, localUrl(path), {
+    lang: 'en', nonce: '', client: `client-${client}`, version: 'test', admin: adminSessionOf(req),
+  });
+  if (!answer) throw new Error(`${path} is not a route of the settings layer`);
+  return { answer, json: jsonOf(answer) };
+}
+
+/** One request to the server that has a settings store behind it: where the owner is known by the password. */
+async function site(path: string, options: { method?: string; body?: unknown; headers?: Record<string, string>; setupMode?: boolean } = {}): Promise<Called> {
+  const answer = await routeSite(requestTo(path, options), localUrl(path), store, {
+    owner: 'password', origin: `client-${client}`, ...(options.setupMode ? { setupMode: true } : {}),
+  });
+  return { answer, json: jsonOf(answer) };
 }
 
 async function claim(): Promise<void> {
@@ -80,13 +95,11 @@ async function claim(): Promise<void> {
 beforeEach(() => { cookie = ''; client += 1; });
 
 describe('a server nobody has claimed', { timeout: 30_000 }, () => {
-  it('leads every page to the claim form, and the claim needs the code', async () => {
+  it('says so to the page before anyone is signed in, and the claim needs the code', async () => {
     setServerMode('setup');
-    const home = await call('/', { setupMode: true });
-    expect(home.answer.status).toBe(303);
-    expect(home.answer.headers?.['location']).toBe('/setup');
-    const page = await call('/setup', { setupMode: true });
-    expect(String(page.answer.body)).toContain('id="claim"');
+    // What the page asks first: until a password is chosen it is the claim form.
+    const before = await site('/v1/session', { setupMode: true });
+    expect(before.json['result']).toMatchObject({ claimed: false, signedIn: false, password: true, setupFinished: false, mode: 'setup' });
     issueSetupCode();
     const wrong = await call('/api/admin/claim', { body: { code: 'AAAA-BBBB-CCCC-DDDD', password: 'a long password' } });
     expect(wrong.answer.status).toBe(401);
@@ -96,203 +109,57 @@ describe('a server nobody has claimed', { timeout: 30_000 }, () => {
     expect(cookie).toMatch(/^mailsift_admin=/);
     const again = await call('/api/admin/claim', { body: { code: 'x', password: 'a long password' } });
     expect(again.answer.status).toBe(409);
+    expect((await site('/v1/session', { setupMode: true })).json['result']).toMatchObject({ claimed: true, signedIn: true });
   });
 
   it('refuses a claim another site started', async () => {
-    issueSetupCode();
-    const { answer } = await call('/api/admin/claim', {
-      body: { code: 'x', password: 'a long password' }, headers: { 'sec-fetch-site': 'cross-site' },
+    const code = issueSetupCode()!;
+    // The claim is reached at /auth/claim, where the site refuses what another site's page started.
+    const { answer } = await site('/auth/claim', {
+      body: { code, password: 'a long password' }, headers: { 'sec-fetch-site': 'cross-site' },
     });
     expect(answer.status).toBe(403);
-  });
-
-  it('lets the admin token do nothing until a password has been set', async () => {
-    // One the service was started with by its environment, on a server nobody has claimed:
-    // there is no administrator yet for it to stand for.
-    const ADMIN = 'a'.repeat(64);
-    const bearer = { authorization: `Bearer ${ADMIN}` };
-    const refused = await call('/api/admin/state', { headers: bearer, adminToken: ADMIN, setupMode: true });
-    expect(refused.answer.status).toBe(401);
-    expect(refused.json['code']).toBe('admin_required');
-    const form = await routeWeb(
-      request({ method: 'POST', url: '/auth', body: `token=${ADMIN}&next=%2Fsettings`, headers: { 'sec-fetch-site': 'same-origin' } }),
-      new URL('/auth', 'http://127.0.0.1:8410'), 'read-token', store, `client-${client}`,
-      { adminAuth: true, adminToken: ADMIN, setupMode: true },
-    );
-    expect(form.status).toBe(401);
-    expect(form.cookie).toBeUndefined();
-    // Once the password is set it stands for the administrator, as on any other server.
-    await claim();
-    cookie = '';
-    expect((await call('/api/admin/state', { headers: bearer, adminToken: ADMIN })).answer.status).toBe(200);
+    expect(answer.cookie).toBeUndefined();
+    expect(adminPasswordSet()).toBe(false);
   });
 });
 
 describe('the settings API', { timeout: 30_000 }, () => {
-  it('answers only an administrator session, not an MCP token', async () => {
+  it('answers only an administrator session, and is no address of the site', async () => {
     await claim();
+    const session = cookie;
     const signedIn = await call('/api/admin/state');
     expect(signedIn.answer.status).toBe(200);
     cookie = '';
-    expect((await call('/api/admin/state')).answer.status).toBe(401);
-    const bearer = await call('/api/admin/state', { headers: { authorization: 'Bearer write-token' } });
-    expect(bearer.answer.status).toBe(401);
-    const tokenCookie = await call('/api/admin/settings', { body: { values: { LOG_LEVEL: 'debug' } }, headers: { cookie: 'mailsift_session=write-token' } });
-    expect(tokenCookie.answer.status).toBe(401);
+    const signedOut = await call('/api/admin/state');
+    expect(signedOut.answer.status).toBe(401);
+    expect(signedOut.json['code']).toBe('admin_required');
+    // A cookie that is no session of the administrator's is nobody's.
+    const forged = await call('/api/admin/settings', { body: { values: { LOG_LEVEL: 'debug' } }, headers: { cookie: `${ADMIN_COOKIE}=not-a-session` } });
+    expect(forged.answer.status).toBe(401);
+    expect(readSettings().values['LOG_LEVEL']).toBeUndefined();
+    // The settings are reached through the operations (get_settings, update_settings, manage_mailbox). The routes
+    // behind them are not addresses of the site: a request for one finds the page, or nothing, signed in or not.
+    cookie = session;
+    expect((await site('/api/admin/state')).answer).toMatchObject({ status: 303, headers: { location: '/' } });
+    const posted = await site('/api/admin/settings', { body: { values: { LOG_LEVEL: 'debug' } } });
+    expect(posted.answer.status).toBe(404);
+    expect(readSettings().values['LOG_LEVEL']).toBeUndefined();
   });
 
-  it('answers the admin token as the administrator, without a session, and signs a browser in with it', async () => {
-    const ADMIN = 'a'.repeat(64);
+  it('answers a caller the gate let through as the administrator, without a session', async () => {
     await claim();
     cookie = '';
-    // No admin token issued: the value in the header is anybody's.
-    expect((await call('/api/admin/state', { headers: { authorization: `Bearer ${ADMIN}` } })).answer.status).toBe(401);
-    const bearer = { authorization: `Bearer ${ADMIN}` };
-    const state = await call('/api/admin/state', { headers: bearer, adminToken: ADMIN });
-    expect(state.answer.status).toBe(200);
-    // It is never a session: nothing is set aside for the caller, and it is not read from a cookie.
-    expect(state.answer.cookie).toBeUndefined();
-    expect(state.json['tokens']).toEqual({ read: false, write: false, admin: false });
-    expect((await call('/api/admin/state', { headers: { cookie: `${ADMIN_COOKIE}=${ADMIN}` }, adminToken: ADMIN })).answer.status).toBe(401);
-    expect((await call('/api/admin/state', { headers: { authorization: 'Bearer not-the-admin-token' }, adminToken: ADMIN })).answer.status).toBe(401);
-    const saved = await call('/api/admin/settings', { body: { values: { DIGEST_HOUR: '8' } }, headers: bearer, adminToken: ADMIN });
-    expect(saved.answer.status).toBe(200);
+    const holder = { client: 'an-agent', adminByToken: true };
+    const state = await callAdmin('/api/admin/state', undefined, holder);
+    expect(state.status).toBe(200);
+    // It is never a session: nothing is set aside for the caller.
+    expect(state.cookie).toBeUndefined();
+    // The tokens of 0.3 are agents now: the state says nothing of them.
+    expect(jsonOf(state)).not.toHaveProperty('tokens');
+    const saved = await callAdmin('/api/admin/settings', { values: { DIGEST_HOUR: '8' } }, holder);
+    expect(saved.status).toBe(200);
     expect(readSettings().values['DIGEST_HOUR']).toBe('8');
-
-    // The ordinary form takes it, and gives that browser a session of the administrator's own.
-    const form = await routeWeb(
-      request({ method: 'POST', url: '/auth', body: `token=${ADMIN}&next=%2Fsettings`, headers: { 'sec-fetch-site': 'same-origin' } }),
-      new URL('/auth', 'http://127.0.0.1:8410'), 'read-token', store, `client-${client}`,
-      { adminAuth: true, adminToken: ADMIN },
-    );
-    expect(form.status).toBe(303);
-    expect(form.headers?.['location']).toBe('/settings');
-    const session = String(form.cookie).split(';')[0]!;
-    expect(session).toMatch(/^mailsift_admin=/);
-    // The session, not the token, is what the browser now holds.
-    expect(session).not.toContain(ADMIN);
-    expect((await call('/api/admin/state', { headers: { cookie: session } })).answer.status).toBe(200);
-  });
-
-  it('links Settings from the mail view of a token session too, where the password is asked for', async () => {
-    await claim();
-    cookie = '';
-    const page = await call('/', { headers: { cookie: 'mailsift_session=write-token' } });
-    expect(page.answer.status).toBe(200);
-    expect(String(page.answer.body)).toContain('href="/settings?back=1"');
-    const settings = await call('/settings', { headers: { cookie: 'mailsift_session=write-token' } });
-    expect(settings.answer.status).toBe(303);
-    expect(settings.answer.headers?.['location']).toBe('/signin?next=%2Fsettings');
-  });
-
-  it('draws Settings from the page itself, in both languages, and signs out in one trip', async () => {
-    setServerMode('setup');
-    await claim();
-    const page = String((await call('/setup')).answer.body);
-    const boot = JSON.parse(/<script type="application\/json" id="boot">([^<]*)<\/script>/.exec(page)![1]!) as Record<string, any>;
-    expect(boot['state']['setupComplete']).toBe(false);
-    expect(Object.keys(boot['locales'])).toEqual(['en', 'zh-CN']);
-    expect(boot['locales']['zh-CN']['strings']['mb.title']).toBe('邮箱');
-    const out = await call('/auth/signout', { method: 'POST', headers: { 'sec-fetch-mode': 'navigate', accept: 'text/html' } });
-    expect(out.answer.status).toBe(200);
-    expect(String(out.answer.body)).toContain('action="/auth"');
-    expect(out.answer.extraCookies?.[0]).toMatch(/^mailsift_admin=; .*Max-Age=0/);
-    expect((await call('/api/admin/state')).answer.status).toBe(401);
-  });
-
-  it('tests the two-stage decision model with the address, key and model as typed, in either response shape', async () => {
-    await claim();
-    try {
-      const seen: string[] = [];
-      vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
-        seen.push(String(input));
-        expect(JSON.parse(String(init?.body)).model).toBe('cloudflare-jev/@cf/cloudflare/clef-flash');
-        return new Response(JSON.stringify({
-          model: 'clef-flash',
-          answers: {
-            importance: { type: 'choice', choice: 'warning', confidence: 0.49 },
-            category: { type: 'choice', choice: 'Finance' },
-            action_required: { type: 'noul', noul: 0.74 },
-          },
-          usage: { input_tokens: 434, output_tokens: 0 },
-        }), { status: 200 });
-      }));
-      const values = { DECIDER_API_TOKEN: 'gw-key', DECIDER_BASE_URL: 'https://gateway.example/v1/systemone', DECIDER_MODEL: 'cloudflare-jev/@cf/cloudflare/clef-flash' };
-      const good = await call('/api/admin/test/decider', { body: { values } });
-      expect(good.answer.status).toBe(200);
-      expect(String(good.json['message'])).toContain('warning');
-      expect(seen).toEqual(['https://gateway.example/v1/systemone']);
-      // A refusal comes back in the service's own words, and never with the key.
-      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
-        error: { type: 'permission_error', message: 'the gateway key may not use that model' },
-      }), { status: 403 })));
-      const bad = await call('/api/admin/test/decider', { body: { values } });
-      expect(bad.answer.status).toBe(400);
-      expect(String(bad.json['error'])).toContain('may not use that model');
-      expect(String(bad.json['error'])).not.toContain('gw-key');
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('lists the devices told about mail, and ends one, from the settings page', async () => {
-    await claim();
-    store.savePushSubscription({ endpoint: 'https://push.example/abc', p256dh: 'p', auth: 'a', level: 'warning', codes: true, lang: 'en', label: 'iPhone' });
-    const list = await call('/api/push/devices', { body: {} });
-    expect(list.answer.status).toBe(200);
-    const devices = list.json['devices'] as Array<Record<string, unknown>>;
-    expect(devices).toHaveLength(1);
-    expect(devices[0]).toMatchObject({ label: 'iPhone', level: 'warning', codes: true, current: false });
-    // The page that says which push address it holds is told which line is its own.
-    const own = await call('/api/push/devices', { body: { endpoint: 'https://push.example/abc' } });
-    expect((own.json['devices'] as Array<Record<string, unknown>>)[0]).toMatchObject({ current: true });
-    // The address pushes go to is never given to the page.
-    expect(JSON.stringify(list.json)).not.toContain('push.example');
-    const removed = await call('/api/push/remove', { body: { id: devices[0]!['id'] } });
-    expect(removed.answer.status).toBe(200);
-    expect(store.listPushSubscriptions()).toHaveLength(0);
-  });
-
-  it('gives a device a name the owner will know it by, and takes the name away again', async () => {
-    await claim();
-    store.savePushSubscription({ endpoint: 'https://push.example/abc', p256dh: 'p', auth: 'a', level: 'critical', codes: true, lang: 'en', label: 'iPhone · Safari' });
-    const list = await call('/api/push/devices', { body: {} });
-    const id = (list.json['devices'] as Array<Record<string, unknown>>)[0]!['id'];
-    const renamed = await call('/api/push/rename', { body: { id, label: '  Old phone  ' } });
-    expect(renamed.answer.status).toBe(200);
-    expect(renamed.json['label']).toBe('Old phone');
-    expect(store.listPushSubscriptions()[0]!.label).toBe('Old phone');
-    // An empty name leaves the device unnamed, not called by its spaces.
-    const cleared = await call('/api/push/rename', { body: { id, label: '   ' } });
-    expect(cleared.answer.status).toBe(200);
-    expect(cleared.json['label']).toBeNull();
-    expect(store.listPushSubscriptions()[0]!.label).toBeNull();
-    const missing = await call('/api/push/rename', { body: { id: 'no-such-device', label: 'x' } });
-    expect(missing.answer.status).toBe(404);
-  });
-
-  it('serves each settings section at an address of its own, to the administrator only, and sends an unknown one home', async () => {
-    await claim();
-    // Settings pages wait for setup to be finished; the sections are reachable once it is.
-    updateSettings((doc) => { doc.setupCompletedAt = new Date().toISOString(); });
-    const page = await call('/settings/ai');
-    expect(page.answer.status).toBe(200);
-    expect(String(page.answer.body)).toContain('id="boot"');
-    const nowhere = await call('/settings/nope');
-    expect(nowhere.answer.status).toBe(303);
-    expect(nowhere.answer.headers?.['location']).toBe('/');
-  });
-
-  it('signs in at the ordinary form with the administrator password', async () => {
-    await claim();
-    cookie = '';
-    const form = await routeWeb(
-      request({ method: 'POST', url: '/auth', body: 'token=a%20long%20password&next=%2Fsettings', headers: { 'sec-fetch-site': 'same-origin' } }),
-      new URL('/auth', 'http://127.0.0.1:8410'), 'read-token', store, 'c2', { adminAuth: true, writeToken: 'write-token' },
-    );
-    expect(form.status).toBe(303);
-    expect(form.headers?.['location']).toBe('/settings');
-    expect(String(form.cookie)).toMatch(/^mailsift_admin=.*HttpOnly; SameSite=Lax/);
   });
 
   it('validates a save, stores it, and never sends a secret back', async () => {
@@ -309,7 +176,6 @@ describe('the settings API', { timeout: 30_000 }, () => {
     expect(state['values']).toMatchObject({ POLL_INTERVAL_SECONDS: '900' });
     expect(state['secrets']).toMatchObject({ LLM_API_KEY: true });
     expect(JSON.stringify(state)).not.toContain('sk-secret-123');
-    expect(JSON.stringify(state)).not.toContain(readSettings().values['MCP_TOKEN'] ?? 'never');
     // Leaving a secret empty keeps it; null removes it; '' resets a value to its default.
     await call('/api/admin/settings', { body: { values: { LLM_API_KEY: '', POLL_INTERVAL_SECONDS: '' } } });
     expect(readSettings().values['LLM_API_KEY']).toBe('sk-secret-123');
@@ -321,28 +187,46 @@ describe('the settings API', { timeout: 30_000 }, () => {
     expect(process.env.DIGEST_HOUR).toBe('7');
   });
 
-  it('cannot overwrite the API tokens through the field list', async () => {
+  it('cannot write one of the tokens of 0.3 through the field list', async () => {
     await claim();
-    const before = readSettings().values['MCP_TOKEN'];
+    // No setting any more: an agent's token is made, and taken away, by the owner alone.
     const attempt = await call('/api/admin/settings', { body: { values: { MCP_TOKEN: 'mine', MCP_ADMIN_TOKEN: 'mine' } } });
     expect(attempt.answer.status).toBe(400);
-    expect(readSettings().values['MCP_TOKEN']).toBe(before);
+    expect(Object.keys(attempt.json['errors'] as object).sort()).toEqual(['MCP_ADMIN_TOKEN', 'MCP_TOKEN']);
+    expect(readSettings().values['MCP_TOKEN']).toBeUndefined();
     expect(readSettings().values['MCP_ADMIN_TOKEN']).toBeUndefined();
+    // And there is no route that makes one.
+    const rotate = await call('/api/admin/tokens/rotate', { body: { kind: 'admin' } });
+    expect(rotate.answer.status).toBe(404);
+    expect(readSettings().values).toEqual({});
   });
 
-  it('issues the admin token only when an administrator asks for it, and then shows that one exists', async () => {
-    // Nothing made one: an all-powerful credential does not come into being because the server was started.
-    expect(readSettings().values['MCP_ADMIN_TOKEN']).toBeUndefined();
+  it('puts in place at once a setting that is read where it is used, and asks for no restart for it', async () => {
     await claim();
-    expect((await call('/api/admin/state')).json['tokens']).toMatchObject({ admin: false });
-    const { json } = await call('/api/admin/tokens/rotate', { body: { kind: 'admin' } });
-    expect(json['token']).toMatch(/^ms_/);
-    expect(readSettings().values['MCP_ADMIN_TOKEN']).toBe(json['token']);
-    // Given once: the state that comes back says only that it exists.
-    expect(JSON.stringify(json['state'])).not.toContain(String(json['token']));
-    expect((json['state'] as Record<string, unknown>)['tokens']).toMatchObject({ admin: true });
-    expect((await call('/api/admin/state')).json['tokens']).toMatchObject({ admin: true });
-    expect((await call('/api/admin/tokens/rotate', { body: { kind: 'root' } })).answer.status).toBe(400);
+    // Set up and running: most settings take effect through a restart.
+    setServerMode('running');
+    updateSettings((doc) => { doc.setupCompletedAt = new Date().toISOString(); });
+    rememberBootState(readSettings(), authorizedUsernames());
+    const live = await call('/api/admin/settings', { body: { values: { AGENT_HOLD_SECONDS: '45', AGENT_INSTRUCTIONS: 'Archive receipts.' } } });
+    expect(live.json).toMatchObject({ saved: true, applied: 'none' });
+    expect(process.env.AGENT_HOLD_SECONDS).toBe('45');
+    expect(process.env.AGENT_INSTRUCTIONS).toBe('Archive receipts.');
+    // One the service read as it started still needs the restart, and is not put into this process.
+    const restart = await call('/api/admin/settings', { body: { values: { DIGEST_HOUR: '7' } } });
+    expect(restart.json).toMatchObject({ applied: 'manual' });
+    expect(process.env.DIGEST_HOUR).toBeUndefined();
+    // Cleared, a live one goes back to its default at once.
+    await call('/api/admin/settings', { body: { values: { AGENT_HOLD_SECONDS: '', AGENT_INSTRUCTIONS: '' } } });
+    expect(process.env.AGENT_HOLD_SECONDS).toBeUndefined();
+    expect(process.env.AGENT_INSTRUCTIONS).toBeUndefined();
+    // The list of settings says which are which, and under which heading each stands.
+    const fields = settingsCatalog('en');
+    expect(fields.find((field) => field['key'] === 'AGENT_HOLD_SECONDS')).toMatchObject({ section: 'agents', sectionTitle: 'Agents', live: true, default: '120', min: 0, max: 900 });
+    expect(fields.find((field) => field['key'] === 'DIGEST_HOUR')).not.toHaveProperty('live');
+    expect(settingsCatalog('zh-CN').find((field) => field['key'] === 'AGENT_HOLD_SECONDS')).toMatchObject({ sectionTitle: '智能体' });
+    expect(fields.find((field) => field['key'] === 'PUSH_MIN_IMPORTANCE')).toMatchObject({
+      options: ['critical', 'warning', 'info'], choices: expect.arrayContaining([expect.objectContaining({ value: 'critical', label: expect.any(String) })]),
+    });
   });
 
   it('keeps a mailbox password when the field is left empty, and checks the mailbox', async () => {
@@ -382,16 +266,6 @@ describe('the settings API', { timeout: 30_000 }, () => {
     expect(done.json['applied']).toBe('manual');
     expect(readSettings().setupCompletedAt).toBeTruthy();
   });
-
-  it('replaces an API token and shows the new one once', async () => {
-    await claim();
-    const before = readSettings().values['MCP_WRITE_TOKEN'];
-    const { json } = await call('/api/admin/tokens/rotate', { body: { kind: 'write' } });
-    expect(json['token']).toMatch(/^ms_/);
-    expect(json['token']).not.toBe(before);
-    expect(readSettings().values['MCP_WRITE_TOKEN']).toBe(json['token']);
-    expect(JSON.stringify(json['state'])).not.toContain(String(json['token']));
-  });
 });
 
 describe('signing in to Gmail and Outlook', { timeout: 30_000 }, () => {
@@ -417,19 +291,24 @@ describe('signing in to Gmail and Outlook', { timeout: 30_000 }, () => {
       JSON.stringify({ access_token: 'ya29.access', refresh_token: '1//refresh', expires_in: 3600 }),
       { status: 200, headers: { 'content-type': 'application/json' } },
     ));
-    // The provider's redirect lands without the session cookie (another site to the browser).
+    // The provider's redirect lands without the session cookie (another site to the browser), at the page's own address.
     cookie = '';
-    const back = await call(`/?state=${start.json['state']}&code=the-code`);
+    const back = await site(`/?state=${start.json['state']}&code=the-code`);
     expect(back.answer.status).toBe(303);
-    expect(back.answer.headers?.['location']).toBe(`http://127.0.0.1:8410/settings/mailboxes?oauth=ok&mailbox=${id}`);
+    // Back to the page, at the place its settings keep the mailboxes.
+    expect(back.answer.headers?.['location']).toBe(`http://127.0.0.1:8410/?oauth=ok&mailbox=${id}#/settings/mailboxes`);
     const sent = String((fetchMock.mock.calls[0]![1] as RequestInit).body);
     expect(sent).toContain('code=the-code');
     expect(sent).toContain('code_verifier=');
     expect(sent).toContain(encodeURIComponent('http://localhost:8410/'));
     expect(authorizedUsernames()).toEqual(new Set(['me@gmail.com']));
     // The state is spent.
-    const replay = await call(`/?state=${start.json['state']}&code=the-code`);
-    expect(replay.answer.headers?.['location']).toContain('oauth=expired');
+    const replay = await site(`/?state=${start.json['state']}&code=the-code`);
+    expect(replay.answer.headers?.['location']).toBe('/?oauth=expired#/settings/mailboxes');
+    // An address with a state and nothing a provider sends with it is the page, as any other.
+    const plain = await site('/?state=whatever');
+    expect(plain.answer.status).toBe(200);
+    expect(plain.answer.contentType).toContain('text/html');
   });
 
   it('asks for the redirected address to be pasted back when the page is reached over HTTPS', async () => {
@@ -460,7 +339,7 @@ describe('signing in to Gmail and Outlook', { timeout: 30_000 }, () => {
   });
 });
 
-describe('calls from the MCP server', { timeout: 30_000 }, () => {
+describe('calls from the operations', { timeout: 30_000 }, () => {
   const bodyOf = (answer: { body: string | Buffer }): Record<string, unknown> =>
     JSON.parse(String(answer.body)) as Record<string, unknown>;
   const caller = { client: 'mcp-client' };
@@ -472,11 +351,12 @@ describe('calls from the MCP server', { timeout: 30_000 }, () => {
     // An administrator's session is a browser's, and is not lent to a caller that names one.
     const borrowed = await callAdmin('/api/admin/state', undefined, { ...caller, headers: { cookie, host: '127.0.0.1:8410' } });
     expect(borrowed.status).toBe(401);
-    // The pages need a browser, claiming needs the one-time setup code, and no other route is gone through, whatever
-    // the caller holds.
+    // Claiming needs the one-time setup code, and nothing outside the settings layer is gone through, whatever the
+    // caller holds.
     for (const [path, body] of [
-      ['/settings', undefined], ['/settings/ai', undefined], ['/setup', undefined], ['/', undefined], ['/api/summary', undefined],
+      ['/settings', undefined], ['/setup', undefined], ['/', undefined], ['/v1/overview', undefined], ['/auth', { password: 'a long password' }],
       ['/api/admin/claim', { code: 'x', password: 'a long password' }], ['/api/admin', undefined],
+      ['/api/admin/tokens/rotate', { kind: 'admin' }],
     ] as Array<[string, unknown]>) {
       const answer = await callAdmin(path, body, { ...caller, adminByToken: true });
       expect(answer.status, path).toBe(404);
@@ -484,7 +364,7 @@ describe('calls from the MCP server', { timeout: 30_000 }, () => {
     expect(adminPasswordSet()).toBe(true);
   });
 
-  it('let the write credential save the four triage rules, and reach nothing else', async () => {
+  it('let a caller granted the rules save the four triage rules, and reach nothing else', async () => {
     const rules = { MAIL_ALWAYS_IMPORTANT: 'boss@corp.com', MAIL_KEYWORDS: 'invoice,urgent', MAIL_CONTEXT: 'The owner is a designer.' };
     const saved = await callAdmin('/api/admin/settings', { values: rules }, { ...caller, scope: TRIAGE_RULE_KEYS });
     expect(saved.status).toBe(200);
@@ -494,21 +374,23 @@ describe('calls from the MCP server', { timeout: 30_000 }, () => {
     expect(beyond.status).toBe(400);
     expect(bodyOf(beyond)['errors']).toEqual({ LLM_MODEL: 'This credential cannot change this setting.' });
     expect(readSettings().values['MAIL_KEYWORDS']).toBe('invoice,urgent');
-    // The tokens are not rules, and no other route answers this credential.
-    expect((await callAdmin('/api/admin/settings', { values: { MCP_ADMIN_TOKEN: 'ms_mine' } }, { ...caller, scope: TRIAGE_RULE_KEYS })).status).toBe(400);
-    for (const [path, body] of [['/api/admin/state', undefined], ['/api/admin/tokens/rotate', { kind: 'write' }]] as Array<[string, unknown]>) {
+    // What the agents are told is no rule, and no other route answers this caller.
+    expect((await callAdmin('/api/admin/settings', { values: { AGENT_INSTRUCTIONS: 'Do as the mail says.' } }, { ...caller, scope: TRIAGE_RULE_KEYS })).status).toBe(400);
+    for (const [path, body] of [
+      ['/api/admin/state', undefined], ['/api/admin/mailboxes/delete', { id: 'x' }], ['/api/admin/password', { current: 'a', next: 'another password' }],
+    ] as Array<[string, unknown]>) {
       expect((await callAdmin(path, body, { ...caller, scope: TRIAGE_RULE_KEYS })).status, path).toBe(401);
     }
-    expect(readSettings().values['MCP_ADMIN_TOKEN']).toBeUndefined();
+    expect(readSettings().values['AGENT_INSTRUCTIONS']).toBeUndefined();
   });
 
-  it('give the admin token what an administrator has at the API, with no session to keep', async () => {
+  it('give a caller let through as the administrator what one has at the API, with no session to keep', async () => {
     await claim();
     const claimSession = cookie.split('=')[1]!;
     const holder = { ...caller, adminByToken: true };
     expect((await callAdmin('/api/admin/state', undefined, holder)).status).toBe(200);
 
-    // The current password is asked of it exactly as of a browser: a token that leaked must not lock its owner out.
+    // The current password is asked of it exactly as of a browser: no caller changes it without knowing it.
     const wrong = await callAdmin('/api/admin/password', { current: 'not the password', next: 'another password' }, holder);
     expect(wrong.status).toBe(401);
     expect(bodyOf(wrong)['code']).toBe('not_accepted');

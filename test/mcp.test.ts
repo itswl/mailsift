@@ -126,15 +126,26 @@ async function connect(
   return client;
 }
 
-/** What the write credential adds to the read one: everything that changes something. */
+/**
+ * createServer stands in an agent for a bare instance: `reader` (granted
+ * nothing, which reads), `operator` when writable (every grant about mail)
+ * and `admin` (the settings besides). They are what the three tokens of 0.3
+ * are carried over as.
+ *
+ * What the operator is offered beyond the reader: everything that changes mail, the queue or how mail is judged.
+ */
 const WRITE_TOOLS = [
-  'get_triage_rules', 'manage_mail', 'mark_handled', 'record_feedback', 'remove_push_device', 'retry_dead_letter',
-  'send_mail', 'set_signature', 'set_triage_rules', 'snooze',
+  'hand_to_owner', 'manage_mail', 'mark_handled', 'record_feedback', 'release_mail', 'retry_dead_letter',
+  'send_mail', 'set_signature', 'set_triage_rules', 'snooze', 'take_mail',
 ];
-/** What the admin token adds on top: the settings API of the page, one tool to a route. */
+/** What the settings grant adds on top: the settings, a mailbox, the three tests, and naming or ending a device's notifications. */
 const ADMIN_TOOLS = [
-  'change_admin_password', 'end_other_sessions', 'get_settings', 'manage_mailbox', 'rotate_token', 'test_model',
-  'test_notifications', 'update_settings',
+  'get_settings', 'manage_mailbox', 'remove_push_device', 'rename_push_device', 'test_decider', 'test_model', 'test_notifications', 'update_settings',
+];
+/** What is the owner's alone: never a tool, whoever connects. */
+const OWNER_ONLY = [
+  'ask_mail', 'decide_proposal', 'draft_reply', 'finish_setup', 'forget_agent', 'list_agents', 'make_agent', 'push_state',
+  'revoke_agent', 'set_grants', 'subscribe_push', 'test_push', 'test_wake', 'unsubscribe_push', 'update_agent',
 ];
 
 async function call(client: Client, name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
@@ -168,10 +179,14 @@ describe('tool surface', () => {
   it('advertises every documented tool with a description', async () => {
     const client = await connect(new StateStore(':memory:'));
     const { tools } = await client.listTools();
+    // Everything that reads, with who the caller is and what waits, and the one write that needs no grant:
+    // taking back a proposal of one's own.
     expect(tools.map((t) => t.name).sort()).toEqual([
-      'browse_folder', 'feedback_rules', 'find_contacts', 'get_conversation', 'get_mail', 'health', 'inspect_mail_safety', 'list_accounts', 'list_attachments',
-      'list_audit', 'list_dead_letters', 'list_digest', 'list_folders', 'list_mail', 'list_push_devices', 'list_threads', 'mail_summary', 'needs_you',
-      'observability', 'prepare_forward', 'prepare_reply', 'read_message', 'recovery_status', 'scan_attachment', 'search_mail', 'search_mailbox',
+      'browse_folder', 'feedback_rules', 'find_contacts', 'get_conversation', 'get_mail', 'get_triage_rules', 'health', 'inspect_mail_safety',
+      'list_accounts', 'list_activity', 'list_attachments', 'list_audit', 'list_dead_letters', 'list_deliveries', 'list_digest', 'list_folders', 'list_mail',
+      'list_operations', 'list_proposals', 'list_push_devices', 'list_threads', 'list_work', 'mail_summary', 'needs_you', 'observability',
+      'overview', 'prepare_forward', 'prepare_reply', 'read_message', 'recovery_status', 'scan_attachment', 'search_mail', 'search_mailbox',
+      'whoami', 'withdraw_proposal',
     ]);
     for (const tool of tools) expect(tool.description ?? '').not.toBe('');
   });
@@ -180,30 +195,35 @@ describe('tool surface', () => {
     // A leaked read token must not be able to record feedback: two
     // false_positive labels for one sender infer a never-important rule, which
     // silences that sender's future alerts.
-    const client = await connect(seeded());
+    const state = seeded();
+    const client = await connect(state);
     const names = (await client.listTools()).tools.map((t) => t.name);
     for (const name of WRITE_TOOLS) expect(names, name).not.toContain(name);
     for (const name of ADMIN_TOOLS) expect(names, name).not.toContain(name);
+    for (const name of OWNER_ONLY) expect(names, name).not.toContain(name);
 
     // Absent from the listing and also unreachable by name.
     expect(await client.callTool({ name: 'record_feedback', arguments: { messageId: '<one@x>', label: 'false_positive' } }))
       .toMatchObject({ isError: true });
     expect(await client.callTool({ name: 'update_settings', arguments: { values: { DIGEST_HOUR: '9' } } }))
       .toMatchObject({ isError: true });
+    expect(state.feedbackSummary()).toEqual({});
   });
 
-  it('adds exactly the tools that change something for a caller holding the write credential', async () => {
+  it('adds exactly the tools that change something for an agent whose mail grants stand', async () => {
     const reader = new Set((await (await connect(new StateStore(':memory:'))).listTools()).tools.map((t) => t.name));
     const writer = (await (await connect(new StateStore(':memory:'), true)).listTools()).tools.map((t) => t.name);
     expect(writer.filter((name) => !reader.has(name)).sort()).toEqual([...WRITE_TOOLS].sort());
   });
 
-  it('adds the administrator\'s tools, and nothing more, for a caller holding the admin token', async () => {
+  it('adds the settings tools, and nothing more, for an agent granted the settings besides', async () => {
     const writer = (await (await connect(new StateStore(':memory:'), true)).listTools()).tools.map((t) => t.name).sort();
     const holder = (await (await connect(new StateStore(':memory:'), true, undefined, undefined, { admin: true })).listTools()).tools.map((t) => t.name).sort();
-    // The admin token carries the write credential's tools with it, and adds the administrator's to them.
+    // It has the operator's tools, and the settings added to them.
     expect(holder).toEqual([...writer, ...ADMIN_TOOLS].sort());
     for (const name of ADMIN_TOOLS) expect(holder).toContain(name);
+    // The leash, and what belongs to the owner's browser, are tools for nobody.
+    for (const name of OWNER_ONLY) expect(holder, name).not.toContain(name);
   });
 
   it('gives the write credential what the page has, the bin and sending included, and a reader none of it', async () => {
@@ -489,7 +509,7 @@ describe('what needs the mailbox owner', () => {
     expect(done['handledAt']).toEqual(expect.any(String));
     expect(state.getMail('k1')?.handledAt).toBeTruthy();
     // Done here is done there: the mailbox is told, at the place the record remembers, and that goes on record.
-    await vi.waitFor(() => expect(state.listMailActions(5)[0]).toMatchObject({ action: 'mark_read', success: true, client: 'mcp:test' }));
+    await vi.waitFor(() => expect(state.listMailActions(5)[0]).toMatchObject({ action: 'mark_read', success: true, client: 'agent:operator' }));
     // With the record's sender: found anywhere but there, a message is the record's only when it is from that sender.
     expect(box.acted).toEqual([{ messageId: '<one@x>', action: 'mark_read', hint: { folder: 'INBOX', uid: 17, uidValidity: '9', sender: 'billing@vendor.com' } }]);
 
@@ -616,7 +636,7 @@ describe('acting on a mailbox', () => {
     expect(box.acted[0]).toMatchObject({ action: 'archive', hint: { folder: 'INBOX', uid: 17, uidValidity: '9' } });
     expect(state.getMail('k1')).toMatchObject({ folder: 'Archive', inSpam: false });
     expect(state.placeOf('k1')).toEqual({ uid: 101, uidValidity: '4' });
-    expect(state.listMailActions(5)[0]).toMatchObject({ action: 'archive', success: true, destinationFolder: 'Archive', client: 'mcp:test' });
+    expect(state.listMailActions(5)[0]).toMatchObject({ action: 'archive', success: true, destinationFolder: 'Archive', client: 'agent:operator' });
     expect((await call(client, 'needs_you'))['count']).toBe(1);
 
     // Brought back, it is looked for where the record now says it is; the server did not say where it landed.
@@ -715,7 +735,7 @@ describe('reading a message and answering it', () => {
     expect(state.getMail('k1')?.handledAt).toBeTruthy();
     await vi.waitFor(() => expect(box.acted).toContainEqual(expect.objectContaining({ messageId: '<one@x>', action: 'answered' })));
     expect(state.listMailActions(10).map((row) => row.action)).toEqual(expect.arrayContaining(['send', 'answered']));
-    expect(state.listMailActions(10).find((row) => row.action === 'send')).toMatchObject({ success: true, client: 'mcp:test' });
+    expect(state.listMailActions(10).find((row) => row.action === 'send')).toMatchObject({ success: true, client: 'agent:operator' });
   });
 
   it('sends to whom it is told, without a quote when asked, and a new message from a named mailbox', async () => {
@@ -1583,7 +1603,7 @@ describe('what the page can do, a client can ask for', () => {
     expect(await failure(client, 'refresh', {})).toMatchObject({ code: 'MAILBOX_UNAVAILABLE' });
   });
 
-  it('lists the devices told about mail by their labels alone, and lets a writer end one', async () => {
+  it('lists the devices told about mail by their labels alone, and lets a caller granted the settings end one', async () => {
     const state = seeded();
     const device = (n: number, label: string): void => {
       state.savePushSubscription({
@@ -1602,13 +1622,20 @@ describe('what the page can do, a client can ask for', () => {
     expect(JSON.stringify(listed)).not.toContain('fcm.googleapis.com');
     expect(JSON.stringify(listed)).not.toContain('current');
     const id = String(devices[0]!['id']);
-    expect(await failure(reader, 'remove_push_device', { id })).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await failure(reader, 'remove_push_device', { id })).toMatchObject({ code: 'NOT_GRANTED' });
 
+    // Ending a device's notifications is a setting: an agent that has the mailbox and not the settings is refused it,
+    // and is not told that it could.
     const writer = await connect(state, true);
-    expect(await call(writer, 'list_push_devices')).toMatchObject({ canRemove: true });
-    expect(await call(writer, 'remove_push_device', { id })).toEqual({ removed: true, id });
-    expect((await call(writer, 'list_push_devices'))['devices']).toMatchObject([{ label: 'Mac' }]);
-    expect(await failure(writer, 'remove_push_device', { id })).toMatchObject({ code: 'NOT_FOUND' });
+    expect(await call(writer, 'list_push_devices')).toMatchObject({ canRemove: false });
+    expect(await failure(writer, 'remove_push_device', { id })).toMatchObject({ code: 'NOT_GRANTED' });
+    expect(state.listPushSubscriptions()).toHaveLength(2);
+
+    const holder = await connect(state, true, undefined, undefined, { admin: true });
+    expect(await call(holder, 'list_push_devices')).toMatchObject({ canRemove: true });
+    expect(await call(holder, 'remove_push_device', { id })).toEqual({ removed: true, id });
+    expect((await call(holder, 'list_push_devices'))['devices']).toMatchObject([{ label: 'Mac' }]);
+    expect(await failure(holder, 'remove_push_device', { id })).toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('says of each mailbox whether mail may be sent from it, and whether the poller can still read it', async () => {
@@ -1652,7 +1679,7 @@ describe('a call that outlasts its caller', () => {
     expect(idle).toBe(1);
     // What it did is on record: the message that left, and the call that sent it.
     expect(state.listMailActions(5).find((row) => row.action === 'send')).toMatchObject({ success: true });
-    expect(state.listMcpAudit(5).find((row) => row.action === 'send_mail')).toMatchObject({ success: true, client: 'test' });
+    expect(state.listMcpAudit(5).find((row) => row.action === 'send_mail')).toMatchObject({ success: true, client: 'agent:operator' });
   });
 
   it('does not turn a message that left into an error because the audit row could not be written', async () => {
@@ -1699,6 +1726,20 @@ describe('resources', () => {
     expect(first!.text).toMatch(/^# /);
     // The JSON form is still available from the tool, so nothing is lost.
     expect(await call(client, 'get_mail', { messageId: '<one@x>' })).toMatchObject({ messageId: '<one@x>' });
+  });
+
+  it('keeps a code out of a page a model reads, its subject, what it says and its name in the list', async () => {
+    const state = seeded();
+    state.markSeen('uber', 'me@qq.com', 'Your Uber code: 4829');
+    state.recordOutcome('uber', 'info', false, { messageId: '<uber@x>', sender: 'uber@uber.example', snippet: 'Use 4829 to verify your account.', folder: 'INBOX' });
+    const client = await connect(state);
+    const { contents } = await client.readResource({ uri: 'mailsift://mail/%3Cuber%40x%3E' });
+    const text = (contents as Array<{ text: string }>)[0]!.text;
+    expect(text).toContain('Your Uber code: ••••');
+    expect(text).toContain('Use •••• to verify');
+    expect(text).not.toContain('4829');
+    const listed = await client.listResources();
+    expect(JSON.stringify(listed)).not.toContain('4829');
   });
 
   it('fails a read for a record that does not exist', async () => {
@@ -2224,7 +2265,8 @@ describe('the rest of the mailbox, live', () => {
     expect(items[0]).not.toHaveProperty('key');
     expect(items[1]).toMatchObject({ handle: ONE, key: 'k1', stored: { importance: 'critical' } });
     const found = await call(client, 'search_mailbox', { account: 'me@qq.com', query: 'old' });
-    expect(found).toMatchObject({ total: 1, limited: { reason: 'provider', scanned: 2000 }, items: [{ handle: OLD }] });
+    // The read token is an agent not granted codes: it searches subjects and senders, and is not told how many matched.
+    expect(found).toMatchObject({ total: null, subjectsOnly: true, limited: { reason: 'provider', scanned: 2000 }, items: [{ handle: OLD }] });
     const folders = await call(client, 'list_folders', { account: 'me@qq.com' });
     expect(folders).toMatchObject({ count: 1, folders: [{ path: 'Archive', role: 'archive', messages: 2 }] });
     // Which folder was browsed is on record; the query is not.
@@ -2428,13 +2470,15 @@ describe('what a QA pass found', () => {
       expect(body.code).toBe('INVALID_ARGUMENT');
       expect(body.message).toContain(`invalid arguments for ${name}`);
       expect(body.message).toContain(named);
-      expect(body.hint).toMatch(/schema/);
+      // Where what the operation takes is written down.
+      expect(body.hint).toMatch(/list_operations, or tools\/list/);
     }
     // On record, as a failed call of that tool.
     expect(state.mcpAuditByAction().find((row) => row.action === 'snooze')).toMatchObject({ calls: 1, failures: 1 });
-    // A tool this credential does not have is answered the same way.
+    // An operation this caller is not granted is refused as that, and one there is none of as a wrong name.
     const reader = await connect(state);
-    expect(await failure(reader, 'manage_mail', { messageId: '<one@x>', action: 'star' })).toMatchObject({ code: 'INVALID_ARGUMENT', hint: expect.stringMatching(/tools\/list/) });
+    expect(await failure(reader, 'manage_mail', { messageId: '<one@x>', action: 'star' })).toMatchObject({ code: 'NOT_GRANTED', hint: expect.stringMatching(/whoami/) });
+    expect(await failure(reader, 'no_such_tool', {})).toMatchObject({ code: 'INVALID_ARGUMENT', hint: expect.stringMatching(/list_operations/) });
   });
 
   it('puts back in needs_you a message spam counted as dealt with when it is recorded as not spam', async () => {

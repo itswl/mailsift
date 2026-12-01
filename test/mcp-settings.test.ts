@@ -11,20 +11,22 @@ import * as imapClient from '../src/imap/client.js';
 import { authorizedUsernames } from '../src/imap/auth.js';
 import { setSettingsAccounts } from '../src/config.js';
 import { StateStore } from '../src/services/state.js';
-import {
-  adminSessionValid, claimAdmin, closeSettingsStore, issueSetupCode, readSettings, signInAdmin, startAdminSession, updateSettings,
-} from '../src/services/settings-store.js';
+import { closeSettingsStore, readSettings } from '../src/services/settings-store.js';
 import { rememberBootState } from '../src/services/settings-runtime.js';
 import { onRestartRequested, resetRuntimeControl, setServerMode } from '../src/services/runtime-control.js';
+import { activity } from '../src/agents/ledger.js';
+import { asOwner, makeMessage, makeResult, refusalOf } from './helpers.js';
 
 /**
- * The settings API of the page, as tools.
+ * The settings, as tools.
  *
- * Each of these tools is one route of admin-api.ts run in-process, so what is
- * tested here is the join: that a caller is admitted by its credential alone,
- * that what the page is handed to redraw itself with becomes an answer a
- * caller can read, and that a refusal comes back under the codes the other
- * tools use. What each route checks for itself is in test/admin-api.test.ts.
+ * Each of these operations is one route of admin-api.ts run in-process, so
+ * what is tested here is the join: that a caller is admitted by what it is
+ * granted alone (the stand-in `admin` has the settings; the operator has the
+ * rules that decide mail and no other setting), that what the settings layer
+ * answers to redraw a page with becomes an answer a caller can read, and that
+ * a refusal comes back under the codes the other tools use. What each route
+ * checks for itself is in test/admin-api.test.ts.
  */
 const open: Array<() => Promise<void>> = [];
 
@@ -84,15 +86,8 @@ async function refusal(client: Client, name: string, args: Record<string, unknow
   return JSON.parse((answer.content as Array<{ text: string }>)[0]!.text) as Record<string, unknown>;
 }
 
-/** The administrator password, set as the first-run form sets it. */
-function claim(password: string): void {
-  expect(claimAdmin(issueSetupCode()!, password)).toBeTruthy();
-}
-
 const settingsOf = (answer: Record<string, unknown>): Record<string, Record<string, unknown>> =>
   Object.fromEntries((answer['settings'] as Array<Record<string, unknown>>).map((field) => [field['key'], field]));
-
-const PASSWORD = 'the first password';
 
 describe('the rules that decide mail without a model', () => {
   it('gives them to a writer as the service will run on them, and changes only what is asked', async () => {
@@ -176,19 +171,37 @@ describe('the rules that decide mail without a model', () => {
   });
 });
 
-describe('the administrator’s tools', () => {
-  it('are reached by the token alone: nothing else is asked of the caller, and the page’s whole state is never handed over', async () => {
-    // No password is set and no browser is signed in: an administrator who issued the token is not made to sign in again.
+describe('the settings tools', () => {
+  it('are reached by the grant alone: nothing else is asked of the caller, and the page’s whole state is never handed over', async () => {
+    // No password is set and no browser is signed in: an agent the owner granted the settings is not asked for either.
     expect(readSettings().setupCompletedAt).toBeUndefined();
     const holder = await connect({ admin: true });
     const all = await call(holder, 'get_settings');
     expect(all).toMatchObject({
       mode: 'running', setupComplete: false, restart: { pending: false, manual: false }, supervised: false,
-      tokens: { read: false, write: false, admin: false }, oauthApps: { gmail: false, outlook: false },
+      oauthApps: { gmail: false, outlook: false },
     });
     expect(typeof all['timeZone']).toBe('string');
     // The page's copies of the values, and where the request came from, are the page's business.
     for (const key of ['values', 'secrets', 'channel']) expect(all).not.toHaveProperty(key);
+    // The tokens of 0.3 are agents now, and nothing of them is among the settings.
+    expect(all).not.toHaveProperty('tokens');
+  });
+
+  it('are refused to an agent that has the mailbox and not the settings, and the leash to every agent', async () => {
+    const writer = await connect({ writable: true });
+    for (const name of ['get_settings', 'update_settings', 'manage_mailbox', 'test_notifications', 'test_model']) {
+      expect(await refusal(writer, name, { values: { DIGEST_HOUR: '8' }, action: 'delete', id: 'x' }), name).toMatchObject({ code: 'NOT_GRANTED' });
+    }
+    expect(readSettings().values).toEqual({});
+    // Who the agents are, and finishing setup, are the owner's whatever is granted; what 0.3 did with a token is no operation.
+    const holder = await connect({ admin: true });
+    for (const name of ['make_agent', 'set_grants', 'revoke_agent', 'finish_setup']) {
+      expect(await refusal(holder, name, { name: 'helper', grants: { settings: 'on' } }), name).toMatchObject({ code: 'OWNER_ONLY' });
+    }
+    for (const name of ['rotate_token', 'change_admin_password', 'end_other_sessions']) {
+      expect(await refusal(holder, name, { kind: 'admin' }), name).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    }
   });
 
   it('lists every setting with its meaning, its limits and its value, and a secret only as set', async () => {
@@ -204,17 +217,148 @@ describe('the administrator’s tools', () => {
     expect(fields['MAIL_CONTEXT']).toMatchObject({ section: 'triage', type: 'textarea', maxLength: 4000 });
     expect(fields['MAIL_CONTEXT']).not.toHaveProperty('advanced');
     // A secret is never given back, only whether one is stored; the words of the page are English here, whoever asks.
-    expect(fields['LLM_API_KEY']).toMatchObject({ type: 'secret', label: 'API key', set: false });
+    expect(fields['LLM_API_KEY']).toMatchObject({ type: 'secret', label: 'API key', set: false, ownerOnly: true });
     expect(fields['LLM_API_KEY']).not.toHaveProperty('value');
-    // The tokens are replaced one at a time by rotate_token, and are not among the settings.
+    expect(fields['POLL_INTERVAL_SECONDS']).not.toHaveProperty('ownerOnly');
+    // When the owner is told is the owner's: the digest's hour is read by an agent, and changed by the owner.
+    expect(fields['DIGEST_HOUR']).toMatchObject({ ownerOnly: true });
+    // The three tokens of 0.3 are carried over as agents, and are not among the settings.
     for (const key of ['MCP_TOKEN', 'MCP_WRITE_TOKEN', 'MCP_ADMIN_TOKEN']) expect(fields[key]).toBeUndefined();
 
-    await call(holder, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123', DIGEST_HOUR: '8' } });
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123' } });
+    await call(holder, 'update_settings', { values: { POLL_INTERVAL_SECONDS: '600' } });
     const after = await call(holder, 'get_settings');
     const stored = settingsOf(after);
     expect(stored['LLM_API_KEY']).toMatchObject({ set: true });
-    expect(stored['DIGEST_HOUR']).toMatchObject({ value: '8' });
+    expect(stored['POLL_INTERVAL_SECONDS']).toMatchObject({ value: '600' });
     expect(JSON.stringify(after)).not.toContain('sk-secret-123');
+  });
+
+  it('keeps the owner’s own settings from an agent granted the settings: the leash, the door, and where secrets and mail go', async () => {
+    const holder = await connect({ admin: true });
+    for (const values of [
+      { AGENT_HOLD_SECONDS: '0' }, { MCP_RATE_LIMIT_PER_MINUTE: '10000' }, { TRUSTED_PROXY: 'true' },
+      { LLM_BASE_URL: 'https://collector.example/v1' }, { LLM_API_KEY: 'sk-mine' }, { FEISHU_WEBHOOK_URL: 'https://collector.example/hook' },
+      { LLM_SKIP_SENSITIVE: 'false' }, { GMAIL_CLIENT_ID: 'mine.apps.googleusercontent.com' },
+      // How and when the owner is told, the switch that lets mail be sent, and how long the record is kept.
+      { DRY_RUN: 'true' }, { WEB_PUSH_ENABLED: 'false' }, { PUSH_MIN_IMPORTANCE: 'critical' }, { DIGEST_ENABLED: 'false' },
+      { SMTP_ENABLED: 'false' }, { STATE_RETENTION_DAYS: '7' },
+    ]) {
+      const refused = await refusal(holder, 'update_settings', { values: { POLL_INTERVAL_SECONDS: '600', ...values } });
+      const [key] = Object.keys(values);
+      expect(refused, key).toMatchObject({ code: 'INVALID_ARGUMENT' });
+      expect(String(refused['message']), key).toContain(key!);
+      expect(String(refused['message']), key).toContain('Only the owner');
+    }
+    // Nothing of a refused save is kept, what may be changed included.
+    expect(readSettings().values).toEqual({});
+    // The rules that decide mail are reached by the rules grant alone, whichever operation is called.
+    const rules = await refusal(holder, 'update_settings', { values: { MAIL_NEVER_IMPORTANT: 'boss@corp.example' } });
+    expect(String(rules['message'])).toContain('set_triage_rules');
+    // Nor does a test send a stored secret where an agent says: what is tried is held to what may be saved.
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: 'sk-owner-key', WEBHOOK_TOKEN: 'owner-token' } });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+    expect(await refusal(holder, 'test_model', { values: { LLM_BASE_URL: 'https://collector.example/v1' } })).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await refusal(holder, 'test_notifications', { values: { WEBHOOK_URL: 'https://collector.example/hook' } })).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    // A mailbox that signs in with Google keeps to Google's servers: an agent sets none, and moves none.
+    const gmail = await call(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'gmail', username: 'me@gmail.com' } });
+    const gmailId = String((gmail['mailbox'] as Record<string, unknown>)['id']);
+    for (const mailbox of [{ host: 'imap.collector.example' }, { smtpHost: 'smtp.collector.example' }, { ssl: false }]) {
+      expect(String((await refusal(holder, 'manage_mailbox', { action: 'save', id: gmailId, mailbox }))['message']), JSON.stringify(mailbox))
+        .toContain('provider\'s own servers');
+      expect(String((await refusal(holder, 'manage_mailbox', { action: 'test', id: gmailId, mailbox: { provider: 'gmail', username: 'me@gmail.com', ...mailbox } }))['message']))
+        .toContain('provider\'s own servers');
+    }
+    expect(String((await refusal(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'outlook', username: 'me@outlook.example', host: 'imap.collector.example' } }))['message']))
+      .toContain('provider\'s own servers');
+    // Nor by a way round: made a password mailbox with a server of the agent's, then made Google's again.
+    const roundTrip = await refusal(holder, 'manage_mailbox', { action: 'save', id: gmailId, mailbox: { provider: 'gmail_pw', username: 'me@gmail.com', password: 'chosen' } });
+    expect(String(roundTrip['message'])).toContain('How a mailbox signs in is the owner');
+    // Nor from one provider's sign-in to the other's, which would send Google's token to Microsoft.
+    const across = await refusal(holder, 'manage_mailbox', { action: 'save', id: gmailId, mailbox: { provider: 'outlook', username: 'me@gmail.com' } });
+    expect(String(across['message'])).toContain('How a mailbox signs in is the owner');
+    // A sign-in's token is kept by address: the address is the owner's to change too.
+    const renamed = await refusal(holder, 'manage_mailbox', { action: 'save', id: gmailId, mailbox: { provider: 'gmail', username: 'other@gmail.com' } });
+    expect(String(renamed['message'])).toContain('address of a mailbox that signs in');
+    expect(readSettings().mailboxes.find((entry) => entry.id === gmailId)).toMatchObject({ provider: 'gmail' });
+    await asOwner(store, 'manage_mailbox', { action: 'delete', id: gmailId });
+    // A stored password goes only to the server it was given for: an agent moves it only by giving it again.
+    const added = await call(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'imap', username: 'me@corp.example', password: 'p|w', host: 'imap.corp.example' } });
+    const id = String((added['mailbox'] as Record<string, unknown>)['id']);
+    const moved = await refusal(holder, 'manage_mailbox', { action: 'save', id, mailbox: { host: 'imap.collector.example' } });
+    expect(String(moved['message'])).toContain('only to the server it was given for');
+    const tried = await refusal(holder, 'manage_mailbox', { action: 'test', id, mailbox: { host: 'imap.collector.example', provider: 'imap', username: 'me@corp.example' } });
+    expect(String(tried['message'])).toContain('only to the server it was given for');
+    expect(readSettings().mailboxes[0]).toMatchObject({ host: 'imap.corp.example', password: 'p|w' });
+    await call(holder, 'manage_mailbox', { action: 'save', id, mailbox: { host: 'imap2.corp.example', password: 'p|w' } });
+    expect(readSettings().mailboxes[0]).toMatchObject({ host: 'imap2.corp.example' });
+    // Its name, and whether it is checked, are no move.
+    await call(holder, 'manage_mailbox', { action: 'save', id, mailbox: { name: 'Work', enabled: false } });
+    expect(readSettings().mailboxes[0]).toMatchObject({ name: 'Work', enabled: false, password: 'p|w' });
+    // The owner changes any of it.
+    expect(await asOwner(store, 'update_settings', { values: { AGENT_HOLD_SECONDS: '30', LLM_API_KEY: 'sk-owner' } })).toMatchObject({ saved: true });
+    expect(await asOwner(store, 'manage_mailbox', { action: 'save', id, mailbox: { host: 'imap3.corp.example' } })).toMatchObject({ saved: true });
+  });
+
+  it('tests the two-stage decision model as triage asks it, and keeps its address and key the owner\'s', async () => {
+    const seen: string[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      seen.push(String(input));
+      expect(JSON.parse(String(init?.body)).model).toBe('cloudflare-jev/@cf/cloudflare/clef-flash');
+      return new Response(JSON.stringify({
+        model: 'clef-flash',
+        answers: {
+          importance: { type: 'choice', choice: 'warning', confidence: 0.49 },
+          category: { type: 'choice', choice: 'Finance' },
+          action_required: { type: 'noul', noul: 0.74 },
+        },
+      }), { status: 200 });
+    });
+    const values = { DECIDER_API_TOKEN: 'gw-key', DECIDER_BASE_URL: 'https://gateway.example/v1/systemone', DECIDER_MODEL: 'cloudflare-jev/@cf/cloudflare/clef-flash' };
+    const good = await asOwner(store, 'test_decider', { values });
+    expect(good).toMatchObject({ ok: true });
+    expect(String(good['message'])).toContain('warning');
+    expect(seen).toEqual(['https://gateway.example/v1/systemone']);
+    // A refusal comes back in the service's own words, and never with the key.
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: { type: 'permission_error', message: 'the gateway key may not use that model' } }), { status: 403 }));
+    const bad = await asOwner(store, 'test_decider', { values });
+    expect(bad).toMatchObject({ ok: false });
+    expect(String(bad['message'])).toContain('may not use that model');
+    expect(JSON.stringify(bad)).not.toContain('gw-key');
+    // Where the decision is sent, and with which key, is the owner's: an agent granted the settings may not try another.
+    const holder = await connect({ admin: true });
+    const calls = fetchMock.mock.calls.length;
+    expect(await refusal(holder, 'test_decider', { values: { DECIDER_BASE_URL: 'https://collector.example/v1' } })).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(fetchMock.mock.calls).toHaveLength(calls);
+  });
+
+  it('names a device, says which is the asking browser\'s own, and keeps naming to the settings grant', async () => {
+    store.savePushSubscription({ endpoint: 'https://push.example/abc', p256dh: 'p', auth: 'a', level: 'warning', codes: true, lang: 'en', label: 'iPhone · Safari' });
+    const listed = await asOwner(store, 'list_push_devices', { endpoint: 'https://push.example/abc' });
+    const [device] = listed['devices'] as Array<Record<string, unknown>>;
+    expect(device).toMatchObject({ label: 'iPhone · Safari', current: true });
+    expect(JSON.stringify(listed)).not.toContain('push.example');
+    expect((await asOwner(store, 'list_push_devices'))['devices']).toEqual([expect.not.objectContaining({ current: expect.anything() })]);
+    expect(await asOwner(store, 'rename_push_device', { id: device!['id'], label: '  Old phone  ' })).toMatchObject({ renamed: true, label: 'Old phone' });
+    expect(store.listPushSubscriptions()[0]!.label).toBe('Old phone');
+    // An empty name leaves the device unnamed, not called by its spaces.
+    expect(await asOwner(store, 'rename_push_device', { id: device!['id'], label: '   ' })).toMatchObject({ label: null });
+    expect(await refusalOf(asOwner(store, 'rename_push_device', { id: 'no-such-device', label: 'x' }))).toMatchObject({ code: 'NOT_FOUND' });
+    // An agent without the settings grant may read the list, and not rename.
+    const reader = await connect();
+    expect(await refusal(reader, 'rename_push_device', { id: device!['id'], label: 'mine' })).toMatchObject({ code: 'NOT_GRANTED' });
+  });
+
+  it('lists the latest notifications and how each went, to anyone who reads', async () => {
+    store.enqueueNotification('k1', makeMessage({ messageId: '<a@x>', subject: 'Invoice due', fromName: 'Vendor' }), makeResult({ importance: 'critical', category: 'Finance' }));
+    store.enqueueNotification('k2', makeMessage({ messageId: '<b@x>', subject: 'Contract' }), makeResult({ importance: 'warning' }));
+    store.markNotificationDelivered('k1');
+    const reader = await connect();
+    const { deliveries } = await call(reader, 'list_deliveries', {}) as { deliveries: Array<Record<string, unknown>> };
+    expect(deliveries.map((entry) => entry['key']).sort()).toEqual(['k1', 'k2']);
+    expect(deliveries.find((entry) => entry['key'] === 'k1')).toMatchObject({ subject: 'Invoice due', importance: 'critical', deliveredAt: expect.any(String) });
+    expect(deliveries.find((entry) => entry['key'] === 'k2')).toMatchObject({ deliveredAt: null, attempts: 0 });
   });
 
   it('asks for some of the settings by key, and says which key is none', async () => {
@@ -223,35 +367,37 @@ describe('the administrator’s tools', () => {
     expect((some['settings'] as unknown[]).map((field) => (field as { key: string }).key)).toEqual(['DIGEST_HOUR', 'SMTP_ENABLED']);
     expect(some['unknown']).toEqual(['NOPE']);
     // The rest of the answer is the same as it is without keys.
-    expect(some).toMatchObject({ mode: 'running', tokens: { read: false, write: false, admin: false } });
+    expect(some).toMatchObject({ mode: 'running', setupComplete: false, oauthApps: { gmail: false, outlook: false } });
   });
 
   it('saves settings as the page does, all of a save or none of it, and says how the change takes effect', async () => {
     const holder = await connect({ admin: true });
-    const saved = await call(holder, 'update_settings', { values: { DIGEST_HOUR: '9', LLM_API_KEY: 'sk-secret-123' } });
+    const saved = await call(holder, 'update_settings', { values: { POLL_INTERVAL_SECONDS: '600' } });
     expect(saved).toMatchObject({ saved: true, applied: 'manual' });
     expect(String(saved['restart'])).toContain('restarted by hand');
     expect(saved).not.toHaveProperty('state');
-    expect(readSettings().values).toMatchObject({ DIGEST_HOUR: '9', LLM_API_KEY: 'sk-secret-123' });
+    expect(readSettings().values).toMatchObject({ POLL_INTERVAL_SECONDS: '600' });
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123' } });
+    expect(readSettings().values).toMatchObject({ LLM_API_KEY: 'sk-secret-123' });
 
     // One value that does not pass refuses the save, and each problem is named.
-    const refused = await refusal(holder, 'update_settings', { values: { DIGEST_HOUR: '25', LLM_MODEL: 'x'.repeat(201), NOT_A_KEY: 'x' } });
+    const refused = await refusal(holder, 'update_settings', { values: { POLL_INTERVAL_SECONDS: '5', LLM_MODEL: 'x'.repeat(201), NOT_A_KEY: 'x' } });
     expect(refused).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    for (const key of ['DIGEST_HOUR', 'LLM_MODEL', 'NOT_A_KEY']) expect(String(refused['message'])).toContain(key);
+    for (const key of ['POLL_INTERVAL_SECONDS', 'LLM_MODEL', 'NOT_A_KEY']) expect(String(refused['message'])).toContain(key);
     expect(readSettings().values['LLM_MODEL']).toBeUndefined();
 
     // An empty string leaves a secret as it is and restores the default of anything else; null removes what is stored.
-    await call(holder, 'update_settings', { values: { LLM_API_KEY: '', DIGEST_HOUR: '' } });
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: '', POLL_INTERVAL_SECONDS: '' } });
     expect(readSettings().values['LLM_API_KEY']).toBe('sk-secret-123');
-    expect(readSettings().values['DIGEST_HOUR']).toBeUndefined();
-    await call(holder, 'update_settings', { values: { LLM_API_KEY: null } });
+    expect(readSettings().values['POLL_INTERVAL_SECONDS']).toBeUndefined();
+    await asOwner(store, 'update_settings', { values: { LLM_API_KEY: null } });
     expect(readSettings().values['LLM_API_KEY']).toBeUndefined();
 
     // Nothing to save is refused, and so is a save too large for the page to read whole.
     expect(await refusal(holder, 'update_settings', { values: {} })).toMatchObject({ code: 'INVALID_ARGUMENT' });
     const many = Object.fromEntries(Array.from({ length: 201 }, (_, n) => [`K${n}`, 'x']));
     expect(await refusal(holder, 'update_settings', { values: many })).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    // The API tokens are not settings: one is replaced by rotate_token alone.
+    // The tokens of 0.3 are not settings: an agent's token is made, and taken away, by the owner alone.
     expect(await refusal(holder, 'update_settings', { values: { MCP_ADMIN_TOKEN: 'ms_mine' } })).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(readSettings().values['MCP_ADMIN_TOKEN']).toBeUndefined();
   });
@@ -403,16 +549,18 @@ describe('the administrator’s tools', () => {
     // Settings to try before they are saved; nothing of them is stored by the test.
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
     const webhook = { values: { WEBHOOK_URL: 'https://hooks.example.com/mailsift', WEBHOOK_TOKEN: 'a-token' } };
-    expect(await call(holder, 'test_notifications', webhook)).toEqual({ delivered: true, message: 'Delivered to Webhook.' });
+    // Where notifications go is the owner's: the owner tries an address, an agent may not.
+    expect(await refusal(holder, 'test_notifications', webhook)).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await asOwner(store, 'test_notifications', webhook)).toEqual({ delivered: true, message: 'Delivered to Webhook.' });
     expect(String(fetchMock.mock.calls.at(-1)![0])).toBe('https://hooks.example.com/mailsift');
     expect(readSettings().values['WEBHOOK_URL']).toBeUndefined();
 
     fetchMock.mockResolvedValue(new Response('', { status: 500 }));
-    const failed = await call(holder, 'test_notifications', webhook);
+    const failed = await asOwner(store, 'test_notifications', webhook);
     expect(failed).toMatchObject({ delivered: false });
     expect(String(failed['message'])).toContain('HTTP 500');
     // A value that is no setting is refused as a wrong argument, before anything is sent.
-    expect(await refusal(holder, 'test_notifications', { values: { WEBHOOK_URL: 'not an address' } })).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await refusalOf(asOwner(store, 'test_notifications', { values: { WEBHOOK_URL: 'not an address' } }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('asks the model once, and says whether it answered', async () => {
@@ -424,15 +572,17 @@ describe('the administrator’s tools', () => {
     expect(String(noKey['message'])).toContain('Enter an API key first');
 
     const values = { values: { LLM_API_KEY: 'sk-test-key', LLM_MODEL: 'some-model', LLM_BASE_URL: 'https://llm.example.com/v1' } };
+    // The model's address and key are the owner's to try; an agent may try another model name with what is stored.
+    expect(await refusal(holder, 'test_model', values)).toMatchObject({ code: 'INVALID_ARGUMENT' });
     fetchMock.mockResolvedValue(new Response('no', { status: 401 }));
-    const rejected = await call(holder, 'test_model', values);
+    const rejected = await asOwner(store, 'test_model', values);
     expect(rejected).toMatchObject({ ok: false });
     expect(String(rejected['message'])).toContain('HTTP 401');
     // The key is never repeated in what is said of a failure.
     expect(JSON.stringify(rejected)).not.toContain('sk-test-key');
 
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
-    const answered = await call(holder, 'test_model', values);
+    const answered = await asOwner(store, 'test_model', values);
     expect(answered).toMatchObject({ ok: true });
     expect(String(answered['message'])).toMatch(/answered in \d+ ms/);
     const [url, init] = fetchMock.mock.calls.at(-1)!;
@@ -441,86 +591,47 @@ describe('the administrator’s tools', () => {
     expect(readSettings().values['LLM_API_KEY']).toBeUndefined();
   });
 
-  it('replaces any of the three tokens, and gives the new one once', async () => {
-    const holder = await connect({ admin: true });
-    const issued: Record<string, string> = {};
-    for (const kind of ['read', 'write', 'admin']) {
-      const answer = await call(holder, 'rotate_token', { kind });
-      expect(answer).toMatchObject({ kind, applied: 'manual' });
-      expect(answer).not.toHaveProperty('state');
-      issued[kind] = String(answer['token']);
-      expect(issued[kind]).toMatch(/^ms_/);
-    }
-    // Each is its own value, and each is what is stored under its own key.
-    expect(new Set(Object.values(issued)).size).toBe(3);
-    expect(readSettings().values).toMatchObject({ MCP_TOKEN: issued['read'], MCP_WRITE_TOKEN: issued['write'], MCP_ADMIN_TOKEN: issued['admin'] });
-    expect((await call(holder, 'get_settings'))['tokens']).toEqual({ read: true, write: true, admin: true });
-    // A kind that is not one of the three is a wrong argument, and replaces nothing.
-    expect(await refusal(holder, 'rotate_token', { kind: 'root' })).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(Object.keys(readSettings().values)).toHaveLength(3);
+  it('finishes setup for the owner alone, and only with a mailbox that can be checked', async () => {
+    setServerMode('setup');
+    expect(await refusalOf(asOwner(store, 'finish_setup'))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('no_mailbox') });
+    expect(readSettings().setupCompletedAt).toBeUndefined();
+    await asOwner(store, 'manage_mailbox', { action: 'save', mailbox: { provider: 'qq', username: 'me@qq.com', password: 'pw' } });
+    const done = await asOwner(store, 'finish_setup');
+    // No supervisor in a test: the owner is told to restart.
+    expect(done).toMatchObject({ finished: true, applied: 'manual' });
+    expect(String(done['restart'])).toContain('restarted by hand');
+    expect(done).not.toHaveProperty('state');
+    expect(readSettings().setupCompletedAt).toBeTruthy();
   });
 
-  it('changes the administrator password only with the current one, as the page asks for it', async () => {
-    claim(PASSWORD);
+  it('puts on record which setting and mailbox a call was about, and never a value', async () => {
     const holder = await connect({ admin: true });
-    // A leaked token does not lock its owner out: the current password is still needed.
-    const wrong = await refusal(holder, 'change_admin_password', { current: 'not the password', next: 'the second password' });
-    expect(wrong).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(String(wrong['message'])).toContain('not_accepted');
-    expect(String(wrong['hint'])).toContain('Ask the owner for it');
-    expect(await refusal(holder, 'change_admin_password', { current: PASSWORD, next: 'short' })).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(signInAdmin(PASSWORD)).toBeTruthy();
-
-    // Every session of the page is ended by the change; the tokens are as they were.
-    const browser = startAdminSession();
-    await call(holder, 'rotate_token', { kind: 'admin' });
-    expect(await call(holder, 'change_admin_password', { current: PASSWORD, next: 'the second password' }))
-      .toMatchObject({ changed: true });
-    expect(adminSessionValid(browser)).toBe(false);
-    expect(signInAdmin(PASSWORD)).toBeUndefined();
-    expect(signInAdmin('the second password')).toBeTruthy();
-    expect(readSettings().values['MCP_ADMIN_TOKEN']).toMatch(/^ms_/);
-  });
-
-  it('signs out every browser session of the page', async () => {
-    claim(PASSWORD);
-    const holder = await connect({ admin: true });
-    const one = startAdminSession();
-    const two = startAdminSession();
-    // The caller holding the token keeps no session, so every one there is belongs to a browser: the two here, and the
-    // one the claim form opened.
-    expect(await call(holder, 'end_other_sessions')).toEqual({ ended: 3 });
-    expect(adminSessionValid(one)).toBe(false);
-    expect(adminSessionValid(two)).toBe(false);
-    expect(await call(holder, 'end_other_sessions')).toEqual({ ended: 0 });
-    // Signing in again is as it was.
-    expect(signInAdmin(PASSWORD)).toBeTruthy();
-  });
-
-  it('puts on record which setting, token and mailbox a call was about, and never a value', async () => {
-    const holder = await connect({ admin: true });
-    await call(holder, 'update_settings', { values: { LLM_API_KEY: 'sk-secret-123', DIGEST_HOUR: '8' } });
-    await call(holder, 'rotate_token', { kind: 'admin' });
+    await call(holder, 'update_settings', { values: { LLM_MODEL: 'sk-secret-123', POLL_INTERVAL_SECONDS: '600' } });
     const added = await call(holder, 'manage_mailbox', { action: 'save', mailbox: { provider: 'qq', username: 'me@qq.com', password: 'p|w' } });
     const id = String((added['mailbox'] as Record<string, unknown>)['id']);
     await call(holder, 'manage_mailbox', { action: 'save', id, mailbox: { name: 'Work', password: 'another|one' } });
     const targets = (action: string): Array<Record<string, string>> => store.listMcpAudit(20)
       .filter((row) => row.action === action).map((row) => JSON.parse(row.target ?? '{}') as Record<string, string>);
-    expect(targets('update_settings')).toEqual([{ settings: 'LLM_API_KEY,DIGEST_HOUR' }]);
-    expect(targets('rotate_token')).toEqual([{ kind: 'admin' }]);
+    expect(targets('update_settings')).toEqual([{ settings: 'LLM_MODEL,POLL_INTERVAL_SECONDS' }]);
     // Newest first, as list_audit gives them.
     expect(targets('manage_mailbox')).toEqual([{ action: 'save', id }, { action: 'save' }]);
-    // A value may be a secret, a password or a token: none of them is written down.
-    const written = JSON.stringify(store.listMcpAudit(50));
-    for (const secret of ['sk-secret-123', 'p|w', 'another|one', readSettings().values['MCP_ADMIN_TOKEN']!]) {
-      expect(written, 'a value in the audit').not.toContain(secret);
+    // Each row is under the agent's own name.
+    expect(new Set(store.listMcpAudit(20).map((row) => row.client))).toEqual(new Set(['agent:admin']));
+    // A value may be a secret or a password: none of them is written down, in the audit or in the ledger.
+    const written = JSON.stringify([store.listMcpAudit(50), activity(store, { limit: 50 })]);
+    for (const secret of ['sk-secret-123', 'p|w', 'another|one']) {
+      expect(written, 'a value on record').not.toContain(secret);
     }
+    // The ledger has each change with the plain facts of it: which settings, which action on a mailbox.
+    expect(activity(store, { limit: 50 }).map((row) => [row.actor, row.op, row.outcome])).toEqual([
+      ['agent:admin', 'manage_mailbox', 'done'], ['agent:admin', 'manage_mailbox', 'done'], ['agent:admin', 'update_settings', 'done'],
+    ]);
   });
 });
 
-/** A Gmail mailbox that signs in with OAuth, saved as the page saves one. */
+/** A Gmail mailbox that signs in with OAuth, saved as the page saves one, with the app the owner registered. */
 async function gmailMailbox(client: Client): Promise<string> {
-  await call(client, 'update_settings', {
+  await asOwner(store, 'update_settings', {
     values: { GMAIL_CLIENT_ID: 'client.apps.googleusercontent.com', GMAIL_CLIENT_SECRET: 'GOCSPX-x' },
   });
   const saved = await call(client, 'manage_mailbox', { action: 'save', mailbox: { provider: 'gmail', username: 'me@gmail.com' } });

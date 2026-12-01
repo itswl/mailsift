@@ -10,9 +10,11 @@ import { Client, StreamableHTTPClientTransport, type VersionNegotiationOptions }
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { CLIENT_CAPABILITIES_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
 import { MCP_MAX_REQUEST_BODY_BYTES, startMcpHttp } from '../src/mcp.js';
+import { forgetBudgets } from '../src/listen.js';
 import { SKILL_URI, skillCatalogOrNone } from '../src/mcp-skills.js';
 import { StateStore } from '../src/services/state.js';
-import { closeSettingsStore } from '../src/services/settings-store.js';
+import { getAgent, listAgents, makeAgent, revokeAgent } from '../src/agents/registry.js';
+import { closeSettingsStore, readSettings, updateSettings } from '../src/services/settings-store.js';
 import { setSettingsAccounts } from '../src/config.js';
 import { resetRuntimeControl } from '../src/services/runtime-control.js';
 import { sendBodyLimit } from '../src/web-actions.js';
@@ -28,12 +30,16 @@ vi.mock('../src/mcp-skills.js', async (original) => {
 });
 
 /**
- * The credential split lives in the HTTP layer, not in createServer.
+ * Who a caller is lives in the HTTP layer, not in createServer.
  *
- * createServer takes `writable` and `admin` as arguments, so a unit test of it
- * proves only that the flags are honoured. Whether a presented bearer token
- * turns into those flags, and whether the read token is kept away from them,
- * is decided here and is the part a leak would exploit.
+ * createServer is handed a principal, so a unit test of it proves only that
+ * the grants it is given are honoured. Whether a presented bearer token names
+ * an agent, which one, and that nothing else in a request can, is decided
+ * here and is the part a leak would exploit. The three tokens of 0.3 are
+ * what these tests present: as the listener starts they are carried over as
+ * the agents `reader` (reads), `operator` (the mailbox) and `admin` (the
+ * settings besides), so a client connected before the upgrade keeps exactly
+ * what it had.
  */
 const READ = 'r'.repeat(64);
 const WRITE = 'w'.repeat(64);
@@ -46,6 +52,8 @@ let server: Server | undefined;
 let dir: string;
 
 beforeEach(() => {
+  // Each test is a server of its own: whatever an earlier one spent, and whoever its tokens named, is not this one's.
+  forgetBudgets();
   dir = mkdtempSync(join(tmpdir(), 'mailsift-mcp-http-'));
   process.env.STATE_DB_PATH = join(dir, 'state.db');
   process.env.MAILSIFT_KEY_FILE = join(dir, 'mailsift.key');
@@ -109,16 +117,25 @@ async function refusal(url: string, token: string, name: string, args: Record<st
   return JSON.parse(result!.content![0]!.text) as Record<string, unknown>;
 }
 
-/** What the write credential adds to the read one: everything that changes something. */
+/** What the write token's agent is offered beyond the read token's: everything that changes mail, the queue or the rules. */
 const WRITE_TOOLS = [
-  'get_triage_rules', 'manage_mail', 'mark_handled', 'record_feedback', 'remove_push_device', 'retry_dead_letter', 'send_mail',
-  'set_signature', 'set_triage_rules', 'snooze',
+  'hand_to_owner', 'manage_mail', 'mark_handled', 'record_feedback', 'release_mail', 'retry_dead_letter', 'send_mail',
+  'set_signature', 'set_triage_rules', 'snooze', 'take_mail',
 ];
-/** What the admin token adds on top of those: the settings API of the page, one tool to a route. */
+/** What the admin token's agent is offered on top of those: the settings. */
 const ADMIN_TOOLS = [
-  'change_admin_password', 'end_other_sessions', 'get_settings', 'manage_mailbox', 'rotate_token', 'test_model', 'test_notifications',
-  'update_settings',
+  'get_settings', 'manage_mailbox', 'remove_push_device', 'test_model', 'test_notifications', 'update_settings',
 ];
+
+/** The agents there are, read from the database the listener wrote them to. */
+function agents(): Array<{ name: string; active: boolean; role: string }> {
+  const store = new StateStore();
+  try {
+    return listAgents(store).map((agent) => ({ name: agent.name, active: agent.active, role: agent.role }));
+  } finally {
+    store.close();
+  }
+}
 
 describe('bearer credentials decide the tool set', () => {
   it('gives a read token everything except the tools that change something', async () => {
@@ -137,9 +154,15 @@ describe('bearer credentials decide the tool set', () => {
     // Nothing that changes a mailbox, sends mail, or changes how mail is judged.
     for (const name of WRITE_TOOLS) expect(names, name).not.toContain(name);
     for (const name of ADMIN_TOOLS) expect(names, name).not.toContain(name);
+    // Each token was carried over as an agent of its own, named for what it was.
+    expect(agents()).toEqual([
+      { name: 'operator', active: true, role: 'operator' }, { name: 'reader', active: true, role: 'observer' },
+    ]);
+    expect((await tool(url, READ, 'whoami'))).toMatchObject({ you: 'agent:reader', kind: 'agent', grants: { triage: 'off', send: 'off', settings: 'off' } });
+    expect((await tool(url, WRITE, 'whoami'))).toMatchObject({ you: 'agent:operator', grants: { triage: 'on', send: 'on', delete: 'on', settings: 'off', codes: 'off' } });
   });
 
-  it('gives the write token the full surface, sending included, and none of the administrator’s', async () => {
+  it('gives the write token the full surface, sending included, and none of the settings', async () => {
     process.env.MCP_TOKEN = READ;
     process.env.MCP_WRITE_TOKEN = WRITE;
     process.env.MCP_ADMIN_TOKEN = ADMIN;
@@ -148,12 +171,14 @@ describe('bearer credentials decide the tool set', () => {
     const { names } = await listTools(url, WRITE);
     for (const name of WRITE_TOOLS) expect(names, name).toContain(name);
     for (const name of ADMIN_TOOLS) expect(names, name).not.toContain(name);
-    // Not listed, and not reachable by name either.
-    expect(await refusal(url, WRITE, 'get_settings')).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    // Not listed, and not reachable by name either: refused for the grant it lacks.
+    expect(await refusal(url, WRITE, 'get_settings')).toMatchObject({ code: 'NOT_GRANTED' });
+    // What only the owner does is refused to it whatever it holds, and what 0.3 did with a token is no operation at all.
+    expect(await refusal(url, WRITE, 'make_agent', { name: 'another' })).toMatchObject({ code: 'OWNER_ONLY' });
     expect(await refusal(url, WRITE, 'rotate_token', { kind: 'admin' })).toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
-  it('gives the admin token everything, the administrator’s tools included, and only over the server’s endpoint', async () => {
+  it('gives the admin token everything an agent can be granted, the settings included, and nothing of the leash', async () => {
     process.env.MCP_TOKEN = READ;
     process.env.MCP_WRITE_TOKEN = WRITE;
     process.env.MCP_ADMIN_TOKEN = ADMIN;
@@ -162,13 +187,44 @@ describe('bearer credentials decide the tool set', () => {
     const { names } = await listTools(url, ADMIN);
     for (const name of [...WRITE_TOOLS, ...ADMIN_TOOLS]) expect(names, name).toContain(name);
     expect(names).toContain('list_mail');
-    // The settings answer it with the token it is called with: here the one the environment gave, which is not one
-    // generated in Settings, so of the three it says none is stored, as it does of the other two.
-    expect(await tool(url, ADMIN, 'get_settings', { keys: ['DIGEST_HOUR'] })).toMatchObject({ mode: 'setup', tokens: { admin: false } });
+    // The settings answer it, and say nothing of tokens: those are agents now.
+    const settings = await tool(url, ADMIN, 'get_settings', { keys: ['DIGEST_HOUR'] });
+    expect(settings).toMatchObject({ mode: 'setup', settings: [{ key: 'DIGEST_HOUR' }] });
+    expect(settings).not.toHaveProperty('tokens');
     expect(await refusal(url, ADMIN, 'update_settings', { values: {} })).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    // The other two tokens get nothing of the administrator's, with one issued beside them.
+    // Who the agents are and what each may do is the owner's alone: no token reaches it, this one included.
+    for (const name of ['list_agents', 'make_agent', 'set_grants', 'revoke_agent', 'decide_proposal']) {
+      expect(names, name).not.toContain(name);
+      expect(await refusal(url, ADMIN, name, { name: 'admin', grants: { codes: 'on' }, id: 1, decision: 'approve' }), name)
+        .toMatchObject({ code: 'OWNER_ONLY' });
+    }
+    // The other two tokens get nothing of the settings, with this one issued beside them.
     for (const token of [READ, WRITE]) {
       for (const name of ADMIN_TOOLS) expect((await listTools(url, token)).names, name).not.toContain(name);
+    }
+  });
+
+  it('answers to the tokens of 0.3 as agents, and keeps them stored, so a server rolled back to 0.3 keeps its clients', async () => {
+    // As a database from 0.3 has them: stored in the settings, and handed to the process as it starts.
+    updateSettings((doc) => { doc.values['MCP_TOKEN'] = READ; doc.values['MCP_WRITE_TOKEN'] = WRITE; doc.values['DIGEST_HOUR'] = '8'; });
+    process.env.MCP_TOKEN = READ;
+    process.env.MCP_WRITE_TOKEN = WRITE;
+    const url = await start({ adminAuth: true });
+    expect(readSettings().values).toEqual({ MCP_TOKEN: READ, MCP_WRITE_TOKEN: WRITE, DIGEST_HOUR: '8' });
+    expect((await listTools(url, WRITE)).names).toContain('send_mail');
+    // A token is kept only as its digest: neither value is anywhere in the agents' table.
+    const store = new StateStore();
+    try {
+      const kept = JSON.stringify(store.sql.prepare('SELECT * FROM agents').all());
+      expect(kept).not.toContain(READ);
+      expect(kept).not.toContain(WRITE);
+      // Revoked, or given a new token, an agent takes its 0.3 token with it: a rollback must not bring it back.
+      revokeAgent(store, 'operator');
+      expect(readSettings().values).toEqual({ MCP_TOKEN: READ, DIGEST_HOUR: '8' });
+      makeAgent(store, { name: 'reader' });
+      expect(readSettings().values).toEqual({ DIGEST_HOUR: '8' });
+    } finally {
+      store.close();
     }
   });
 
@@ -182,23 +238,57 @@ describe('bearer credentials decide the tool set', () => {
     for (const name of WRITE_TOOLS) expect(names, name).not.toContain(name);
   });
 
-  it('has no administrator’s tool without one issued, whoever presents a value, and offers it from the server’s endpoint alone', async () => {
+  it('has no settings tool for a value nobody was issued, whoever presents it', async () => {
     process.env.MCP_TOKEN = READ;
     process.env.MCP_WRITE_TOKEN = WRITE;
     delete process.env.MCP_ADMIN_TOKEN;
-    // The server's endpoint with no admin token issued: the value in the header is anybody's.
+    // No admin token was issued: the value in the header is anybody's, and names no agent.
     const issued = await start({ adminAuth: true });
     expect((await listTools(issued, ADMIN)).status).toBe(401);
     for (const name of ADMIN_TOOLS) expect((await listTools(issued, WRITE)).names, name).not.toContain(name);
+    expect(agents().map((agent) => agent.name)).toEqual(['operator', 'reader']);
+  });
+
+  it('carries a token over once: an agent the owner revoked is not put back to work by the next start', async () => {
+    process.env.MCP_TOKEN = READ;
+    process.env.MCP_WRITE_TOKEN = WRITE;
+    const first = await start();
+    expect((await listTools(first, WRITE)).status).toBe(200);
     await new Promise<void>((resolve) => server!.close(() => resolve()));
     server = undefined;
-    // The same value in the environment is read by the server's endpoint alone: an instance without the settings
-    // store, as a tool run by hand is, offers the administrator's tools to nobody, whoever presents it.
-    process.env.MCP_ADMIN_TOKEN = ADMIN;
-    const bare = await start();
-    expect((await listTools(bare, ADMIN)).status).toBe(401);
-    const { names } = await listTools(bare, WRITE);
-    for (const name of ADMIN_TOOLS) expect(names, name).not.toContain(name);
+    // The owner takes the operator's token away. The environment still holds the value.
+    const store = new StateStore();
+    try {
+      revokeAgent(store, 'operator');
+    } finally {
+      store.close();
+    }
+    const again = await start();
+    expect((await listTools(again, WRITE)).status).toBe(401);
+    expect((await listTools(again, READ)).status).toBe(200);
+    expect(agents()).toEqual([
+      { name: 'reader', active: true, role: 'observer' }, { name: 'operator', active: false, role: 'operator' },
+    ]);
+  });
+
+  it('answers to an agent the owner made, by its own token, from its very next call after a grant is moved', async () => {
+    const url = await start();
+    const store = new StateStore();
+    try {
+      const { token } = makeAgent(store, { name: 'hermes' });
+      // An assistant: it works the queue, and asks before it sends or bins.
+      const names = (await listTools(url, token)).names;
+      expect(names).toEqual(expect.arrayContaining(['take_mail', 'mark_handled', 'manage_mail', 'send_mail', 'hand_to_owner']));
+      for (const name of ADMIN_TOOLS) expect(names, name).not.toContain(name);
+      expect(await tool(url, token, 'whoami')).toMatchObject({ you: 'agent:hermes', grants: { triage: 'on', send: 'ask', delete: 'ask' } });
+      // Being there to take mail is written beside it.
+      expect(getAgent(store, 'hermes')?.lastSeenAt).toEqual(expect.any(String));
+      // Revoked, it is refused from its next call.
+      revokeAgent(store, 'hermes');
+      expect((await listTools(url, token)).status).toBe(401);
+    } finally {
+      store.close();
+    }
   });
 
   it('rejects a token that is neither', async () => {
@@ -210,18 +300,18 @@ describe('bearer credentials decide the tool set', () => {
     expect((await listTools(url, '')).status).toBe(401);
   });
 
-  it('refuses to start when one value is used for two of them', async () => {
-    // Sharing the value would hand every reader the write tools, or either of
-    // them the administrator's, which is the whole thing the split exists to
-    // prevent, so it fails loudly.
+  it('carries one value used for two of them over as one agent, with the lesser of what the two had', async () => {
+    // Sharing the value must not hand every reader the write tools, or either of them the settings. A token names
+    // one agent, so the value is carried over once, as the first and least of the kinds it was given for.
     process.env.MCP_TOKEN = READ;
     process.env.MCP_WRITE_TOKEN = READ;
-    await expect(start()).rejects.toThrow(/must differ/i);
-    process.env.MCP_WRITE_TOKEN = WRITE;
     process.env.MCP_ADMIN_TOKEN = WRITE;
-    await expect(start({ adminAuth: true })).rejects.toThrow(/must differ/i);
-    process.env.MCP_ADMIN_TOKEN = READ;
-    await expect(start({ adminAuth: true })).rejects.toThrow(/must differ/i);
+    const url = await start({ adminAuth: true });
+    expect(agents()).toEqual([
+      { name: 'admin', active: true, role: 'custom' }, { name: 'reader', active: true, role: 'observer' },
+    ]);
+    const shared = (await listTools(url, READ)).names;
+    for (const name of [...WRITE_TOOLS, ...ADMIN_TOOLS]) expect(shared, name).not.toContain(name);
   });
 
   it('offers a check of the mailboxes when the server has a poller to run, to a reader too', async () => {
@@ -252,12 +342,14 @@ describe('bearer credentials decide the tool set', () => {
   });
 });
 
-describe('a server with no token answers only to this machine’s names', () => {
+describe('a server reached under a name', () => {
   /** A request under a chosen Host, which fetch does not let a caller set. */
-  function under(port: number, host: string, path = '/mcp', extra: Record<string, string> = {}): Promise<{ status: number; body: string }> {
+  function under(
+    port: number, host: string, path = '/mcp', extra: Record<string, string> = {}, method = 'POST',
+  ): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
       const req = httpRequest({
-        host: '127.0.0.1', port, path, method: 'POST',
+        host: '127.0.0.1', port, path, method,
         headers: { host, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extra },
       }, (res) => {
         let body = '';
@@ -265,11 +357,11 @@ describe('a server with no token answers only to this machine’s names', () => 
         res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
       });
       req.on('error', reject);
-      req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+      req.end(method === 'POST' ? JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) : undefined);
     });
   }
 
-  it('turns away a request that arrived under another site’s name', async () => {
+  it('turns away a request that arrived under another site’s name, and takes nobody for an agent without a token', async () => {
     // What DNS rebinding looks like from here: a page elsewhere pointed a host
     // name of its own at 127.0.0.1, and the browser sends that name in Host.
     delete process.env.MCP_TOKEN;
@@ -283,11 +375,36 @@ describe('a server with no token answers only to this machine’s names', () => 
     expect(rebound.status).toBe(403);
     expect(rebound.body).toContain('https_required');
     expect(rebound.body).not.toContain('list_mail');
-    expect((await under(port, 'evil.example', '/api/summary')).status).toBe(403);
+    expect((await under(port, 'evil.example', '/v1/overview', {}, 'GET')).status).toBe(403);
+    // MCP answers an agent's token and nothing else, at this machine's own names too: with no agent there is nobody.
     const local = await under(port, `127.0.0.1:${port}`);
-    expect(local.status).toBe(200);
-    expect(local.body).toContain('list_mail');
-    expect((await under(port, `localhost:${port}`)).status).toBe(200);
+    expect(local.status).toBe(401);
+    expect(local.body).not.toContain('list_mail');
+    expect((await under(port, `localhost:${port}`)).status).toBe(401);
+  });
+
+  it('takes a request at a localhost name for the owner only where no settings store stands behind the page', async () => {
+    delete process.env.MCP_ALLOWED_HOSTS;
+    // The preview and the tests: no password to sign in with, so the owner is whoever asks at this machine's own name.
+    await start();
+    const { port } = server!.address() as AddressInfo;
+    const open = await under(port, `127.0.0.1:${port}`, '/v1/whoami', {}, 'GET');
+    expect(open.status).toBe(200);
+    expect(JSON.parse(open.body)).toMatchObject({ ok: true, result: { you: 'owner', kind: 'owner' } });
+    // Behind a TLS proxy under a public name it is nobody, unless the deployment lists that name as its own.
+    const proxied = { 'x-forwarded-proto': 'https' };
+    expect((await under(port, 'mail.example.org', '/v1/whoami', proxied, 'GET')).status).toBe(401);
+    process.env.MCP_ALLOWED_HOSTS = 'mail.example.org';
+    expect((await under(port, 'mail.example.org', '/v1/whoami', proxied, 'GET')).status).toBe(200);
+    delete process.env.MCP_ALLOWED_HOSTS;
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = undefined;
+    // The server itself: the owner is a browser signed in with the password, at any name, this machine's included.
+    await start({ adminAuth: true });
+    const served = (server!.address() as AddressInfo).port;
+    const closed = await under(served, `127.0.0.1:${served}`, '/v1/whoami', {}, 'GET');
+    expect(closed.status).toBe(401);
+    expect(closed.body).not.toContain('owner');
   });
 
   it('takes a public name only over HTTPS, and then asks for the token', async () => {
@@ -300,6 +417,15 @@ describe('a server with no token answers only to this machine’s names', () => 
     expect((await under(port, 'mail.example.org')).status).toBe(403);
     // Behind a TLS proxy it is refused for the missing token, not for the name.
     expect((await under(port, 'mail.example.org', '/mcp', { 'x-forwarded-proto': 'https' })).status).toBe(401);
+    // With it, the agent is answered under that name: on /mcp, and under /v1 by the same token.
+    const bearer = { 'x-forwarded-proto': 'https', authorization: `Bearer ${READ}` };
+    expect((await under(port, 'mail.example.org', '/mcp', bearer)).status).toBe(200);
+    const called = await under(port, 'mail.example.org', '/v1/whoami', bearer);
+    expect(called.status).toBe(200);
+    expect(JSON.parse(called.body)).toMatchObject({ ok: true, result: { you: 'agent:reader' } });
+    // A token that names no agent is refused there too, and is never taken for the owner's browser.
+    const wrong = await under(port, `127.0.0.1:${port}`, '/v1/whoami', { authorization: `Bearer ${'x'.repeat(64)}` });
+    expect(wrong.status).toBe(401);
   });
 });
 
@@ -564,10 +690,9 @@ describe('the skill over the endpoint', () => {
   });
 });
 
-describe('the web view on the same port', () => {
-  it('has a budget of its own, says in its words when it is spent, and goes on to where a sign-in was asked for', async () => {
+describe('the page on the same port', () => {
+  it('has a budget of its own, apart from an agent’s, and its shell and its mark are outside it', async () => {
     process.env.MCP_TOKEN = READ;
-    process.env.WEB_UI_ENABLED = 'true';
     process.env.MCP_RATE_LIMIT_PER_MINUTE = '2';
     // An address of its own, so no other test's budget is touched.
     process.env.TRUSTED_PROXY = 'true';
@@ -581,29 +706,34 @@ describe('the web view on the same port', () => {
     expect((await tools()).status).toBe(200);
     expect((await tools()).status).toBe(200);
     expect((await tools()).status).toBe(429);
-    // The page on the same address is not locked out by its MCP client.
-    const page = () => fetch(`${base}/`, { headers: { ...from, cookie: `mailsift_session=${READ}` }, redirect: 'manual' });
-    expect((await page()).status).toBe(200);
-    // Signing in goes back to the shortcut it came from.
-    const signIn = await fetch(`${base}/auth`, {
-      method: 'POST', redirect: 'manual',
-      headers: { ...from, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' },
-      body: `token=${READ}&next=${encodeURIComponent('/?focus=code')}`,
-    });
-    expect(signIn.status).toBe(303);
-    expect(signIn.headers.get('location')).toBe('/?focus=code');
-    // Twenty a minute here (ten times MCP's two): then a page that says so, not a line of JSON.
-    let last: Response | undefined;
-    for (let n = 0; n < 20; n += 1) last = await page();
-    expect(last!.status).toBe(429);
-    const said = await last!.text();
-    expect(last!.headers.get('content-type')).toContain('text/html');
-    expect(said).toContain('This device asked too often just now');
-    // Its mark is not refused by the same spent budget.
+    // A caller with a token is an agent wherever it calls: under /v1 it is held to the same spent budget.
+    const byToken = await fetch(`${base}/v1/whoami`, { headers: { ...from, authorization: `Bearer ${READ}` } });
+    expect(byToken.status).toBe(429);
+    // The page on the same address is not locked out by its agent: twenty a minute here (ten times an agent's two).
+    const page = () => fetch(`${base}/v1/session`, { headers: from });
+    for (let n = 0; n < 20; n += 1) expect((await page()).status, `request ${n + 1}`).toBe(200);
+    const spent = await page();
+    expect(spent.status).toBe(429);
+    expect(spent.headers.get('retry-after')).toBe('60');
+    expect(spent.headers.get('cache-control')).toBe('no-store');
+    // Said in the shape every failure of this server has, which the page words itself.
+    expect(await spent.json()).toMatchObject({ ok: false, error: { code: 'ACTION_REFUSED' } });
+    // The shell, its mark and its worker come from memory and are not refused by the spent budget,
+    // so the page still opens and says so in its own words.
+    const shell = await fetch(`${base}/`, { headers: from });
+    expect(shell.status).toBe(200);
+    expect(shell.headers.get('content-type')).toContain('text/html');
     const mark = await fetch(`${base}/icon-192.png?v=3`, { headers: from });
     expect(mark.status).toBe(200);
     expect(mark.headers.get('content-type')).toBe('image/png');
-    const api = await fetch(`${base}/api/summary`, { headers: { ...from, cookie: `mailsift_session=${READ}` } });
-    expect(await api.json()).toMatchObject({ code: 'rate_limited' });
+    expect((await fetch(`${base}/sw.js`, { headers: from })).status).toBe(200);
+  });
+
+  it('answers the health check to anyone, with what is running and nothing about the mail', async () => {
+    const mcp = await start();
+    const health = await fetch(mcp.replace(/\/mcp$/, '/healthz'));
+    expect(health.status).toBe(200);
+    expect(health.headers.get('cache-control')).toBe('no-store');
+    expect(Object.keys(await health.json() as Record<string, unknown>).sort()).toEqual(['boot', 'mode', 'status', 'version']);
   });
 });

@@ -195,14 +195,13 @@ import {
   SearchCancelled, setSearchTimeout, untrustedSearch, useHandleKey, type LiveHandle,
 } from '../src/imap/mailbox.js';
 import type { Account } from '../src/config.js';
-import type { IncomingMessage } from 'node:http';
-import { Readable } from 'node:stream';
 import { fallbackMessageId } from '../src/imap/message.js';
 import { StateStore } from '../src/services/state.js';
 import { Watcher } from '../src/services/watcher.js';
 import { forgetLive } from '../src/web-actions.js';
-import { routeWeb, SESSION_COOKIE } from '../src/web.js';
-import { makeMessage, RecordingSink } from './helpers.js';
+import { errorBody } from '../src/mcp-errors.js';
+import { invoke } from '../src/ops/gate.js';
+import { agentEnv, callAction, makeMessage, ownerEnv, RecordingSink } from './helpers.js';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { createServer } from '../src/mcp.js';
 
@@ -587,18 +586,20 @@ describe('one action on many messages', () => {
 
 // ---- What a review of this stage found, each against the fake server above ----
 
-describe('which stored record a live message is, through the real routes', () => {
+describe('which stored record a live message is, through the real handlers', () => {
   const store = (): StateStore => new StateStore(':memory:');
-  function request(path: string, options: { method?: string; body?: unknown; as?: 'read' | 'write' } = {}): IncomingMessage {
-    const payload = options.body === undefined ? '' : JSON.stringify(options.body);
-    return Object.assign(Readable.from(payload ? [Buffer.from(payload)] : []), {
-      method: options.method ?? 'GET', url: path,
-      headers: { cookie: `${SESSION_COOKIE}=${options.as === 'read' ? 'read-token' : 'write-token'}` },
-    }) as unknown as IncomingMessage;
-  }
+  /** One call of the action layer by the path its handler answers to, against the fake server above. */
   async function call(state: StateStore, path: string, options: { method?: string; body?: unknown; as?: 'read' | 'write' } = {}): Promise<Record<string, unknown>> {
-    const answer = await routeWeb(request(path, options), new URL(path, 'http://127.0.0.1:8410'), 'read-token', state, 'probe', { writeToken: 'write-token' });
-    return JSON.parse(String(answer.body)) as Record<string, unknown>;
+    return (await callAction(state, path, { ...options, client: 'probe' })).json;
+  }
+  /**
+   * One message read live by read_message, as the owner or as an agent that
+   * only reads: what it answers, or the typed body it was refused with.
+   */
+  async function message(state: StateStore, messageId: string, as: 'owner' | 'reader' = 'owner'): Promise<Record<string, unknown>> {
+    const env = as === 'owner' ? ownerEnv(state) : agentEnv(state, 'reader', {});
+    return invoke(env, 'read_message', { messageId, html: true })
+      .then((value) => value as Record<string, unknown>, (error: unknown) => ({ ...errorBody(error) }));
   }
   /** A message the poller stored: where it found it, and (unless left out) its UID there. */
   function stored(state: StateStore, key: string, id: string, folder: string, sender: string, uid?: number): void {
@@ -641,10 +642,11 @@ describe('which stored record a live message is, through the real routes', () =>
     const items = await folder(state, 'INBOX');
     expect(items.map((item) => [item['uid'], item['key'] ?? null])).toEqual([[2, null], [1, 'k']]);
     const spoof = items[0]!['handle'] as string;
-    // Read by a read session: the record still remembers its own message.
-    const read = await call(state, `/api/message?id=${encodeURIComponent(spoof)}&live=true`, { as: 'read' });
-    expect(read).toMatchObject({ stored: false, sender: 'attacker@evil.example' });
+    // Read by a caller that only reads: the record still remembers its own message.
+    const read = await message(state, spoof, 'reader');
+    expect(read).toMatchObject({ stored: false, from: { address: 'attacker@evil.example' } });
     expect(read['importance']).toBeNull();
+    expect(read).not.toHaveProperty('record');
     expect(state.placeOf('k')).toEqual({ uid: 1, uidValidity: '1' });
     expect((await call(state, '/api/reply?key=k'))['to']).toEqual(['boss@corp.com']);
     // Binned, and put in spam, as the owner would a spoof: the record is not touched, and its sender is not muted.
@@ -661,13 +663,13 @@ describe('which stored record a live message is, through the real routes', () =>
     put('INBOX', 'Q3 numbers', { id: '<q3@corp>', from: 'boss@corp.com' });
     // No place known yet: the look-alike, older, is found first by its Message-ID, and passed over. The real one is read, and its place learnt.
     stored(state, 'k', '<q3@corp>', 'INBOX', 'boss@corp.com');
-    const read = async (on: StateStore): Promise<Record<string, unknown>> => { forgetLive(); return call(on, '/api/message?id=k&live=true'); };
-    expect(await read(state)).toMatchObject({ dedupKey: 'k', from: { address: 'boss@corp.com' } });
+    const read = async (on: StateStore): Promise<Record<string, unknown>> => { forgetLive(); return message(on, 'k'); };
+    expect(await read(state)).toMatchObject({ key: 'k', from: { address: 'boss@corp.com' } });
     expect(state.placeOf('k')).toEqual({ uid: 2, uidValidity: '1' });
     // Known: the real one is moved away by another mail client. The look-alike is not it: not found, and the place stays.
     fake.server.mail.set('INBOX', fake.server.mail.get('INBOX')!.filter((m) => m.uid !== 2));
     const gone = await read(state);
-    expect(gone).toMatchObject({ code: 'notInMailbox' });
+    expect(gone).toMatchObject({ code: 'NOT_FOUND', message: 'the message is no longer where it was filed' });
     expect(JSON.stringify(gone)).not.toContain('attacker@evil.example');
     expect(state.placeOf('k')).toEqual({ uid: 2, uidValidity: '1' });
     // A record whose sender the remaining message is from: that is its message, and its place is learnt.
@@ -688,7 +690,9 @@ describe('which stored record a live message is, through the real routes', () =>
     fake.server.mail.set('Archive', [{ ...real, uid: 1 }]);
     const reply = await call(state, '/api/reply?key=k');
     expect(JSON.stringify(reply)).not.toContain('attacker@evil.example');
-    expect(JSON.stringify(await call(state, '/api/message?id=k&live=true'))).not.toContain('attacker@evil.example');
+    const unread = await message(state, 'k');
+    expect(unread).toMatchObject({ code: 'NOT_FOUND' });
+    expect(JSON.stringify(unread)).not.toContain('attacker@evil.example');
     // Bin by the key: the look-alike is not touched, and the record is not handed to it.
     expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'trash' } })).toMatchObject({ code: 'actionNotFound' });
     expect(where()).toEqual(['Archive#1#boss@corp.com', 'INBOX#2#attacker@evil.example']);
@@ -733,7 +737,7 @@ describe('which stored record a live message is, through the real routes', () =>
     const [item] = await folder(state, 'INBOX');
     expect(item).toMatchObject({ key: 'k', messageId: '' });
     // Read and acted on by its handle: the record's books are kept.
-    expect(await call(state, `/api/message?id=${encodeURIComponent(String(item!['handle']))}&live=true`)).toMatchObject({ stored: true, dedupKey: 'k' });
+    expect(await message(state, String(item!['handle']))).toMatchObject({ stored: true, key: 'k', record: { dedupKey: 'k' } });
     expect(await call(state, '/api/action', { method: 'POST', body: { key: item!['handle'], action: 'star' } })).toMatchObject({ ok: true, row: { dedupKey: 'k' } });
     // And by its key, at its own place.
     expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'archive' } })).toMatchObject({ ok: true, row: { folder: 'Archive' } });
@@ -748,7 +752,7 @@ describe('which stored record a live message is, through the real routes', () =>
     put('INBOX', 'buy later', { id: '<' + 'y'.repeat(1100) + '@spam.example>', from: 'spam@spam.example' });
     const items = await folder(state, 'INBOX');
     expect(items.map((item) => item['messageId'])).toContain(long);
-    const opened = await call(state, `/api/message?id=${encodeURIComponent(String(items[1]!['handle']))}&live=true`);
+    const opened = await message(state, String(items[1]!['handle']));
     expect(opened).toMatchObject({ stored: false, subject: 'buy now' });
     expect(await call(state, '/api/bulk', { method: 'POST', body: { items: [items[1]!['handle']], action: 'spam' } })).toMatchObject({ done: 1 });
     expect(await call(state, '/api/action', { method: 'POST', body: { key: items[0]!['handle'], action: 'trash' } })).toMatchObject({ ok: true });
@@ -782,9 +786,9 @@ describe('which stored record a live message is, through the real routes', () =>
     fake.server.delay.search = 400;
     try {
       const path = `/api/search?account=${encodeURIComponent(ME.username)}&q=invoice&folder=INBOX`;
-      const answer = await routeWeb(request(path), new URL(path, 'http://127.0.0.1:8410'), 'read-token', state, 'probe', { writeToken: 'write-token' });
+      const { answer, json } = await callAction(state, path, { client: 'probe' });
       expect(answer.status).toBe(504);
-      expect(JSON.parse(String(answer.body))).toMatchObject({ code: 'searchTimeout' });
+      expect(json).toMatchObject({ code: 'searchTimeout' });
     } finally {
       setSearchTimeout(null);
     }
@@ -804,7 +808,7 @@ describe('which stored record a live message is, through the real routes', () =>
     expect(state.placeOf('k')).toEqual({ uid: 1, uidValidity: '1' });
     // And the key finds the same one.
     forgetLive();
-    expect(await call(state, '/api/message?id=k&live=true')).toMatchObject({ text: 'the real numbers' });
+    expect(await message(state, 'k')).toMatchObject({ text: 'the real numbers' });
     expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'archive' } })).toMatchObject({ ok: true });
     expect(fake.server.mail.get('Archive')!.map((m) => m.subject)).toEqual(['Q3 numbers']);
   });
@@ -898,7 +902,7 @@ describe('which stored record a live message is, through the real routes', () =>
     // Read by its key first: found at 7, and learnt there.
     const read = await back();
     forgetLive();
-    expect(await call(read, '/api/message?id=k&live=true')).toMatchObject({ text: 'the real numbers' });
+    expect(await message(read, 'k')).toMatchObject({ text: 'the real numbers' });
     expect(read.placeOf('k')).toEqual({ uid: 7, uidValidity: '1' });
     // Listed first: the listing asks, and ties it.
     const listed = await back();
@@ -923,7 +927,7 @@ describe('which stored record a live message is, through the real routes', () =>
     fake.server.mail.set('Projects/2026', [{ ...real, uid: 1 }]);
     expect((await folder(state, 'INBOX')).map((item) => [item['uid'], item['key'] ?? null])).toEqual([[2, 'k']]);
     forgetLive();
-    expect(await call(state, '/api/message?id=k&live=true')).toMatchObject({ text: 'a copy' });
+    expect(await message(state, 'k')).toMatchObject({ text: 'a copy' });
     expect(state.placeOf('k')).toEqual({ uid: 2, uidValidity: '1' });
   });
 
@@ -953,7 +957,7 @@ describe('which stored record a live message is, through the real routes', () =>
     expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'archive' } })).toMatchObject({ ok: true });
     expect(state.placeOf('k')).toEqual({ uid: 3, uidValidity: '1' });
     forgetLive();
-    expect(await call(state, '/api/message?id=k&live=true')).toMatchObject({ dedupKey: 'k', text: 'the scan', liveFolder: 'Archive' });
+    expect(await message(state, 'k')).toMatchObject({ key: 'k', text: 'the scan', folder: 'Archive' });
     // (A server never gives a UID twice; this one would, without another message in the inbox meanwhile.)
     put('INBOX', 'arrived meanwhile');
     expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'inbox' } })).toMatchObject({ ok: true, row: { folder: 'INBOX' } });

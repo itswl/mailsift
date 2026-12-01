@@ -301,20 +301,6 @@ export function newMailboxId(): string {
 }
 
 /** Random API credentials, created once so MCP and the page always have a key of their own. */
-export function ensureAccessTokens(): { read: string; write: string } {
-  const values = readSettings().values;
-  if (values['MCP_TOKEN'] && values['MCP_WRITE_TOKEN'] && values['MCP_TOKEN'] !== values['MCP_WRITE_TOKEN']) {
-    return { read: values['MCP_TOKEN'], write: values['MCP_WRITE_TOKEN'] };
-  }
-  const doc = updateSettings((d) => {
-    if (!d.values['MCP_TOKEN']) d.values['MCP_TOKEN'] = newAccessToken();
-    if (!d.values['MCP_WRITE_TOKEN'] || d.values['MCP_WRITE_TOKEN'] === d.values['MCP_TOKEN']) {
-      d.values['MCP_WRITE_TOKEN'] = newAccessToken();
-    }
-  });
-  return { read: doc.values['MCP_TOKEN']!, write: doc.values['MCP_WRITE_TOKEN']! };
-}
-
 export function newAccessToken(): string {
   return `ms_${randomBytes(24).toString('base64url')}`;
 }

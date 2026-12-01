@@ -1194,7 +1194,8 @@ describe('signing in when nobody is waiting', () => {
 
   it('spaces out sign-ins to one mailbox: the poll and the listeners no longer start at the same instant', async () => {
     // What a restart used to do: three connections to the same mailbox begun together.
-    setSignInGap(40);
+    // A gap long enough that a busy machine's delays cannot pass for it, either way.
+    setSignInGap(200);
     const starts: number[] = [];
     const original = fake.ImapFlow.prototype.connect;
     fake.ImapFlow.prototype.connect = async function timed(this: InstanceType<typeof fake.ImapFlow>): Promise<void> {
@@ -1206,14 +1207,14 @@ describe('signing in when nobody is waiting', () => {
         connect(ME, { purpose: 'the poll' }), connect(ME, { idle: true, purpose: 'listening on INBOX' }), connect(ME, { idle: true, purpose: 'listening on Junk' }),
       ]);
       expect(starts).toHaveLength(3);
-      expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(35);
-      expect(starts[2]! - starts[1]!).toBeGreaterThanOrEqual(35);
+      expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(190);
+      expect(starts[2]! - starts[1]!).toBeGreaterThanOrEqual(190);
       for (const client of clients) client.close();
       // Another mailbox is not made to wait for this one.
       starts.length = 0;
       const began = Date.now();
       const other = await connect(GMAIL);
-      expect(starts[0]! - began).toBeLessThan(30);
+      expect(starts[0]! - began).toBeLessThan(150);
       other.close();
     } finally {
       fake.ImapFlow.prototype.connect = original;

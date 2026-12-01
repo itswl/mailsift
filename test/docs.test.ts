@@ -2,14 +2,22 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import './setup.js';
 import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/server';
+import { GRANTS } from '../src/agents/grants.js';
+import { MCP_ERROR_CODES } from '../src/mcp-errors.js';
+import { CATCH_UP, REVIEW_TRIAGE, WHY_NOT_NOTIFIED, WORK_THE_QUEUE } from '../src/mcp-prompts.js';
+import { STANDING } from '../src/ops/standing.js';
+import { SETTING_FIELDS } from '../src/settings-catalog.js';
 import { attachmentLimitBytes } from '../src/smtp.js';
-import { STRINGS } from '../src/web-strings.js';
 
 /**
- * What the documents promise about sending, held to what the code does.
+ * What the documents promise, held to what the code does.
  *
- * An operator decides a limit, and a model decides what to send, from these
- * words; a sentence that contradicts the behaviour, or itself, misleads both.
+ * An owner decides what to grant an agent, and a model decides what to do,
+ * from these words; a sentence that contradicts the behaviour, or itself,
+ * misleads both. The checks below hold a sentence of README*.md, docs/*.md or
+ * the skill to the code, and the lists the documents keep (the operations,
+ * the grants, the error codes, the prompts, the agents' settings) to the
+ * lists the code keeps, so that one added there is not missing here.
  */
 const read = (path: string): string => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -17,29 +25,74 @@ const read = (path: string): string => readFileSync(new URL(`../${path}`, import
 const prose = (text: string): string => text.replace(/^[ \t]*(?:#|\*|\/\*\*|\*\/)[ \t]?/gm, '').replace(/\s+/g, ' ');
 
 describe('the size of a letter', () => {
-  it('says what providers take in a way the default limit is within', () => {
-    // The default limit's files in base64, as the message travels.
+  /** What a file says providers take, held to the default limit's files in base64, as the message travels. */
+  function saysWhatTheDefaultIsWithin(path: string): void {
     const travelling = Math.ceil(attachmentLimitBytes() / 3) * 4;
-    for (const path of ['docs/configuration.md', 'src/smtp.ts']) {
-      const text = prose(read(path));
-      expect(text, path).not.toMatch(/refuse a message (?:over a size of their own, commonly )?(?:of )?about 25 MB as it travels/);
-      const said = /25 MB of files on a message[^.]*?about (\d+) MB as (?:it|the message) travels/.exec(text);
-      expect(said, path).not.toBeNull();
-      expect(Number(said![1]) * 1_000_000, path).toBeGreaterThanOrEqual(travelling);
+    const text = prose(read(path));
+    expect(text, path).not.toMatch(/refuse a message (?:over a size of their own, commonly )?(?:of )?about 25 MB as it travels/);
+    const said = /25 MB of files on a message[^.]*?about (\d+) MB as (?:it|the message) travels/.exec(text);
+    expect(said, path).not.toBeNull();
+    expect(Number(said![1]) * 1_000_000, path).toBeGreaterThanOrEqual(travelling);
+  }
+
+  it('says what providers take in a way the default limit is within, where the limit is defined', () => {
+    saysWhatTheDefaultIsWithin('src/smtp.ts');
+  });
+
+  it('says what providers take in a way the default limit is within, in docs/configuration.md', () => {
+    saysWhatTheDefaultIsWithin('docs/configuration.md');
+  });
+});
+
+describe('the agents, as the documents name them', () => {
+  const agents = read('docs/agent-model.md');
+
+  it('names every operation of the catalogue in docs/agent-model.md, each with its grant', () => {
+    for (const name of Object.keys(STANDING)) {
+      expect(agents, name).toContain(`| \`${name}\` |`);
     }
+  });
+
+  it('names every grant in docs/agent-model.md', () => {
+    for (const grant of GRANTS) {
+      expect(agents, grant).toContain(`| \`${grant}\` |`);
+    }
+  });
+
+  it('is linked from both READMEs', () => {
+    expect(read('README.md')).toContain('](docs/agent-model.md)');
+    expect(read('README.zh-CN.md')).toContain('](docs/agent-model.md)');
+  });
+
+  it('describes in docs/configuration.md every setting of the agents section', () => {
+    const config = read('docs/configuration.md');
+    const keys = SETTING_FIELDS.filter((field) => field.section === 'agents').map((field) => field.key);
+    expect(keys.length).toBeGreaterThan(0);
+    for (const key of keys) expect(config, key).toContain(`\`${key}\``);
+  });
+
+  it('names every error code and every prompt in docs/mcp.md', () => {
+    const mcp = read('docs/mcp.md');
+    for (const code of MCP_ERROR_CODES) expect(mcp, code).toContain(`| \`${code}\` |`);
+    for (const prompt of [WORK_THE_QUEUE, CATCH_UP, WHY_NOT_NOTIFIED, REVIEW_TRIAGE]) expect(mcp, prompt).toContain(`| \`${prompt}\` |`);
+  });
+
+  it('says what a grant on ask does, the same way in the model, the door and the skill', () => {
+    const agentsProse = prose(agents);
+    const mcp = prose(read('docs/mcp.md'));
+    const skill = prose(read('.agents/skills/mailsift/SKILL.md'));
+    expect(agentsProse).toContain('When an agent calls an operation whose grant stands on Ask me, nothing is done.');
+    expect(mcp).toContain('One on Ask me does not run: it is kept as a proposal');
+    expect(skill).toContain('That is the answer: do not call it again, do not try another way round');
+    // Without the grant, a code is kept from an agent in the record, in a subject and in the message itself, and is not quoted or forwarded.
+    expect(agentsProse).toContain('in place of its subject and text a line saying what kind of message it is');
+    expect(agentsProse).toContain('quoting or forwarding it is refused with `NOT_GRANTED`');
+    expect(mcp).toContain('quoting or forwarding one is refused with `NOT_GRANTED`');
+    expect(skill).toContain('refuse to quote or forward it (`NOT_GRANTED`)');
   });
 });
 
 describe('docs/mcp.md', () => {
-  it('says what the write token includes before what the page can do besides', () => {
-    const text = prose(read('docs/mcp.md'));
-    const includes = text.indexOf('That includes the two things that act for you in the world');
-    expect(includes).toBeGreaterThan(-1);
-    // "That" is what a browser signed in with the token has: the sentence before it says so.
-    expect(text.slice(0, includes).trimEnd().endsWith('the same audit.')).toBe(true);
-    expect(text.indexOf('The page can do one thing more')).toBeGreaterThan(includes);
-  });
-
   it('says includeAttachments=true sends what the page sends by default, not the pictures of the body', () => {
     const mcp = prose(read('docs/mcp.md'));
     const skill = prose(read('.agents/skills/mailsift/SKILL.md'));
@@ -58,20 +111,13 @@ describe('docs/mcp.md', () => {
 });
 
 describe('docs/web-view.md', () => {
-  it('says which letters go back to being drafts when the page is closed: those with files added from the device', () => {
-    const text = prose(read('docs/web-view.md'));
-    expect(text).not.toContain('a larger letter, or one with files, goes back to being a draft');
-    expect(text).toContain('a larger letter, or one with files added from this device, goes back to being a draft');
-  });
-
   it('says that a sender whose images always load is said so, with the way back, and where the list lives', () => {
     const web = prose(read('docs/web-view.md'));
     expect(web).toContain('the line above the message says so and offers "Not always", which takes the sender off the list again');
-    expect(web).toContain('The list is kept by this browser alone, and signing out clears it');
-    // The page has those words, in both of its languages.
-    expect(STRINGS.en['reader.imagesAuto']).toContain('{sender}');
-    expect(STRINGS.en['reader.stopImages']).toBe('Not always');
-    expect(STRINGS['zh-CN']['reader.stopImages']).toBe('不再总是显示');
+    expect(web).toContain('The list is kept by this browser alone');
+    // Signing out leaves it in the browser's storage, and the page says so rather than promising it is cleared.
+    expect(web).not.toContain('signing out clears it');
+    expect(web).toContain('Drafts and the senders whose images always load are kept in the browser\'s storage until they are sent, discarded or changed, or you sign out');
   });
 });
 
@@ -90,6 +136,16 @@ describe('the endpoint on both protocol revisions', () => {
     const web = prose(read('docs/web-view.md'));
     expect(web).toContain('The MCP endpoint keeps a line open the same way');
     expect(web).toContain('`/mcp` needs no block of its own');
+  });
+
+  it('gives the page\'s live line and its letters the addresses they have under /v1, in the proxy examples', () => {
+    for (const path of ['docs/web-view.md', 'docs/deployment.md']) {
+      const text = read(path);
+      expect(text, path).toContain('location /v1/events');
+      expect(text, path).toContain('location /v1/send_mail');
+      expect(text, path).not.toContain('/api/events');
+      expect(text, path).not.toContain('/api/send');
+    }
   });
 });
 
@@ -116,10 +172,13 @@ describe('putting off until later', () => {
 });
 
 describe('the owner\'s sent mail', () => {
-  it('is documented where it is set, said to be local, for the conversation only, and never sent to the model', () => {
+  it('has its two settings where settings are defined', () => {
     const settings = prose(read('src/settings-catalog.ts'));
     expect(settings).toContain("key: 'SENT_MAIL_ENABLED'");
     expect(settings).toContain("key: 'SENT_LOOKBACK_DAYS'");
+  });
+
+  it('is documented where it is set, said to be local, for the conversation only, and never sent to the model', () => {
     const config = prose(read('docs/configuration.md'));
     expect(config).toContain('It is used for the conversation only. It is never judged, never sent to the model');
     expect(config).toContain('What was stored before stays, and still shows in its conversations, until retention removes it');
@@ -127,10 +186,11 @@ describe('the owner\'s sent mail', () => {
     expect(prose(read('docs/mcp.md'))).toContain('used for the conversation only, and never judged or sent to the model');
     expect(prose(read('.agents/skills/mailsift/SKILL.md'))).toContain('it is never judged or sent to the model');
     // sentCount counts the window, wherever it is described.
-    expect(prose(read('docs/mcp.md'))).toContain('how many of your own messages it holds in the window (`sentCount`)');
+    expect(prose(read('docs/mcp.md'))).toContain('how many of your messages it holds in that window (`sentCount`)');
     expect(prose(read('.agents/skills/mailsift/SKILL.md'))).toContain('holds within the window it lists (`sentCount`)');
-    // Withheld is told apart from quiet digest mail.
+    // Withheld is told apart from quiet digest mail, and an agent settling a message inside its hold is one way to it.
     expect(prose(read('docs/mcp.md'))).toContain('it is not quiet digest mail');
+    expect(prose(read('docs/mcp.md'))).toContain('or an agent settled it inside its hold');
     expect(prose(read('.agents/skills/mailsift/SKILL.md'))).toContain('`withheld: true` means it was judged worth a notification');
     expect(prose(read('docs/web-view.md'))).toContain('one that would have been notified is not listed in the digest either');
     // The audit still records only that a letter left; the letter is kept for its conversation.
@@ -139,10 +199,10 @@ describe('the owner\'s sent mail', () => {
 });
 
 describe('the whole mailbox', () => {
-  it('does not say live mail never goes to the model, and says Draft with AI sends it when pressed', () => {
+  it('does not say live mail never goes to the model, and says drafting sends it when pressed', () => {
     const web = prose(read('docs/web-view.md'));
     expect(web).not.toContain('nothing of it is stored, judged, sent to the model or put in the queue');
-    expect(web).toContain('nothing of it goes to the model unless you ask, with Draft with AI');
+    expect(web).toContain('nothing of it goes to the model unless you ask, with **Draft it for me**');
     expect(web).toContain('Pressing it is asking for the text of the message being answered to go to the model');
     expect(web).toContain('its text reaches the model then, because you asked, and at no other time');
   });
@@ -159,43 +219,6 @@ describe('the whole mailbox', () => {
     expect(mcp).toContain('A handle can be given wherever a tool takes a `messageId`: `get_mail`');
   });
 
-  it('says what a batch answers while the mailbox is still at it, and what the owner filing a message does to the poll', () => {
-    const web = prose(read('docs/web-view.md'));
-    const mcp = prose(read('docs/mcp.md'));
-    expect(mcp).toContain('or `pending` when the mailbox had not answered for it');
-    expect(mcp).toContain('`alreadyDone` for a `snooze` of one marked done');
-    expect(web).toContain('is written down as filed by you where it lands');
-    expect(mcp).toContain('is written down as filed by the owner where it lands');
-    expect(web).toContain('Undo acts on the batch it undoes and on nothing else');
-  });
-});
-
-describe('the whole mailbox, after a second review', () => {
-  it('says a stored message is found elsewhere only from its own sender, and a look-alike is not taken for it', () => {
-    const web = prose(read('docs/web-view.md'));
-    const mcp = prose(read('docs/mcp.md'));
-    expect(web).toContain('found anywhere else, a message with its Message-ID is it only when it is from the same sender');
-    expect(mcp).toContain('a look-alike with its Message-ID is answered `NOT_FOUND`');
-  });
-
-  it('says how many search connections a mailbox has, and that a slow search is said as slow', () => {
-    const web = prose(read('docs/web-view.md'));
-    const mcp = prose(read('docs/mcp.md'));
-    expect(web).toContain('A mailbox has at most two such connections');
-    expect(web).toContain('is stopped and said to be slow');
-    expect(mcp).toContain('A mailbox has at most two such connections');
-    expect(mcp).toContain('the hint to narrow the search to one folder');
-  });
-
-  it('says Undo undoes all of a batch, and that a reload adds nothing to the history', () => {
-    const web = prose(read('docs/web-view.md'));
-    expect(web).toContain('and on all of it, whatever the page has loaded or left since');
-    expect(web).toContain('A reload, or the installed app coming back, adds nothing to the history.');
-    expect(prose(read('docs/mcp.md'))).toContain('one audit row for every id asked about');
-  });
-});
-
-describe('the whole mailbox, after a third review', () => {
   it('says a listing ties a record only to its first message from its sender, and MCP reads a record as its key finds it', () => {
     const web = prose(read('docs/web-view.md'));
     const mcp = prose(read('docs/mcp.md'));
@@ -205,14 +228,6 @@ describe('the whole mailbox, after a third review', () => {
     expect(mcp).toContain('so a look-alike that borrowed its Message-ID is answered as not found');
   });
 
-  it('says the reader keeps the open message over a reload and never jumps to one nobody chose', () => {
-    const web = prose(read('docs/web-view.md'));
-    expect(web).toContain('the message open in the reader stays open, even when it is no longer on the first page');
-    expect(web).toContain('it never jumps to a message you did not choose');
-  });
-});
-
-describe('the whole mailbox, after a fourth review', () => {
   it('says a listing asks once per page, not where search cannot say, and an action settles it there', () => {
     const web = prose(read('docs/web-view.md'));
     const mcp = prose(read('docs/mcp.md'));
@@ -221,9 +236,35 @@ describe('the whole mailbox, after a fourth review', () => {
     expect(mcp).toContain('QQ\'s search cannot, so it is not asked there');
   });
 
-  it('says a stale message is put down on every path, and a narrow window puts down what it no longer shows', () => {
+  it('says a stored message is found elsewhere only from its own sender, and a look-alike is not taken for it', () => {
     const web = prose(read('docs/web-view.md'));
-    expect(web).toContain('whether on an action, a batch, Reply or Forward, or reading it');
-    expect(web).toContain('so keys act only on what is on show');
+    const mcp = prose(read('docs/mcp.md'));
+    expect(web).toContain('found anywhere else, a message with its Message-ID is it only when it is from the same sender');
+    expect(mcp).toContain('a look-alike with its Message-ID is answered `NOT_FOUND`');
+  });
+
+  it('says how many search connections a mailbox has, and what a slow search is answered', () => {
+    const web = prose(read('docs/web-view.md'));
+    const mcp = prose(read('docs/mcp.md'));
+    expect(web).toContain('A mailbox has at most two such connections');
+    expect(web).toContain('the page says that the mailbox did not answer the search in time');
+    expect(mcp).toContain('A mailbox has at most two such connections');
+    expect(mcp).toContain('the hint to narrow the search to one folder');
+  });
+});
+
+describe('many at once', () => {
+  it('says what a batch answers while the mailbox is still at it, how it is recorded, and what the owner filing a message does to the poll', () => {
+    const web = prose(read('docs/web-view.md'));
+    const mcp = prose(read('docs/mcp.md'));
+    expect(mcp).toContain('or `pending` when the mailbox had not answered for it');
+    expect(mcp).toContain('`alreadyDone` for a `snooze` of one marked done');
+    expect(mcp).toContain('one audit row for every id asked about');
+    expect(web).toContain('are still under way, not failed');
+    expect(web).toContain('is written down as filed by you where it lands');
+    expect(mcp).toContain('is written down as filed by the owner where it lands');
+    // The page offers no Undo for a batch, and the documents do not promise one.
+    expect(web).toContain('There is no Undo for a batch.');
+    expect(web).not.toContain('Undo acts on the batch it undoes');
   });
 });

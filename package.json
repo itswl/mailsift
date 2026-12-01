@@ -7,14 +7,17 @@
     "node": ">=22.5"
   },
   "scripts": {
-    "build": "tsc && node scripts/copy-skills.mjs",
+    "build": "tsc && node scripts/build-web.mjs && node scripts/copy-skills.mjs",
     "start": "node --disable-warning=ExperimentalWarning dist/src/server.js",
     "dev": "tsx src/server.ts",
     "check": "tsx src/main.ts --check",
     "probe": "tsx scripts/probe.ts",
     "oauth": "tsx scripts/oauth-setup.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "build:web": "node scripts/build-web.mjs",
+    "pretest": "node scripts/build-web.mjs",
+    "preview": "tsx scripts/web-preview.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/core": "^2.4.0",
@@ -30,8 +33,11 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
+    "@preact/signals": "^2.11.4",
     "@types/mailparser": "^3.9.0",
     "@types/node": "^26.6.10",
+    "esbuild": "^0.28.2",
+    "preact": "^11.2.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

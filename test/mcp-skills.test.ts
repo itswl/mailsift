@@ -143,7 +143,9 @@ describe('the skill, served', () => {
   it('is spoken of in the instructions only by a server that serves it', async () => {
     const bare = (await connect({}, false)).client.getInstructions() ?? '';
     const served = (await connect()).client.getInstructions() ?? '';
-    expect(bare.endsWith('use the live ones for anything else.')).toBe(true);
+    // The server's own words, to their last: how a message listed live is acted on.
+    expect(bare.startsWith('mailsift decides how much of its owner each message deserves')).toBe(true);
+    expect(bare.endsWith('never its messageId, to act on a listed message.')).toBe(true);
     expect(bare).not.toContain('skill://');
     // The skill's one line, then the server's own words, whole.
     expect(served).toBe(SKILL_INSTRUCTIONS + bare);
@@ -171,7 +173,7 @@ describe('the skill, served', () => {
   });
 
   it('leaves an audit row for each file read, and for nothing else', async () => {
-    const { client, state } = await connect({ client: 'reader' });
+    const { client, state } = await connect({ client: '203.0.113.9' });
     const rows = () => state.listMcpAudit(20);
     expect(rows()).toEqual([]);
     await client.listResources();
@@ -180,12 +182,13 @@ describe('the skill, served', () => {
     await ask(client, 'resources/directory/read', { uri: 'skill://mailsift' });
     expect(rows()).toEqual([]);
     await client.readResource({ uri: SKILL_URI });
+    // Under the name of the agent that read it, which its token gave; the address it called from is not who it is.
     expect(rows()).toEqual([
-      { action: 'resource:skill', client: 'reader', target: SKILL_URI, success: true, createdAt: expect.any(String) },
+      { action: 'resource:skill', client: 'agent:reader', target: SKILL_URI, success: true, createdAt: expect.any(String) },
     ]);
     await client.readResource({ uri: 'skill://mailsift/nope.md' }).catch(() => undefined);
     expect(rows()).toHaveLength(2);
-    expect(rows()[0]).toMatchObject({ action: 'resource:skill', client: 'reader', target: 'skill://mailsift/nope.md', success: false });
+    expect(rows()[0]).toMatchObject({ action: 'resource:skill', client: 'agent:reader', target: 'skill://mailsift/nope.md', success: false });
   });
 
   it('is read all the same when its audit row cannot be written', async () => {
@@ -272,7 +275,7 @@ describe('the skill in what ships', () => {
   it('is put beside the compiled server by the build, where the server looks for it', () => {
     // What `npm run build` runs after tsc.
     const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
-    expect(scripts['build']).toBe('tsc && node scripts/copy-skills.mjs');
+    expect(scripts['build']).toBe('tsc && node scripts/build-web.mjs && node scripts/copy-skills.mjs');
     const dist = mkdtempSync(join(tmpdir(), 'mailsift-dist-'));
     try {
       const skills = join(dist, 'skills');

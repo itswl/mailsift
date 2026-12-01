@@ -29,6 +29,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { loadConfig, type Account } from './config.js';
+import { buildLink } from './links.js';
 import { MailboxUnreachableError } from './imap/connection.js';
 import { outgoingRecord, sentMailEnabled } from './imap/sent.js';
 import {
@@ -45,7 +46,7 @@ import {
   askMail, AssistantError, assistantConfigured, draftReply, type AskAnswer, type DraftInput,
 } from './services/assistant.js';
 import { sendTestPush, vapidKeys } from './services/push-dispatcher.js';
-import { StateStore, type MailRow } from './services/state.js';
+import { NOBODYS, StateStore, type MailRow } from './services/state.js';
 import { isPushEndpoint, type PushSendResult } from './services/webpush.js';
 import {
   addressed, attachmentCharset, attachmentContentType, attachmentFilename, attachmentLimitBytes, describeBytes,
@@ -55,9 +56,11 @@ import {
 import {
   json, rateWindow, readJson, readJsonOrSize, text, textList, timedOut, within, type Session, type TimedOut, type WebResponse,
 } from './web-http.js';
-import type { Language } from './web-strings.js';
+import type { Language } from './lang.js';
 import { getLogger } from './logger.js';
 import { suppressSelfForwards } from './services/triage.js';
+import { htmlToText, secretKindOf, SENSITIVE_WORDS, type SensitiveKind } from './imap/message.js';
+import { parseReadable } from './imap/readable.js';
 
 const log = getLogger('web');
 
@@ -82,7 +85,8 @@ export interface WebBackend {
   draft: (input: DraftInput) => Promise<{ draft: string }>;
   testPush: (store: StateStore, endpoint: string) => Promise<PushSendResult>;
   /** A mailbox's folders, with their counts where the server gives them cheaply. */
-  folders: (account: Account) => Promise<MailboxFolder[]>;
+  /** A mailbox's folders; with `counts: false`, without asking the server how many each holds, which is one request a folder. */
+  folders: (account: Account, options?: { counts?: boolean }) => Promise<MailboxFolder[]>;
   /** One page of a folder, newest first, live. */
   browse: (account: Account, folder: string, options: { before?: string | null; limit?: number; firstOf?: FirstOf }) => Promise<LivePage>;
   /**
@@ -96,7 +100,7 @@ export interface WebBackend {
   /** A search of the mailbox, live. */
   search: (
     account: Account,
-    options: { query: string; folder?: string | null; before?: string | null; limit?: number; signal?: AbortSignal; firstOf?: FirstOf },
+    options: { query: string; folder?: string | null; before?: string | null; limit?: number; signal?: AbortSignal; firstOf?: FirstOf; subjectsOnly?: boolean },
   ) => Promise<SearchPage>;
   /**
    * A database handle for work that outlives its request. The one a request
@@ -131,13 +135,25 @@ export const defaultBackend: WebBackend = {
     }
   },
   openStore: () => new StateStore(),
-  folders: (account) => mailboxFolders(account, { counts: true }),
+  folders: (account, options) => mailboxFolders(account, { counts: options?.counts ?? true }),
   browse: browseFolder,
   search: searchMailbox,
   bulk: applyMailActions,
 };
 
 /** Whether this deployment offers notifications to installed copies of the page. */
+/** A stored row as the owner's lists show it: with its provider, and its link out to the provider's own page. */
+export function withLink(row: MailRow): Record<string, unknown> {
+  let provider = '';
+  try {
+    provider = loadConfig().accounts.find((account) => account.username === row.account)?.provider ?? '';
+  } catch {
+    // No readable configuration: the row without its way out.
+  }
+  // The provider travels with the link so the browser can word it in its own language.
+  return { ...row, provider, link: buildLink(provider, row.account, row.messageId ?? '') };
+}
+
 export function webPushEnabled(): boolean {
   return (process.env.WEB_PUSH_ENABLED ?? 'true').toLowerCase() !== 'false';
 }
@@ -422,7 +438,7 @@ function handleRow(handle: LiveHandle, ref: string, account: Account): MailRow {
     dedupKey: ref, messageId: handle.messageId || null, threadKey: null, account: account.username, accountLabel: account.name,
     subject: null, sender: null, senderName: null, folder: handle.folder, inSpam: false, importance: null, category: null,
     summary: null, reason: null, deadline: null, decidedBy: null, pushed: false, withheld: false, mailDate: null,
-    createdAt: '', handledAt: null, snoozedUntil: null,
+    createdAt: '', handledAt: null, snoozedUntil: null, ...NOBODYS,
   };
 }
 
@@ -531,6 +547,115 @@ export interface ActionContext {
   credential: string;
   /** Set for a caller that is not the page. Its calls are audited under the tool's own name by whoever made them. */
   origin?: 'mcp';
+  /**
+   * Who is acting, as the ledger writes them (`owner`, `agent:<name>`), and
+   * what they said of it. Written on a message that is settled, so the owner
+   * reads who settled it and why. Absent, it is the owner at the page.
+   */
+  actor?: string;
+  note?: string;
+  /** Whether rows are given with their provider and link (see withLink): the owner's view. */
+  links?: boolean;
+  /**
+   * Whether this caller's spam and not-spam votes count toward the sender
+   * rules: the owner's do, an agent's only while its rules grant stands.
+   * Absent, they count.
+   */
+  votes?: boolean;
+  /**
+   * Whether this caller is shown what a message carrying a verification code,
+   * a sign-in link or a credential says, and may quote or forward one: the
+   * owner, and an agent granted codes. Absent, it is.
+   */
+  codes?: boolean;
+}
+
+/**
+ * Whether the message a target names carries a verification code, a sign-in
+ * link or a credential: `secret`, `clear`, `gone` (no longer where it was) or
+ * `unknown` (the mailbox did not say). This decides what a caller who may not
+ * see codes is given of it, and anything but `clear` gives it nothing.
+ *
+ * A stored message filed as such mail is one. Any other is read as the reader
+ * reads it, quoted text included (from the copy kept a few minutes, else the
+ * mailbox): the poller judged a message without what it quotes, and before
+ * credentials were looked for at all.
+ */
+export async function secretVerdict(target: MailTarget, backend: WebBackend): Promise<'secret' | 'clear' | 'gone' | 'unknown'> {
+  if (target.row && (target.row.verificationCode || SENSITIVE_SUBJECTS.has(target.row.subject ?? ''))) return 'secret';
+  try {
+    const live = await within(liveRead(target, backend), LIVE_TIMEOUT_MS);
+    if (timedOut(live)) return 'unknown';
+    if (!live) return 'gone';
+    const r = live.readable;
+    return secretKindOf(r.subject || target.view.subject || '', everythingSaid(r)) ? 'secret' : 'clear';
+  } catch (error) {
+    return error instanceof LiveMailError ? 'gone' : 'unknown';
+  }
+}
+
+/**
+ * All a message read live says, for judging whether it carries a code, a
+ * sign-in link or a credential: its text, what it quotes, and its HTML as
+ * text, which may say what a stub of a plain part does not.
+ */
+export function everythingSaid(r: { text: string; quoted: string; html?: string | null }): string {
+  if (!r.html) return `${r.text}\n${r.quoted}`;
+  // What the links point at, which the text of an HTML part does not show: a sign-in link is often only there.
+  const targets = [...r.html.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)].map((match) => match[1] ?? match[2] ?? match[3] ?? '');
+  return `${r.text}\n${r.quoted}\n${htmlToText(r.html)}\n${targets.join('\n')}`;
+}
+
+/**
+ * Files that are a key by their name alone, whatever bytes they hold: an SSH
+ * key, and the containers of keys that cannot be read as text. A `.pem`, a
+ * `.key` or an `.asc` is judged by what it holds instead (a certificate, a
+ * Keynote file or a PGP signature is no secret; a private key in one is).
+ */
+const KEY_FILE = /(?:^|[\\/])(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^\\/]*\.(?:p12|pfx|ppk|kdbx|jks|keystore|ovpn))$/i;
+/** A message carried as a file, by its type or its name. */
+const MESSAGE_FILE = /^message\/(?:rfc822|global)\b/i;
+
+/**
+ * Whether a file carries a code, a sign-in link or a credential: a key by its
+ * name, a message forwarded as a file by what it says, any other by its first
+ * 256 KiB read as text. Decides what a caller who may not see codes is given.
+ */
+export async function fileCarriesSecret(filename: string, contentType: string, content: Buffer): Promise<boolean> {
+  if (KEY_FILE.test(filename.trim())) return true;
+  if (MESSAGE_FILE.test(contentType) || /\.eml$/i.test(filename.trim())) {
+    const inner = await parseReadable(content);
+    if (secretKindOf(inner.subject ?? '', everythingSaid(inner))) return true;
+  }
+  // Read as text three ways: UTF-8; with the zero bytes of UTF-16 taken out, which leaves its ASCII as it was;
+  // and as GB18030, in which Chinese mail around a code is often written.
+  const head = content.subarray(0, 256 * 1024);
+  const readings = [head.toString('utf8'), head.toString('latin1').replace(/\u0000/g, '')];
+  try { readings.push(new TextDecoder('gb18030').decode(head)); } catch { /* no such decoder here: two readings */ }
+  return readings.some((text) => Boolean(secretKindOf(filename, text)));
+}
+
+/** The subjects a sensitive message is stored under in place of its own (see the watcher). */
+const SENSITIVE_SUBJECTS = new Set(Object.values(SENSITIVE_WORDS).map((words) => words.subject));
+
+/** What each kind of sensitive message carries, as a refusal names it. */
+const SENSITIVE_CARRIES: Record<SensitiveKind, string> = {
+  code: 'a verification code', link: 'a sign-in link', secret: 'a credential',
+};
+
+/**
+ * The refusal of a quote or a forward of a message that carries a code, a
+ * sign-in link or a credential, to a caller who is not shown those: either
+ * would put it in a letter. Undefined for any other message or caller.
+ */
+function notQuoted(ctx: ActionContext, subject: string, r: { text: string; quoted: string; html?: string | null }): WebResponse | undefined {
+  if (ctx.codes !== false) return undefined;
+  const kind = secretKindOf(subject, everythingSaid(r));
+  if (!kind) return undefined;
+  return json(403, {
+    error: `this message carries ${SENSITIVE_CARRIES[kind]}, which this caller is not shown, so it is neither quoted nor forwarded`,
+    code: 'sensitive', kind,
+  });
 }
 
 const LIVE_TIMEOUT_MS = 25_000;
@@ -634,6 +759,10 @@ export function quietly(what: string, work: () => void): void {
   }
 }
 
+/** Who is acting, for the row a message is settled on: the owner at the page, unless the context names an agent. */
+export const whoOf = (ctx: ActionContext): { actor: string; note?: string; votes?: boolean } =>
+  ({ actor: ctx.actor ?? 'owner', ...(ctx.note ? { note: ctx.note } : {}), ...(ctx.votes === false ? { votes: false } : {}) });
+
 export const readOnly = (): WebResponse =>
   json(403, { error: 'this session is read-only; sign in with the write token to act on mail', code: 'readOnly' });
 
@@ -692,11 +821,18 @@ const PAGE_ACTIONS = new Set<WebMailAction>(MAIL_ACTIONS);
 export async function asWriteSession<T>(
   client: string, backend: Partial<WebBackend> | undefined, run: (ctx: ActionContext, life: Life) => Promise<T>,
   lang: Language = 'en',
+  who?: { actor: string; note?: string | undefined; owner?: boolean | undefined; votes?: boolean | undefined; codes?: boolean | undefined },
 ): Promise<T> {
   const life: Life = { over: false };
   const ctx: ActionContext = {
     session: 'write', backend: { ...defaultBackend, ...(backend ?? {}) }, lang, client,
-    decorate: (row) => ({ ...row }), mayMark: true, credential: '', origin: 'mcp',
+    // The owner is shown each message with its provider and its way out to the provider's own page.
+    decorate: who?.owner ? withLink : (row) => ({ ...row }), mayMark: true, credential: who?.owner ? 'owner' : '', origin: 'mcp',
+    ...(who?.owner ? { links: true } : {}),
+    ...(who ? {
+      actor: who.actor, ...(who.note ? { note: who.note } : {}),
+      ...(who.votes === false ? { votes: false } : {}), ...(who.codes === false ? { codes: false } : {}),
+    } : {}),
   };
   try {
     return await run(ctx, life);
@@ -721,7 +857,7 @@ export async function markHandled(
   if ('refused' in stored) return stored.refused;
   const key = stored.key;
   const handled = body?.['handled'] !== false;
-  const row = store.setHandled(key, handled);
+  const row = store.setHandled(key, handled, false, whoOf(ctx));
   if (!row) return json(404, { error: 'not found', code: 'notFound' });
   if (ctx.origin !== 'mcp') store.recordMcpAudit(handled ? 'web:handled' : 'web:unhandled', ctx.client, true, row.dedupKey);
   // "Done" here should mean done there too: where the session may write, the
@@ -872,7 +1008,7 @@ export async function actOnMail(
       return json(404, { error: 'message not found in the mailbox', code: 'actionNotFound' });
     }
     const before = action === 'spam' ? db.feedbackRuleHints(2) : undefined;
-    const kept = keepBooks(db, target, action, result, audit);
+    const kept = keepBooks(db, target, action, result, audit, whoOf(ctx));
     // A vote that made a rule is said, as the judgement line says it: it changes how the sender's mail is judged.
     const muted = before ? newlyMuted(before, db.feedbackRuleHints(2)) : [];
     return json(200, {
@@ -935,6 +1071,7 @@ export function mailAudit(target: MailTarget, action: WebMailAction, client: str
  */
 export function keepBooks(
   db: StateStore, target: MailTarget, action: WebMailAction, result: WebMailActionResult, audit: ReturnType<typeof mailAudit>,
+  who: { actor?: string | undefined; note?: string | undefined; votes?: boolean | undefined } = {},
 ): { after?: MailRow; moved?: { folder: string; handle?: string } } {
   db.recordMailAction({
     ...audit, success: true, sourceFolder: result.sourceFolder,
@@ -960,13 +1097,13 @@ export function keepBooks(
   // Filing a message away is dealing with it, and so is putting it in the bin by the bin's name, or in spam.
   if (row && (action === 'archive' || action === 'trash' || action === 'spam' || result.destinationIsTrash)) {
     // Done because it was put in spam is remembered as that: taken out of spam again, it is open again.
-    db.setHandled(row.dedupKey, true, action === 'spam');
+    db.setHandled(row.dedupKey, true, action === 'spam', who);
   }
   if (row && action === 'not_spam') db.undoSpamDone(row.dedupKey);
   // Once per message: pressed again on a message already in spam, it is not a second vote against its sender.
   if (row && (action === 'spam' || action === 'not_spam') && !result.already) {
     // Against this record, by its key: its Message-ID alone could name another one.
-    db.recordFeedback(row.messageId ?? row.dedupKey, action, '', row.dedupKey);
+    db.recordFeedback(row.messageId ?? row.dedupKey, action, '', row.dedupKey, who.votes !== false);
   }
   // A message mailsift never stored, moved by the owner: where it lands it is not new mail to judge. Nor is a
   // stored one without a Message-ID, which the poller would know there by another made-up id (its new UID's).
@@ -1140,6 +1277,8 @@ export async function replyDraft(
   if ('refused' in read) return read.refused;
   const live = read.live;
   const r = live.readable;
+  const withheld = notQuoted(ctx, r.subject || row.subject || '', r);
+  if (withheld) return withheld;
   const self = configuredAccounts().map((candidate) => candidate.username);
   const envelope = replyEnvelope(
     {
@@ -1229,6 +1368,8 @@ export async function forwardDraft(
   if ('refused' in read) return read.refused;
   const live = read.live;
   const r = live.readable;
+  const withheld = notQuoted(ctx, r.subject || row.subject || '', r);
+  if (withheld) return withheld;
   const lang: Language = asked.language === 'en' || asked.language === 'zh-CN' ? asked.language : ctx.lang;
   const envelope = forwardEnvelope({
     from: r.from, to: r.to, cc: r.cc, subject: r.subject || row.subject || '', date: r.date ?? row.mailDate,
@@ -1689,6 +1830,18 @@ export async function sendMessage(
         if (sendId) sendJobs.delete(sendId);
         return gathered.refused;
       }
+      // A file that is a key, or carries a code, goes on only from a caller who may see such things.
+      if (ctx.codes === false) {
+        for (const file of gathered.files) {
+          if (await fileCarriesSecret(file.filename, file.contentType, file.content)) {
+            if (sendId) sendJobs.delete(sendId);
+            return json(403, {
+              error: `the file ${file.filename} is a key, or carries a verification code, a sign-in link or a credential, which this caller is not shown, so it is not forwarded`,
+              code: 'sensitive',
+            });
+          }
+        }
+      }
       mail.attachments = [...(mail.attachments ?? []), ...gathered.files];
       pace.until = Date.now() + SEND_TIMEOUT_MS + travel(mail.attachments);
     }
@@ -1740,8 +1893,8 @@ export async function sendMessage(
     // dealtWith). Only an answer is flagged answered in the mailbox: a forward is not one.
     let attention: number | undefined;
     quietly('An answered or forwarded message', () => record(ctx, store, life, (db) => {
-      if (original?.row) db.setHandled(original.row.dedupKey, true);
-      if (forwarded?.row && dealtWith) db.setHandled(forwarded.row.dedupKey, true);
+      if (original?.row) db.setHandled(original.row.dedupKey, true, false, whoOf(ctx));
+      if (forwarded?.row && dealtWith) db.setHandled(forwarded.row.dedupKey, true, false, whoOf(ctx));
       attention = db.attentionCount();
     }));
     if (original) {
@@ -1869,7 +2022,7 @@ function requestOrigin(req: IncomingMessage): string | undefined {
 }
 
 /** A name for a device that is safe to hand to the page: not the endpoint, which is where pushes go. */
-const deviceId = (endpoint: string): string => createHash('sha256').update(endpoint, 'utf8').digest('hex').slice(0, 16);
+export const deviceId = (endpoint: string): string => createHash('sha256').update(endpoint, 'utf8').digest('hex').slice(0, 16);
 
 /**
  * The page's notification routes: which devices are told about mail by push,

@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 /**
- * Serve the browser view over fixture data, for working on its design.
+ * Serve the page over fixture data, for working on its design.
  *
  * No mailbox and no LLM are involved: a throwaway state database is seeded
- * with a week of plausible triage results, and the same routeWeb the service
- * uses answers on a local port. It reads nothing from data/ or .env and
- * writes only to the system temp directory.
+ * with a week of plausible triage results, and the same server the service
+ * runs answers on a local port: the page, the API under /v1 and MCP at /mcp.
+ * It reads nothing from data/ and writes only to the system temp directory.
+ * The page itself is rebuilt from web/ as its files change.
  *
- * Run with: npx tsx scripts/web-preview.ts [--port 8499] [--token secret]
+ * Run with: npx tsx scripts/web-preview.ts [--port 8499]
+ *
+ * There is no password here: whoever opens the page at a localhost address
+ * is the owner. Two agents are at work, with tokens printed at start, so
+ * that everything about agents has something to show: mail inside its hold,
+ * a message one of them took, one handed over with its reason, letters that
+ * wait for the owner's word, and a day of what they did. --no-agents leaves
+ * them out, to see the page as it is before the first agent is made.
  *
  * The refresh button is wired to a pretend poll that files one more message,
  * a verification code, so that path can be exercised without IMAP. A digest
@@ -17,9 +25,7 @@
  * Everything the page can do is stood in for, so it can all be tried: opening
  * a message reads a made-up body (one of them hostile, to see the reader hold),
  * actions move rows between pretend folders, "send" goes nowhere and says so
- * on the console, and the assistant answers from a script. --write-token is
- * the token that signs in with the right to act (default "write"); with
- * --token set, signing in with that one gives the read-only page. --arrive N
+ * on the console, and the assistant answers from a script. --arrive N
  * files a new message every N seconds, to watch the live line work. Two
  * messages are put off, one until tomorrow and one whose time has come, and
  * a reminder set from the page comes back on its minute, as in the service.
@@ -29,7 +35,8 @@
  * QQ's limited one), and actions that move messages between its folders.
  */
 import { mkdtempSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -39,11 +46,18 @@ import type { LiveMessage } from '../src/imap/client.js';
 import type { AttachmentManifest } from '../src/imap/message.js';
 import type { ReadableMessage } from '../src/imap/readable.js';
 import { markDigestSent, type DigestItem } from '../src/services/digest.js';
-import { PushDispatcher, type PushNotice } from '../src/services/push-dispatcher.js';
+import type { PushNotice } from '../src/services/push-dispatcher.js';
 import { StateStore, type MailRecord } from '../src/services/state.js';
 import { HEARTBEAT_KEY, type PollStats } from '../src/services/watcher.js';
-import { routeWeb, type WebBackend } from '../src/web.js';
-import { configuredAccounts, requestTimeoutMs } from '../src/web-actions.js';
+import { record } from '../src/agents/ledger.js';
+import { agentPrincipal } from '../src/agents/principal.js';
+import { fileProposal } from '../src/agents/proposals.js';
+import { getAgent, makeAgent, sawAgent, workedAgent } from '../src/agents/registry.js';
+import { handToOwner, takeMail } from '../src/agents/work.js';
+import { startHttp } from '../src/listen.js';
+import { setServerMode } from '../src/services/runtime-control.js';
+import { forgetBundle } from '../src/site.js';
+import { configuredAccounts, type WebBackend } from '../src/web-actions.js';
 import { PreviewMailbox } from './preview-mailbox.js';
 
 // The config reader wants mailboxes before it answers. These are fixtures: the
@@ -62,15 +76,12 @@ process.env.MAILSIFT_VERSION ??= '0.0.0-preview';
 const { values } = parseArgs({
   options: {
     port: { type: 'string', default: '8499' },
-    token: { type: 'string', default: '' },
     failing: { type: 'boolean', default: false },
-    'write-token': { type: 'string', default: 'write' },
+    'no-agents': { type: 'boolean', default: false },
     arrive: { type: 'string', default: '0' },
   },
 });
 const port = Number(values.port);
-const token = values.token ?? '';
-const writeToken = values['write-token'] ?? '';
 
 const QQ = { account: 'me@qq.com', accountLabel: 'personal-qq' };
 const GMAIL = { account: 'me@gmail.com', accountLabel: 'work-gmail' };
@@ -282,6 +293,8 @@ const dir = mkdtempSync(join(tmpdir(), 'mailsift-preview-'));
 const dbPath = join(dir, 'preview.db');
 // The live line opens its own handle on the configured database: point it here.
 process.env.STATE_DB_PATH = dbPath;
+// The settings, when the page saves one, are kept beside it and nowhere near data/.
+process.env.MAILSIFT_KEY_FILE = join(dir, 'preview.key');
 
 function seed(): void {
   const store = new StateStore(dbPath);
@@ -386,18 +399,6 @@ FIXTURES.forEach((fixture, index) => {
 });
 mailbox.fillOlder();
 
-// The minute on which what was put off comes back, as the service keeps it.
-// No notification leaves: a device that subscribes here is told on the
-// console instead, in the words its phone would show.
-const dispatcher = new PushDispatcher({
-  send: async (target, notice) => {
-    const said = notice as PushNotice;
-    console.log(`[push] would tell ${target.endpoint.slice(0, 48)}…: ${said.title} — ${said.body}`);
-    return 'sent';
-  },
-});
-dispatcher.start();
-
 let refreshes = 0;
 /** The pretend poll: one new verification code each time, after a believable pause. */
 async function pretendPoll(): Promise<PollStats> {
@@ -414,7 +415,7 @@ async function pretendPoll(): Promise<PollStats> {
   });
   // A real poll ends by writing the heartbeat; the status line reads it.
   store.setMeta(HEARTBEAT_KEY, new Date().toISOString());
-  return { accountsOk: 2, accountsFailed: 0, fetched: 1, fresh: 1, pushed: 1, queued: 0, spamRescued: 0, failures: [] };
+  return { accountsOk: 2, accountsFailed: 0, fetched: 1, fresh: 1, pushed: 1, queued: 0, spamRescued: 0, held: 0, failures: [] };
 }
 
 // ---- Stand-ins for the mailbox, the mail server and the model ----
@@ -643,42 +644,84 @@ if (Number.isFinite(arriveEvery) && arriveEvery > 0) {
   }, arriveEvery * 1000).unref();
 }
 
-const server = createServer((req, res) => {
-  void (async () => {
-    try {
-      const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-      const answer = await routeWeb(req, url, token, store, 'preview', { onRefresh: pretendPoll, writeToken, backend });
-      const headers: Record<string, string> = { 'content-type': answer.contentType };
-      if (answer.cookie) headers['set-cookie'] = answer.cookie;
-      if (answer.cacheControl) headers['cache-control'] = answer.cacheControl;
-      Object.assign(headers, answer.headers);
-      // A sign-in goes back where it was asked for; anything else that moves on goes to the page.
-      if (answer.status === 303) headers['location'] ??= '/';
-      if (answer.stream) {
-        res.writeHead(answer.status, headers);
-        res.flushHeaders();
-        answer.stream({
-          write: (chunk) => {
-            if (res.writableEnded || res.destroyed) throw new Error('stream closed');
-            res.write(chunk);
-          },
-          onClose: (listener) => { res.once('close', listener); },
-          close: () => { if (!res.writableEnded) res.end(); },
-        });
-        return;
-      }
-      res.writeHead(answer.status, headers).end(answer.body);
-    } catch (error) {
-      console.error('preview request failed:', error);
-      if (!res.headersSent) res.writeHead(500).end();
-    }
-  })();
-});
+// ---- Agents at work, so that everything about them has something to show ----
 
-// As the real server: a large letter over a slow link is given time to arrive.
-server.requestTimeout = requestTimeoutMs();
+const tokens: string[] = [];
+if (!values['no-agents']) {
+  const hermes = makeAgent(store, { name: 'hermes', role: 'assistant', note: 'Works the queue; asks before it sends.' });
+  const scout = makeAgent(store, { name: 'scout', role: 'apprentice', note: 'On trial: files newsletters.' });
+  tokens.push(`hermes  ${hermes.token}`, `scout   ${scout.token}`);
+  sawAgent(store, getAgent(store, 'hermes')!);
+  workedAgent(store, 'hermes');
+  const asHermes = agentPrincipal('hermes', hermes.agent.grants, 'mcp');
+  const asScout = agentPrincipal('scout', scout.agent.grants, 'mcp');
+  const queue = store.attention(20);
+  const [first, second, third, fourth] = queue;
+  // One it handed over, with what it found and what the owner has to do.
+  if (first) handToOwner(store, first.dedupKey, asHermes, 'The contract changes the notice period to 90 days. That is yours to agree to; sign by Friday if you do.', false);
+  // One it took and is looking into.
+  if (second) takeMail(store, second.dedupKey, asHermes, 'Checking the invoice against last month’s order.');
+  // One inside its hold: the owner is told in two minutes unless an agent gets there first.
+  if (third) {
+    store.sql.prepare('UPDATE seen SET pushed = 0 WHERE dedup_key = ?').run(third.dedupKey);
+    store.holdNotification(third.dedupKey, new Date(Date.now() + 110_000).toISOString());
+  }
+  // A letter that waits for the owner's word, and a batch of filing from the apprentice.
+  if (fourth) {
+    fileProposal(store, {
+      agent: 'hermes', op: 'send_mail', key: fourth.dedupKey, account: fourth.account, title: 'send a reply',
+      reason: 'They asked for a yes or no by tomorrow, and your calendar is free that evening.',
+      args: {
+        replyTo: fourth.dedupKey, text: 'Hi,\n\nThursday at seven works for me. See you there.\n\nBest,\nMe',
+        replyAll: false, quote: true, includeAttachments: true, signature: true, language: 'en', bcc: [], attachments: [],
+      },
+    });
+    record(store, { actor: asHermes.actor, op: 'send_mail', outcome: 'asked', key: fourth.dedupKey, account: fourth.account, reason: 'They asked for a yes or no by tomorrow.', via: 'mcp', proposalId: 1 });
+  }
+  const quiet = store.queryMail({ sinceHours: 24 * 7, importance: 'info', limit: 6 });
+  if (quiet.length >= 3) {
+    fileProposal(store, {
+      agent: 'scout', op: 'manage_mail', title: `archive ${quiet.length} messages`, reason: 'Newsletters and receipts older than a day; nothing in them asks for anything.',
+      args: { messageIds: quiet.map((row) => row.dedupKey), action: 'archive' },
+    });
+    record(store, { actor: asScout.actor, op: 'manage_mail', outcome: 'asked', target: `${quiet.length} messages`, reason: 'Newsletters and receipts older than a day.', via: 'mcp', proposalId: 2, detail: { action: 'archive', messages: quiet.length } });
+  }
+  // A day of what they did, for the timeline.
+  const settled = store.queryMail({ sinceHours: 24 * 2, importance: 'warning', limit: 12 }).filter((row) => !row.handledAt && !queue.slice(0, 4).some((taken) => taken.dedupKey === row.dedupKey)).slice(0, 2);
+  for (const row of settled) {
+    store.setHandled(row.dedupKey, true, false, { actor: asHermes.actor, note: 'A delivery notice for a parcel that has already arrived.' });
+    record(store, { actor: asHermes.actor, op: 'mark_handled', outcome: 'done', key: row.dedupKey, account: row.account, reason: 'A delivery notice for a parcel that has already arrived.', via: 'mcp', detail: { handled: true } });
+  }
+  record(store, { actor: 'owner', op: 'set_grants', outcome: 'done', target: 'scout', via: 'page', detail: { moved: { organize: 'off → ask' } } });
+  record(store, { actor: asScout.actor, op: 'send_mail', outcome: 'refused', target: 'a new message', via: 'mcp', detail: { kind: 'new' } });
+}
 
-server.listen(port, '127.0.0.1', () => {
-  console.log(`mailsift web preview: http://127.0.0.1:${port}/` + (token ? ` (token: ${token})` : '')
-    + (writeToken ? `\nsign in at /signin with "${writeToken}" to act on mail` : '') + `\nfixtures: ${dbPath}`);
+// ---- The page, rebuilt as its files change ----
+
+const esbuild = await import('esbuild');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const building = await esbuild.context({
+  entryPoints: { app: join(root, 'web', 'main.tsx') },
+  outdir: join(root, 'dist', 'web'),
+  bundle: true, format: 'esm', target: ['es2022', 'safari16', 'chrome110', 'firefox115'],
+  jsx: 'automatic', jsxImportSource: 'preact', legalComments: 'none', logLevel: 'warning', loader: { '.css': 'css' },
+  // The server reads the built files once; told here to read them again.
+  plugins: [{ name: 'reread', setup: (build) => { build.onEnd(() => forgetBundle()); } }],
 });
+await building.rebuild();
+await building.watch();
+
+// As the service once setup is finished and mail is being checked.
+setServerMode('running');
+await startHttp({
+  port, host: '127.0.0.1', onRefresh: pretendPoll, backend,
+  // No notification leaves: a device that subscribes here is told on the console instead, in the words its phone would show.
+  pushSend: async (target, notice) => {
+    const said = notice as PushNotice;
+    console.log(`[push] would tell ${target.endpoint.slice(0, 48)}…: ${said.title} — ${said.body}`);
+    return 'sent';
+  },
+});
+console.log(`mailsift preview: http://127.0.0.1:${port}/  (no password: this address is the owner's)`
+  + (tokens.length ? `\nagents, each with its token for /mcp and /v1:\n  ${tokens.join('\n  ')}` : '')
+  + `\nfixtures: ${dbPath}`);

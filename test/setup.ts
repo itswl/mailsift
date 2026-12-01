@@ -22,6 +22,8 @@ const MANAGED = [
   'MAILSIFT_VERSION', 'TRUSTED_PROXY', 'WEB_UI_ENABLED', 'HEARTBEAT_PING_URL',
   'WEB_PUSH_ENABLED', 'WEB_PUSH_SUBJECT', 'WEB_PUSH_ALLOWED_HOSTS', 'SMTP_ENABLED', 'SMTP_ATTACHMENT_MAX_BYTES',
   'WEB_ASSISTANT_DAILY_LIMIT', 'MCP_ALLOWED_HOSTS', 'SENT_MAIL_ENABLED', 'SENT_LOOKBACK_DAYS', 'WEB_COOKIE_SECURE',
+  // The agents: the hold, how long a taking lasts, what the owner wrote for them; and the command line's own two.
+  'AGENT_HOLD_SECONDS', 'AGENT_TAKEN_MINUTES', 'AGENT_INSTRUCTIONS', 'MAILSIFT_TOKEN', 'MAILSIFT_URL',
 ];
 
 /** Start every test with a clean environment to avoid cross-test contamination. */

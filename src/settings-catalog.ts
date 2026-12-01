@@ -7,11 +7,11 @@
  * values reach it unchanged (see services/settings-store.ts). A key that is not
  * listed here cannot be saved.
  */
-import type { Language } from './web-strings.js';
+import type { Language } from './lang.js';
 
 export type FieldType = 'text' | 'secret' | 'number' | 'boolean' | 'textarea' | 'select' | 'url' | 'list';
 
-export type SectionId = 'ai' | 'decider' | 'notifications' | 'triage' | 'schedule' | 'privacy' | 'sending' | 'oauth' | 'access' | 'advanced';
+export type SectionId = 'agents' | 'ai' | 'decider' | 'notifications' | 'triage' | 'schedule' | 'privacy' | 'sending' | 'oauth' | 'access' | 'advanced';
 
 type Words = { en: string; zh: string };
 
@@ -33,6 +33,11 @@ export interface SettingField {
   maxLength?: number;
   /** A secret that is a URL: validated as one, but never shown back. */
   url?: boolean;
+  /**
+   * Read where it is used, each time: a change holds from the next message,
+   * without the restart most settings take effect through.
+   */
+  live?: boolean;
 }
 
 const w = (en: string, zh: string): Words => ({ en, zh });
@@ -130,7 +135,7 @@ export const SETTING_FIELDS: SettingField[] = [
   {
     key: 'WEB_PUSH_ENABLED', section: 'notifications', type: 'boolean', defaultValue: 'true',
     label: w('Browser notifications', '浏览器通知'),
-    help: w('Each browser turns them on with the bell in the mail view. Needs HTTPS, or the page opened at localhost.', '在邮件页面点铃铛按浏览器开启；需要 HTTPS，或通过 localhost 打开页面。'),
+    help: w('Each device turns them on under Settings → This device, which lists every device told. Needs HTTPS, or the page opened at localhost.', '每台设备在“设置 → 本机”里开启，那里也列出所有接收通知的设备；需要 HTTPS，或通过 localhost 打开页面。'),
   },
   {
     key: 'HEARTBEAT_PING_URL', section: 'notifications', type: 'secret', url: true,
@@ -228,8 +233,42 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: 'OUTLOOK_CLIENT_SECRET', section: 'oauth', type: 'secret', label: w('Microsoft client secret', 'Microsoft Client Secret'), help: w('Leave empty for a public client.', '公共客户端留空。') },
   { key: 'OUTLOOK_TENANT', section: 'oauth', type: 'text', defaultValue: 'common', maxLength: 100, label: w('Microsoft tenant', 'Microsoft 租户'), help: w('common for personal accounts, or your organisation\'s tenant ID.', '个人账户填 common，组织账户可填租户 ID。') },
 
+  // ---- Agents ----
+  {
+    key: 'AGENT_INSTRUCTIONS', section: 'agents', type: 'textarea', maxLength: 4000, live: true,
+    label: w('Instructions for agents', '给智能体的指示'),
+    help: w(
+      'What you want of the agents that work this mailbox, in your own words: what to settle by themselves, what to hand to you, what never to touch. Every agent reads it before it starts (whoami).',
+      '用你自己的话告诉处理这个邮箱的智能体：哪些可以自己处理完、哪些要转交给你、哪些永远不要动。每个智能体开工前都会读到（whoami）。',
+    ),
+    placeholder: 'Archive receipts and newsletters. Hand me anything from my landlord or the bank. Never answer recruiters.',
+  },
+  {
+    key: 'AGENT_HOLD_SECONDS', section: 'agents', type: 'number', defaultValue: '120', min: 0, max: 900, live: true,
+    label: w('First look (seconds)', '先看时间（秒）'),
+    help: w(
+      'How long agents have with mail that matters before you are told of it. Nothing is held unless an agent that may take mail is listening, and a verification code is never held. 0 tells you at once.',
+      '重要邮件通知你之前，留给智能体的时间。只有可接手邮件的智能体在线时才会等待；验证码从不等待。填 0 则立即通知。',
+    ),
+  },
+  {
+    key: 'AGENT_TAKEN_MINUTES', section: 'agents', type: 'number', defaultValue: '30', min: 5, max: 240, live: true,
+    label: w('An agent may keep a message for (minutes)', '智能体接手后最长保留（分钟）'),
+    help: w(
+      'A message an agent took and has not settled or handed over by then is given back, and you are told.',
+      '到时仍未处理完或转交的邮件会被收回，并通知你。',
+    ),
+  },
+
   // ---- Access ----
-  { key: 'MCP_RATE_LIMIT_PER_MINUTE', section: 'access', type: 'number', defaultValue: '120', min: 1, max: 10000, advanced: true, label: w('MCP requests per client per minute', '每个 MCP 客户端每分钟请求上限') },
+  {
+    key: 'MCP_RATE_LIMIT_PER_MINUTE', section: 'access', type: 'number', defaultValue: '120', min: 1, max: 10000, advanced: true,
+    label: w('Requests per agent per minute', '每个智能体每分钟请求上限'),
+    help: w(
+      'Counted for each agent by its token, wherever it calls from. One address gets ten times this over all its agents, and the page as much again.',
+      '按令牌对每个智能体分别计数，不论从哪里调用。同一地址上的所有智能体合计为此值的十倍，页面另有同样的额度。',
+    ),
+  },
   {
     key: 'TRUSTED_PROXY', section: 'access', type: 'boolean', defaultValue: 'false', advanced: true,
     label: w('Trust the proxy\'s client address', '信任反向代理传来的客户端地址'),
@@ -253,6 +292,7 @@ export const SETTING_FIELDS: SettingField[] = [
 ];
 
 export const SECTION_TITLES: Record<SectionId, Words> = {
+  agents: w('Agents', '智能体'),
   ai: w('AI model', 'AI 模型'),
   decider: w('Two-stage decision model', '两阶段判断模型'),
   notifications: w('Notifications', '通知'),
@@ -267,21 +307,53 @@ export const SECTION_TITLES: Record<SectionId, Words> = {
 
 export const FIELD_BY_KEY = new Map(SETTING_FIELDS.map((field) => [field.key, field]));
 
+/**
+ * Sections an agent granted the settings reads and does not change: how agents
+ * are held, who reaches mailsift, as whom it signs in to providers, and how
+ * and where the owner is told (every output, its secrets, push, dry run).
+ */
+const OWNER_SECTIONS = new Set<SectionId>(['agents', 'access', 'oauth', 'notifications']);
+/**
+ * Settings outside those an agent does not change either: where mailsift
+ * sends what it holds (the models' endpoints with their keys, the metrics), the switches that keep codes and identifiers from the model, when
+ * the owner is told (the push level, the digest and the clock it keeps, the
+ * alerts that something is failing), the switch that lets mail be sent at
+ * all, and how long the record of what was done is kept.
+ */
+const OWNER_KEYS = new Set([
+  'LLM_BASE_URL', 'LLM_API_KEY', 'DECIDER_BASE_URL', 'DECIDER_API_TOKEN',
+  'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT',
+  'LLM_SKIP_SENSITIVE', 'SENSITIVE_SECRET_MAIL', 'LLM_REDACT_PII',
+  'PUSH_MIN_IMPORTANCE', 'DIGEST_ENABLED', 'DIGEST_HOUR', 'DIGEST_MIN_IMPORTANCE', 'TZ',
+  'ACCOUNT_ALERT_AFTER_FAILURES', 'ACCOUNT_ALERT_COOLDOWN_SECONDS', 'LLM_ALERT_AFTER_FAILURES',
+  'SMTP_ENABLED', 'STATE_RETENTION_DAYS',
+]);
+
+/**
+ * Whether a setting is the owner's to change, at the page, and no agent's
+ * whatever it is granted: an agent with the settings grant could otherwise
+ * loosen its own leash, or send a stored secret, or the mail and the codes
+ * the notifications carry, somewhere of its choosing.
+ */
+export function ownerOnlySetting(key: string): boolean {
+  const field = FIELD_BY_KEY.get(key);
+  return Boolean(field && (OWNER_SECTIONS.has(field.section) || OWNER_KEYS.has(field.key)));
+}
+
 /** Settings whose values are never sent back to the page. */
 export const SECRET_KEYS = new Set(SETTING_FIELDS.filter((field) => field.type === 'secret').map((field) => field.key));
 
 /**
- * The API credentials; managed with their own controls, never through the
- * field list. Each goes further than the one before it: the write token can
- * do what the read token can, and the admin token what the write token can.
- * The admin token is never made on its own: it exists only once an
- * administrator asks for it (see /api/admin/tokens/rotate).
+ * The three API tokens of 0.3 (read, write, admin). They are no longer
+ * settings: each is carried over once as an agent of its own (see
+ * agents/registry.ts, adoptLegacyTokens). Named here so that a database from
+ * 0.3 still hands them to the process, which is how they are carried over,
+ * and kept, so that a server rolled back to 0.3 still has them.
  */
 export const ACCESS_TOKEN_KEYS = ['MCP_TOKEN', 'MCP_WRITE_TOKEN', 'MCP_ADMIN_TOKEN'] as const;
 
-/** The setting keys of the three tokens, by the name the rotate route takes. */
-export const TOKEN_KIND_KEYS = { read: 'MCP_TOKEN', write: 'MCP_WRITE_TOKEN', admin: 'MCP_ADMIN_TOKEN' } as const;
-export type TokenKind = keyof typeof TOKEN_KIND_KEYS;
+/** The settings read where they are used, which need no restart to take effect. */
+export const LIVE_KEYS = new Set(SETTING_FIELDS.filter((field) => field.live).map((field) => field.key));
 
 /**
  * The four settings that say what mail is judged by rule, as the only ones

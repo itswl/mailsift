@@ -1,18 +1,20 @@
 /**
- * The settings pages and the API behind them.
+ * The settings: what is stored, how it is checked and saved, and how a
+ * mailbox signs in. This is the action layer behind the settings operations
+ * (get_settings, update_settings, manage_mailbox and the two tests), which
+ * call it through callAdmin: each check and each save has the one
+ * implementation, whoever asks.
  *
- * Everything here needs an administrator session (a browser signed in with the
- * administrator password), except claiming the server with the one-time setup
- * code and the OAuth provider's redirect, which carries its own single-use
- * state. Two more callers reach the API, never the pages, and only through
- * callAdmin: a caller holding the admin token, who may do everything an
- * administrator may except claim the server, and a caller holding the write
- * token, who may save the triage rules (TRIAGE_RULE_KEYS) and nothing else.
- * The read token reaches nothing here.
+ * Who may ask is the gate's to decide before anything here runs: the owner,
+ * or an agent granted `settings`; an agent granted only `rules` is let
+ * through to the triage rules (TRIAGE_RULE_KEYS) and nothing else. Three
+ * things are reached directly, by a request and never by an operation, since
+ * they make or change the owner's own session: claiming the server with the
+ * one-time setup code, changing the password, and ending other sessions. So
+ * is the OAuth provider's redirect, which carries its own single-use state.
  *
- * Secrets go one way. The page can set or clear one, and is told whether one
- * is set, never what it is. The single exception is a newly generated MCP
- * token, shown once in the answer that created it.
+ * Secrets go one way. A caller can set or clear one, and is told whether one
+ * is set, never what it is.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
@@ -26,10 +28,9 @@ import { imapErrorText } from './imap/connection.js';
 import { getLogger } from './logger.js';
 import { scopeAllowsSending } from './smtp.js';
 import {
-  checkField, crossFieldProblems, FIELD_BY_KEY, SECRET_KEYS, SETTING_FIELDS, TOKEN_KIND_KEYS, words,
-  type FieldProblem, type TokenKind,
+  checkField, crossFieldProblems, FIELD_BY_KEY, ownerOnlySetting, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, TRIAGE_RULE_KEYS, words,
+  type FieldProblem,
 } from './settings-catalog.js';
-import { renderClaimPage, renderSettingsPage, SETTINGS_PAGE_IDS } from './settings-page.js';
 import { sendTestNotification } from './services/sink.js';
 import { resolveLlmBaseUrl } from './services/triage.js';
 import { aiGatewayHeaders, askDecision, DECIDER_QUESTIONS } from './services/decider.js';
@@ -38,16 +39,16 @@ import {
   bootId, restartState, requestRestart, serverMode, supervised, type RestartOutcome,
 } from './services/runtime-control.js';
 import {
-  applySettings, differsFromBoot, effectiveValue, isOAuthProvider, mailboxReadiness,
+  applyLiveSettings, applySettings, differsFromBoot, effectiveValue, isOAuthProvider, mailboxReadiness,
 } from './services/settings-runtime.js';
 import {
   ADMIN_PASSWORD_MIN, adminPasswordSet, adminSessionValid, changeAdminPassword, claimAdmin, endOtherAdminSessions,
-  newAccessToken, newMailboxId, passwordProblem, readSettings, savePendingSignIn, startAdminSession, takePendingSignIn, updateSettings,
+  newMailboxId, passwordProblem, readSettings, savePendingSignIn, startAdminSession, takePendingSignIn, updateSettings,
   type MailboxSettings, type PendingSignIn, type SettingsDocument,
 } from './services/settings-store.js';
 import { hostPort, requestChannel } from './web-access.js';
 import { json, rateWindow, readCookie, readJson, type WebResponse } from './web-http.js';
-import type { Language } from './web-strings.js';
+import type { Language } from './lang.js';
 
 const log = getLogger('settings');
 
@@ -70,6 +71,12 @@ export interface AdminContext {
   admin: string;
   /** The stored mail, for the pages that read it (the delivery log, the devices told); absent where there is none. */
   store?: StateStore;
+  /**
+   * The call is an agent's, granted the settings: the settings that are the
+   * owner's alone (ownerOnlySetting) are refused it, and so is sending a
+   * stored mailbox password to a server it was not given for.
+   */
+  byAgent?: boolean;
   /**
    * The caller presented the admin token (MCP_ADMIN_TOKEN): it may do what a
    * session may, with two differences that follow from having no session.
@@ -110,23 +117,6 @@ const noStore = (answer: WebResponse): WebResponse => ({ ...answer, cacheControl
 const ok = (value: unknown): WebResponse => noStore(json(200, value));
 const fail = (status: number, code: string, message: string, extra: Record<string, unknown> = {}): WebResponse =>
   noStore(json(status, { error: message, code, ...extra }));
-
-function htmlPage(body: string, nonce: string): WebResponse {
-  return {
-    status: 200,
-    body,
-    contentType: 'text/html; charset=utf-8',
-    cacheControl: 'no-store',
-    headers: {
-      'content-security-policy': [
-        "default-src 'none'", `script-src 'nonce-${nonce}'`, "style-src 'unsafe-inline'", "img-src 'self' data:",
-        "connect-src 'self'", "manifest-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
-      ].join('; '),
-      'x-frame-options': 'DENY',
-      'cross-origin-opener-policy': 'same-origin',
-    },
-  };
-}
 
 const redirect = (location: string, cookie?: string): WebResponse => ({
   status: 303, body: '', contentType: 'text/html; charset=utf-8', cacheControl: 'no-store',
@@ -180,10 +170,6 @@ function statePayload(req: IncomingMessage, doc: SettingsDocument, store?: State
     values,
     secrets,
     mailboxes: doc.mailboxes.map((mailbox) => safeMailbox(mailbox, authorized)),
-    tokens: {
-      read: Boolean(doc.values['MCP_TOKEN']), write: Boolean(doc.values['MCP_WRITE_TOKEN']),
-      admin: Boolean(doc.values['MCP_ADMIN_TOKEN']),
-    },
     oauthApps: {
       gmail: Boolean(doc.values['GMAIL_CLIENT_ID']),
       outlook: Boolean(doc.values['OUTLOOK_CLIENT_ID']),
@@ -200,9 +186,9 @@ function statePayload(req: IncomingMessage, doc: SettingsDocument, store?: State
  * page's log. A verification code is never carried: a delivered one was struck
  * from its row, and one still waiting is left out here.
  */
-function deliveriesPayload(store: StateStore | undefined): Record<string, unknown>[] {
+export function deliveriesOf(store: StateStore | undefined, limit = 100): Record<string, unknown>[] {
   if (!store) return [];
-  return store.recentNotifications(100).map((row) => ({
+  return store.recentNotifications(limit).map((row) => ({
     key: row.notificationKey,
     createdAt: row.createdAt,
     deliveredAt: row.deliveredAt,
@@ -230,6 +216,8 @@ type Applied = 'none' | RestartOutcome;
  */
 function apply(doc: SettingsDocument, reason: string): Applied {
   const authorized = authorizedUsernames();
+  // What is read where it is used holds from now on, whatever else the save needs.
+  applyLiveSettings(doc);
   if (serverMode() === 'setup') {
     applySettings(doc, authorized);
     return 'none';
@@ -249,7 +237,7 @@ function fieldErrors(problems: FieldProblem[], lang: Language): Record<string, s
  * anything else is refused as a key that is no setting is.
  */
 function mergeValues(
-  current: Record<string, string>, changes: unknown, lang: Language, scope?: readonly string[],
+  current: Record<string, string>, changes: unknown, lang: Language, scope?: readonly string[], byAgent = false,
 ): { values: Record<string, string>; errors: Record<string, string> } {
   const values = { ...current };
   const problems: FieldProblem[] = [];
@@ -262,6 +250,15 @@ function mergeValues(
       }
       if (scope && !scope.includes(key)) {
         problems.push({ key, message: { en: 'This credential cannot change this setting.', zh: '这个凭证不能修改这一项。' } });
+        continue;
+      }
+      if (byAgent && ownerOnlySetting(key)) {
+        problems.push({ key, message: { en: 'Only the owner changes this, at the settings page.', zh: '这一项只能由主人在设置页修改。' } });
+        continue;
+      }
+      // The rules that decide mail are the rules grant's, whichever operation an agent reaches them by.
+      if (byAgent && (TRIAGE_RULE_KEYS as readonly string[]).includes(key)) {
+        problems.push({ key, message: { en: 'An agent changes this with set_triage_rules, under the rules grant.', zh: '智能体需用 set_triage_rules 修改这一项（需要“修改规则”授权）。' } });
         continue;
       }
       if (raw === null) {
@@ -329,6 +326,60 @@ function mailboxFrom(raw: unknown, existing: MailboxSettings | undefined): Mailb
   set('fromName', text(m['fromName'], 160));
   set('authservId', text(m['authservId'], 255));
   return mailbox;
+}
+
+/** What decides which server a mailbox's password is sent to. */
+const CONNECTION_FIELDS = ['provider', 'username', 'host', 'port', 'ssl', 'smtpHost', 'smtpPort'] as const;
+
+/** Where a mailbox is read and sent from, apart from who it is: what an OAuth token is sent to. */
+const SERVER_FIELDS = ['host', 'port', 'ssl', 'smtpHost', 'smtpPort'] as const;
+
+/**
+ * For an agent's save or test of a mailbox: a credential mailsift keeps goes
+ * only to the server it was given for. A stored password: a change of where it
+ * would be sent is refused unless the password is given again with it, which
+ * the agent can only do if it knows it already. A Google or Microsoft sign-in:
+ * its token goes to the provider's own servers and nowhere else, so an agent
+ * sets no server for such a mailbox, and changes none the owner set.
+ */
+function passwordMoved(existing: MailboxSettings | undefined, raw: unknown, mailbox: MailboxSettings, lang: Language): string | undefined {
+  const zh = lang === 'zh-CN';
+  const oauthNow = isOAuthProvider(mailbox.provider);
+  const oauthBefore = Boolean(existing && isOAuthProvider(existing.provider));
+  // How a stored mailbox signs in, with Google, with Microsoft or with a password, is the owner's to change: a
+  // round trip through a password provider would otherwise carry a server of the agent's back into an OAuth one,
+  // and a switch between the two providers sends one provider's token to the other.
+  if (existing && (oauthNow || oauthBefore) && existing.provider !== mailbox.provider) {
+    return zh ? '邮箱的登录方式只能由主人在设置页修改。' : 'How a mailbox signs in is the owner\'s to change, at the settings page.';
+  }
+  if (oauthNow) {
+    // A sign-in's token is kept by address: the address of a mailbox that signs in with a provider is the
+    // owner's to change, and a new one is not made for an address whose token is kept already, which would
+    // send that token, perhaps the other provider's, wherever this mailbox signs in.
+    if (existing ? existing.username.toLowerCase() !== mailbox.username.toLowerCase() : authorizedUsernames().has(mailbox.username.toLowerCase())) {
+      return zh
+        ? '用 Google 或 Microsoft 登录的邮箱地址只能由主人在设置页修改或重新添加。'
+        : 'The address of a mailbox that signs in with Google or Microsoft is the owner\'s to change or add again, at the settings page.';
+    }
+    // Compared only with this very sign-in as it is stored, never with servers an agent set on the way.
+    const same = existing && existing.provider === mailbox.provider ? existing : undefined;
+    const moved = same
+      ? SERVER_FIELDS.some((key) => String(same[key] ?? '') !== String(mailbox[key] ?? ''))
+      : SERVER_FIELDS.some((key) => mailbox[key] !== undefined);
+    if (!moved) return undefined;
+    return zh
+      ? '用 Google 或 Microsoft 登录的邮箱只连接服务商自己的服务器；服务器设置只能由主人在设置页修改。'
+      : 'A mailbox that signs in with Google or Microsoft is reached only at the provider\'s own servers; its server settings are the owner\'s to change, at the settings page.';
+  }
+  if (!existing?.password) return undefined;
+  const typed = raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)['password'] === 'string'
+    && ((raw as Record<string, unknown>)['password'] as string).length > 0;
+  if (typed) return undefined;
+  const moved = CONNECTION_FIELDS.some((key) => String(existing[key] ?? '') !== String(mailbox[key] ?? ''));
+  if (!moved) return undefined;
+  return lang === 'zh-CN'
+    ? '已保存的密码只发往原来的服务器。要改服务器，请同时给出密码，或请主人在设置页修改。'
+    : 'The stored password is sent only to the server it was given for. Give the password with this change, or let the owner make it at the settings page.';
 }
 
 function mailboxProblem(mailbox: MailboxSettings, doc: SettingsDocument, lang: Language): string | undefined {
@@ -449,14 +500,14 @@ export async function routeProviderRedirect(url: URL, lang: Language): Promise<W
   if (!state || (!url.searchParams.has('code') && !url.searchParams.has('error'))) return undefined;
   const pending = takePendingSignIn(state);
   if (!pending) {
-    return redirect('/settings/mailboxes?oauth=expired');
+    return redirect('/?oauth=expired#/settings/mailboxes');
   }
-  const back = `${pending.returnTo}/settings/mailboxes`;
+  const back = `${pending.returnTo}/`;
   const error = url.searchParams.get('error');
-  if (error) return redirect(`${back}?oauth=denied&mailbox=${pending.mailboxId}`);
+  if (error) return redirect(`${back}?oauth=denied&mailbox=${pending.mailboxId}#/settings/mailboxes`);
   const result = await finishSignIn(pending, url.searchParams.get('code') ?? '', lang);
-  if (!result.ok) return redirect(`${back}?oauth=failed&mailbox=${pending.mailboxId}`);
-  return redirect(`${back}?oauth=ok&mailbox=${pending.mailboxId}`);
+  if (!result.ok) return redirect(`${back}?oauth=failed&mailbox=${pending.mailboxId}#/settings/mailboxes`);
+  return redirect(`${back}?oauth=ok&mailbox=${pending.mailboxId}#/settings/mailboxes`);
 }
 
 // ---------------------------------------------------------------------------
@@ -544,38 +595,18 @@ async function testDecider(values: Record<string, string>, lang: Language): Prom
 // Routes
 // ---------------------------------------------------------------------------
 
-const PAGES = new Set(['/setup', '/settings']);
-
-/** `/settings/<section>`: one of the pages the settings draw beneath their home, each at an address of its own. */
-function settingsSectionOf(path: string): string | undefined {
-  const match = /^\/settings\/([a-z]+)$/.exec(path);
-  return match && SETTINGS_PAGE_IDS.includes(match[1]!) ? match[1] : undefined;
-}
-
-/** Thrown inside a settings transaction to leave the stored document as it was. */
+/** A save that was refused inside its transaction: nothing was written. */
 class NotSaved extends Error {}
 
 /**
- * Serve a settings page or API call, or return undefined for anything else.
+ * Answer one call of the settings API, or return undefined for anything else.
  * Runs after the channel and cross-site checks of the web server.
  */
 export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminContext): Promise<WebResponse | undefined> {
   const path = url.pathname;
-  const isPage = (PAGES.has(path) || settingsSectionOf(path) !== undefined) && (req.method === 'GET' || req.method === 'HEAD');
-  if (!isPage && !path.startsWith('/api/admin/')) return undefined;
+  if (!path.startsWith('/api/admin/')) return undefined;
   const lang = ctx.lang;
   const zh = lang === 'zh-CN';
-
-  if (isPage) {
-    if (!adminPasswordSet()) return htmlPage(renderClaimPage(lang, ctx.nonce, ctx.version), ctx.nonce);
-    if (!ctx.admin) return redirect(`/signin?next=${encodeURIComponent(path + url.search)}`);
-    const doc = readSettings();
-    if (path.startsWith('/settings') && !doc.setupCompletedAt) return redirect('/setup');
-    if (path === '/setup' && doc.setupCompletedAt) return redirect('/settings');
-    return htmlPage(renderSettingsPage(
-      lang, ctx.nonce, ctx.version, doc.setupCompletedAt ? 'settings' : 'setup', statePayload(req, doc, ctx.store), bootId(),
-    ), ctx.nonce);
-  }
 
   // Claiming the server: the only API call without a session.
   if (path === '/api/admin/claim' && req.method === 'POST') {
@@ -610,7 +641,11 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
   }
 
   if (path === '/api/admin/deliveries' && req.method === 'GET') {
-    return ok({ deliveries: deliveriesPayload(ctx.store) });
+    return ok({ deliveries: deliveriesOf(ctx.store) });
+  }
+  // The password, the sessions and the end of setup belong to the person at the page.
+  if (ctx.byAgent && ['/api/admin/password', '/api/admin/sessions/end-others', '/api/admin/setup/finish'].includes(path)) {
+    return fail(403, 'owner_only', zh ? '这只能由主人在页面上完成。' : 'Only the owner does this, at the page.');
   }
 
   if (req.method !== 'POST') return fail(404, 'not_found', 'not found');
@@ -624,7 +659,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       let doc: SettingsDocument;
       try {
         doc = updateSettings((d) => {
-          const merged = mergeValues(d.values, body['values'], lang, rulesOnly ? ctx.scope : undefined);
+          const merged = mergeValues(d.values, body['values'], lang, rulesOnly ? ctx.scope : undefined, Boolean(ctx.byAgent));
           errors = merged.errors;
           if (Object.keys(errors).length) throw new NotSaved();
           d.values = merged.values;
@@ -647,6 +682,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
           const existing = id ? d.mailboxes.find((m) => m.id === id) : undefined;
           if (id && !existing) problem = zh ? '找不到这个邮箱。' : 'That mailbox no longer exists.';
           const mailbox = mailboxFrom(body['mailbox'], existing);
+          if (ctx.byAgent) problem ??= passwordMoved(existing, body['mailbox'], mailbox, lang);
           problem ??= mailboxProblem(mailbox, d, lang);
           if (problem) throw new NotSaved();
           const index = d.mailboxes.findIndex((m) => m.id === mailbox.id);
@@ -686,7 +722,8 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       const existing = id ? current.mailboxes.find((m) => m.id === id) : undefined;
       if (id && !existing) return fail(404, 'no_mailbox', zh ? '找不到这个邮箱。' : 'That mailbox no longer exists.');
       const mailbox = mailboxFrom(body['mailbox'] ?? existing, existing);
-      const problem = mailboxProblem(mailbox, { ...current, mailboxes: current.mailboxes.filter((m) => m.id !== mailbox.id) }, lang);
+      const problem = (ctx.byAgent ? passwordMoved(existing, body['mailbox'] ?? existing, mailbox, lang) : undefined)
+        ?? mailboxProblem(mailbox, { ...current, mailboxes: current.mailboxes.filter((m) => m.id !== mailbox.id) }, lang);
       if (problem) return fail(400, 'invalid_mailbox', problem);
       if (isOAuthProvider(mailbox.provider) && !authorizedUsernames().has(mailbox.username.toLowerCase())) {
         return fail(400, 'sign_in_first', zh ? '请先登录授权这个邮箱，再测试连接。' : 'Sign in to this mailbox before testing it.');
@@ -762,7 +799,8 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
 
     case '/api/admin/test/notifications': {
       if (!allowTest(ctx.client)) return fail(429, 'rate_limited', zh ? '测试太频繁，请稍后再试。' : 'Too many tests; wait a moment.');
-      const merged = mergeValues(readSettings().values, body['values'], lang);
+      // Tried with what is stored: a value to try is held to what the caller may save, or a stored secret would go where it named.
+      const merged = mergeValues(readSettings().values, body['values'], lang, undefined, Boolean(ctx.byAgent));
       if (Object.keys(merged.errors).length) return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors: merged.errors });
       try {
         const delivered = await sendTestNotification(merged.values, lang);
@@ -774,7 +812,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
 
     case '/api/admin/test/model': {
       if (!allowTest(ctx.client)) return fail(429, 'rate_limited', zh ? '测试太频繁，请稍后再试。' : 'Too many tests; wait a moment.');
-      const merged = mergeValues(readSettings().values, body['values'], lang);
+      const merged = mergeValues(readSettings().values, body['values'], lang, undefined, Boolean(ctx.byAgent));
       if (Object.keys(merged.errors).length) return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors: merged.errors });
       const result = await testModel(merged.values, lang);
       return result.ok ? ok({ ok: true, message: result.message }) : fail(400, 'model_failed', result.message);
@@ -782,21 +820,10 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
 
     case '/api/admin/test/decider': {
       if (!allowTest(ctx.client)) return fail(429, 'rate_limited', zh ? '测试太频繁，请稍后再试。' : 'Too many tests; wait a moment.');
-      const merged = mergeValues(readSettings().values, body['values'], lang);
+      const merged = mergeValues(readSettings().values, body['values'], lang, undefined, Boolean(ctx.byAgent));
       if (Object.keys(merged.errors).length) return fail(400, 'invalid', zh ? '有设置需要修改。' : 'Some settings need attention.', { errors: merged.errors });
       const result = await testDecider(merged.values, lang);
       return result.ok ? ok({ ok: true, message: result.message }) : fail(400, 'decider_failed', result.message);
-    }
-
-    case '/api/admin/tokens/rotate': {
-      const kind = body['kind'];
-      if (kind !== 'read' && kind !== 'write' && kind !== 'admin') return fail(400, 'bad_kind', 'kind must be read, write or admin');
-      const key = TOKEN_KIND_KEYS[kind as TokenKind];
-      const token = newAccessToken();
-      const doc = updateSettings((d) => { d.values[key] = token; });
-      log.info(`The MCP ${kind} token was replaced ${ctx.adminByToken ? 'with the admin token' : 'from the settings page'}.`);
-      const applied = apply(doc, `the MCP ${kind} token was replaced`);
-      return ok({ token, applied, state: statePayload(req, doc, ctx.store) });
     }
 
     case '/api/admin/password': {
@@ -854,6 +881,8 @@ export interface AdminCaller {
   adminByToken?: boolean;
   /** Holding only the write token: may save these settings, and nothing else. */
   scope?: readonly string[];
+  /** An agent granted the settings, not the owner: see AdminContext.byAgent. */
+  agent?: boolean;
 }
 
 /**
@@ -892,6 +921,7 @@ export async function callAdmin(path: string, body: unknown, caller: AdminCaller
     lang: caller.lang ?? 'en', nonce: '', client: caller.client, version: '', admin: '',
     ...(caller.adminByToken ? { adminByToken: true } : {}),
     ...(caller.scope ? { scope: caller.scope } : {}),
+    ...(caller.agent ? { byAgent: true } : {}),
   })) ?? fail(404, 'not_found', 'not found');
 }
 
@@ -914,7 +944,15 @@ export function settingsCatalog(lang: Language): Array<Record<string, unknown>> 
     ...(field.min !== undefined ? { min: field.min } : {}),
     ...(field.max !== undefined ? { max: field.max } : {}),
     ...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {}),
-    ...(field.options ? { options: field.options.map((option) => option.value) } : {}),
+    ...(field.options ? {
+      options: field.options.map((option) => option.value),
+      // What each choice is called, for a caller that shows them to a person.
+      choices: field.options.map((option) => ({ value: option.value, label: words(option.label, lang) })),
+    } : {}),
+    ...(field.live ? { live: true } : {}),
+    // Read by an agent, changed by the owner alone.
+    ...(ownerOnlySetting(field.key) ? { ownerOnly: true } : {}),
+    sectionTitle: words(SECTION_TITLES[field.section], lang),
   }));
 }
 

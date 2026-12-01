@@ -33,6 +33,8 @@ import type { Sink } from './sink.js';
 import type { SentCursorRow, SentRecord, StateStore } from './state.js';
 import { getLogger } from '../logger.js';
 import { metrics } from '../metrics.js';
+import { requestWake } from '../agents/wake.js';
+import { holdUntil } from '../agents/work.js';
 
 const log = getLogger('watcher');
 
@@ -62,13 +64,15 @@ export interface PollStats {
   pushed: number;
   queued: number;
   spamRescued: number;
+  /** Judged to matter and held for an agent's first look: the owner is told when the hold ends, unless an agent settles it first. */
+  held: number;
   failures: string[];
 }
 
 function newStats(): PollStats {
   return {
     accountsOk: 0, accountsFailed: 0, fetched: 0, fresh: 0,
-    pushed: 0, queued: 0, spamRescued: 0, failures: [],
+    pushed: 0, queued: 0, spamRescued: 0, held: 0, failures: [],
   };
 }
 
@@ -76,7 +80,8 @@ export function summarizeStats(stats: PollStats): string {
   return (
     `accounts ${stats.accountsOk} ok/${stats.accountsFailed} failed | ` +
     `fetched ${stats.fetched} | fresh ${stats.fresh} | ` +
-    `pushed ${stats.pushed} (spam recovered ${stats.spamRescued}) | queued ${stats.queued}`
+    `pushed ${stats.pushed} (spam recovered ${stats.spamRescued}) | queued ${stats.queued}` +
+    (stats.held ? ` | held for an agent ${stats.held}` : '')
   );
 }
 
@@ -341,6 +346,16 @@ export class Watcher {
     return contexts;
   }
 
+  /**
+   * Send what waits in the outbox and is due, between polls: a hold that
+   * ended, a message an agent gave back or handed over, a retry whose time
+   * came. Takes its turn with the polls, so a notification is never sent by
+   * two of them at once.
+   */
+  flushDue(): Promise<void> {
+    return this.exclusive(() => this.flushNotificationOutbox());
+  }
+
   private async flushNotificationOutbox(): Promise<void> {
     // Failed deliveries carry a durable next_attempt_at timestamp. Only due
     // entries are sent here; recovery_status still exposes delayed entries.
@@ -358,6 +373,12 @@ export class Watcher {
       }
       if (row?.snoozedUntil && Date.parse(row.snoozedUntil) > Date.now()) {
         this.state.deferNotification(entry.notificationKey, row.snoozedUntil);
+        continue;
+      }
+      // An agent has the message, or its hold was moved since this entry was
+      // read: it waits for the time on the row, which is when the owner is told.
+      if (row?.notifyAt && Date.parse(row.notifyAt) > Date.now()) {
+        this.state.deferNotification(entry.notificationKey, row.notifyAt);
         continue;
       }
       // Answered from another client while its notification waited: dealt
@@ -610,6 +631,20 @@ export class Watcher {
         // should use notificationKey for idempotency where supported.
         const outboxMessage = { ...safeMessage, body: snippet(safeMessage) };
         this.state.enqueueNotification(key, outboxMessage, result);
+        // An agent is listening: it has the first look. The notification
+        // waits in the outbox for the hold to end and goes out then, unless
+        // the agent settles the message, takes it or hands it over first.
+        // The outbox is its only way out meanwhile, as for a message put off:
+        // listed in a digest too, it would be announced twice. A code is
+        // never held: it is worth something for minutes.
+        const heldUntil = result.sensitiveVerification ? undefined : holdUntil(this.state);
+        if (heldUntil) {
+          this.state.recordOutcome(key, result.importance, false, fields);
+          this.state.holdNotification(key, heldUntil);
+          stats.held += 1;
+          requestWake('first_look');
+          continue;
+        }
         const outcome = await this.sink.push(safeMessage, result);
         if (outcome === 'delivered') {
           this.state.markNotificationDelivered(key);

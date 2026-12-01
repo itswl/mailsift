@@ -8,7 +8,7 @@
  * in plain words instead of a stack trace from an import.
  */
 import { authorizedUsernames } from './imap/auth.js';
-import { ensureAccessTokens, readSettings } from './services/settings-store.js';
+import { readSettings } from './services/settings-store.js';
 import { applySettings, rememberBootState } from './services/settings-runtime.js';
 
 // The database holds message metadata and encrypted credentials: nothing
@@ -18,7 +18,6 @@ process.umask(0o077);
 export let bootstrapError: Error | undefined;
 
 try {
-  ensureAccessTokens();
   const doc = readSettings();
   const authorized = authorizedUsernames();
   applySettings(doc, authorized);
