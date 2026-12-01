@@ -243,11 +243,32 @@ describe('the settings API', { timeout: 30_000 }, () => {
     const devices = list.json['devices'] as Array<Record<string, unknown>>;
     expect(devices).toHaveLength(1);
     expect(devices[0]).toMatchObject({ label: 'iPhone', level: 'warning', codes: true, current: false });
+    // The page that says which push address it holds is told which line is its own.
+    const own = await call('/api/push/devices', { body: { endpoint: 'https://push.example/abc' } });
+    expect((own.json['devices'] as Array<Record<string, unknown>>)[0]).toMatchObject({ current: true });
     // The address pushes go to is never given to the page.
     expect(JSON.stringify(list.json)).not.toContain('push.example');
     const removed = await call('/api/push/remove', { body: { id: devices[0]!['id'] } });
     expect(removed.answer.status).toBe(200);
     expect(store.listPushSubscriptions()).toHaveLength(0);
+  });
+
+  it('gives a device a name the owner will know it by, and takes the name away again', async () => {
+    await claim();
+    store.savePushSubscription({ endpoint: 'https://push.example/abc', p256dh: 'p', auth: 'a', level: 'critical', codes: true, lang: 'en', label: 'iPhone · Safari' });
+    const list = await call('/api/push/devices', { body: {} });
+    const id = (list.json['devices'] as Array<Record<string, unknown>>)[0]!['id'];
+    const renamed = await call('/api/push/rename', { body: { id, label: '  Old phone  ' } });
+    expect(renamed.answer.status).toBe(200);
+    expect(renamed.json['label']).toBe('Old phone');
+    expect(store.listPushSubscriptions()[0]!.label).toBe('Old phone');
+    // An empty name leaves the device unnamed, not called by its spaces.
+    const cleared = await call('/api/push/rename', { body: { id, label: '   ' } });
+    expect(cleared.answer.status).toBe(200);
+    expect(cleared.json['label']).toBeNull();
+    expect(store.listPushSubscriptions()[0]!.label).toBeNull();
+    const missing = await call('/api/push/rename', { body: { id: 'no-such-device', label: 'x' } });
+    expect(missing.answer.status).toBe(404);
   });
 
   it('serves each settings section at an address of its own, to the administrator only, and sends an unknown one home', async () => {

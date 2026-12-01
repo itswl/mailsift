@@ -216,8 +216,12 @@ const EN: Dict = {
   'channels.devices.none': 'No device yet: open the mail view and tap the bell',
   'devices.manage': 'Manage',
   'devices.title': 'Devices told about mail',
-  'devices.about': 'Each device turns browser notifications on with the bell in the mail view. Removing one stops its notifications at once; the device is not told.',
+  'devices.about': 'Each device turns browser notifications on with the bell in the mail view. The one you are on now is marked; a name you give a device is kept until it is removed. Removing one stops its notifications at once; the device is not told.',
   'devices.unnamed': 'Unnamed device',
+  'devices.thisDevice': 'This device',
+  'devices.rename': 'Rename',
+  'devices.namePlaceholder': 'A name you will know it by',
+  'devices.renamed': 'Renamed',
   'devices.since': 'since {date}',
   'devices.levelCritical': 'Critical mail only',
   'devices.levelWarning': 'Warnings and critical mail',
@@ -489,8 +493,12 @@ const ZH: Dict = {
   'channels.devices.none': '还没有设备：打开邮件页，点一下铃铛',
   'devices.manage': '管理',
   'devices.title': '接收通知的设备',
-  'devices.about': '每台设备在邮件页点铃铛开启浏览器通知。移除后立即停止向它推送；设备本身不会收到通知，只是不再听到邮件。',
+  'devices.about': '每台设备在邮件页点铃铛开启浏览器通知。你当前所在的这台会被标出；给设备起的名字会一直保留到它被移除。移除后立即停止向它推送；设备本身不会收到通知，只是不再听到邮件。',
   'devices.unnamed': '未命名设备',
+  'devices.thisDevice': '本设备',
+  'devices.rename': '重命名',
+  'devices.namePlaceholder': '起一个认得出来的名字',
+  'devices.renamed': '已重命名',
   'devices.since': '自 {date}',
   'devices.levelCritical': '仅紧急邮件',
   'devices.levelWarning': '提醒与紧急邮件',
@@ -845,7 +853,7 @@ body{min-height:100vh}
   width:100%;min-height:40px;padding:9px 12px;border:1px solid transparent;border-radius:10px;background:var(--fill);color:var(--text);font:inherit;font-size:14px;
   transition:border-color .12s,background-color .12s,box-shadow .12s}
 .st-field textarea{min-height:72px;resize:vertical;line-height:1.5;padding-top:10px}
-.st-field input:focus,.st-field select:focus,.st-field textarea:focus{outline:none;border-color:var(--accent);background-color:var(--surface);box-shadow:0 0 0 3px var(--accent-tint)}
+.st-input:focus,.st-field input:focus,.st-field select:focus,.st-field textarea:focus{outline:none;border-color:var(--accent);background-color:var(--surface);box-shadow:0 0 0 3px var(--accent-tint)}
 .st-field.bad input,.st-field.bad select,.st-field.bad textarea{border-color:var(--critical);background-color:var(--surface)}
 @media(hover:hover){.st-field:not(.bad) input:hover,.st-field:not(.bad) select:hover,.st-field:not(.bad) textarea:hover{border-color:var(--line-strong)}}
 .st-field input::placeholder,.st-field textarea::placeholder{color:var(--muted);opacity:.8}
@@ -2026,19 +2034,95 @@ function openChannel(c) {
   dialog.showModal();
 }
 function deviceName(d) { return d.label || t('devices.unnamed'); }
+// To the minute: two devices subscribed the same day are otherwise the same line.
+function momentOf(iso) {
+  var at = iso ? new Date(iso) : null;
+  if (!at || isNaN(at.getTime())) return '';
+  try { return new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(at); } catch (e) { return ''; }
+}
 function deviceMeta(d) {
   var parts = [];
-  var since = d.since ? new Date(d.since) : null;
-  if (since && !isNaN(since.getTime())) {
-    try { parts.push(t('devices.since', { date: new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: 'numeric' }).format(since) })); } catch (e) {}
-  }
+  var since = momentOf(d.since);
+  if (since) parts.push(t('devices.since', { date: since }));
   parts.push(d.level === 'critical' ? t('devices.levelCritical') : t('devices.levelWarning'));
   parts.push(d.codes ? t('devices.codesOn') : t('devices.codesOff'));
-  var at = d.lastOkAt ? new Date(d.lastOkAt) : null;
-  if (at && !isNaN(at.getTime())) {
-    try { parts.push(t('devices.last', { when: new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(at) })); } catch (e) {}
-  }
+  var last = momentOf(d.lastOkAt);
+  if (last) parts.push(t('devices.last', { when: last }));
   return parts.join(' \u00b7 ');
+}
+// The push address of this very browser, when it has notifications on, so the
+// list can say which line is the device the owner is holding.
+async function ownPushEndpoint() {
+  try {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return '';
+    var registration = await navigator.serviceWorker.getRegistration();
+    var subscription = registration && registration.pushManager ? await registration.pushManager.getSubscription() : null;
+    return subscription ? subscription.endpoint : '';
+  } catch (e) {
+    return '';
+  }
+}
+// One device: its name (the owner's, or where it runs and in what), when, what it
+// hears, and rename and remove. Renaming is done in the line itself.
+function deviceRow(d, after) {
+  var name = el('p', { class: 'st-item-name' });
+  var actions = el('div', { class: 'st-item-actions' });
+  function show() {
+    after.editing = null;
+    name.textContent = '';
+    name.appendChild(el('span', { class: 'st-item-title', text: deviceName(d) }));
+    if (d.current) name.appendChild(el('span', { class: 'st-pill set', text: t('devices.thisDevice') }));
+    actions.textContent = '';
+    actions.appendChild(el('button', { type: 'button', class: 'st-btn', text: t('devices.rename'), onclick: edit }));
+    actions.appendChild(el('button', { type: 'button', class: 'st-btn', text: t('devices.remove'), onclick: remove }));
+  }
+  async function remove() {
+    if (!confirm(t('devices.removeConfirm', { name: deviceName(d) }))) return;
+    actions.textContent = '';
+    try {
+      await api('/api/push/remove', { id: d.id });
+      toast(t('devices.removed'));
+      after.draw();
+    } catch (error) {
+      toast(error.message, true);
+      show();
+    }
+  }
+  function edit() {
+    var input = el('input', { type: 'text', class: 'st-input', maxlength: '60', placeholder: t('devices.namePlaceholder'), 'aria-label': t('devices.rename') });
+    input.value = d.label || '';
+    async function save() {
+      var label = input.value.trim();
+      if (label === (d.label || '')) { show(); return; }
+      actions.textContent = '';
+      try {
+        await api('/api/push/rename', { id: d.id, label: label });
+        d.label = label || null;
+        toast(t('devices.renamed'));
+        show();
+      } catch (error) {
+        toast(error.message, true);
+        show();
+      }
+    }
+    name.textContent = '';
+    name.appendChild(input);
+    actions.textContent = '';
+    actions.appendChild(el('button', { type: 'button', class: 'st-btn primary', text: t('common.save'), onclick: save }));
+    actions.appendChild(el('button', { type: 'button', class: 'st-btn', text: t('common.cancel'), onclick: show }));
+    // Escape would close the whole dialog; here it only gives the line back.
+    after.editing = show;
+    input.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { event.preventDefault(); save(); }
+    });
+    input.focus();
+    input.select();
+  }
+  show();
+  return el('li', { class: 'st-item' },
+    el('span', { class: 'st-item-icon' }, icon('device')),
+    el('div', { class: 'st-item-text' }, name, el('p', { class: 'st-item-meta', text: deviceMeta(d) })),
+    actions);
 }
 // The devices told about mail, as the mail view's bell already lists them: a name, when, what it hears, and a way to end it.
 function openDevices() {
@@ -2048,11 +2132,13 @@ function openDevices() {
     el('div', { class: 'st-dialog-head' }, el('h2', { text: t('devices.title') }), el('p', { class: 'st-help', text: t('devices.about') })),
     body,
     el('div', { class: 'st-dialog-foot' }, el('span', { class: 'st-spacer' }), el('button', { type: 'submit', class: 'st-btn primary', text: t('common.close') })));
+  var view = { editing: null, draw: draw };
   async function draw() {
     body.textContent = '';
+    var own = await ownPushEndpoint();
     var data;
     try {
-      data = await api('/api/push/devices', {});
+      data = await api('/api/push/devices', { endpoint: own });
     } catch (error) {
       var code = error && error.data ? error.data.code : '';
       body.appendChild(el('p', { class: 'st-note st-error', text: code === 'pushDisabled' ? t('devices.off') : t('devices.loadFailed') }));
@@ -2061,31 +2147,18 @@ function openDevices() {
     var devices = Array.isArray(data.devices) ? data.devices : [];
     if (!devices.length) { body.appendChild(el('p', { class: 'st-note', text: t('devices.empty') })); return; }
     var list = el('ul', { class: 'st-list' });
-    devices.forEach(function (d) {
-      var remove = el('button', { type: 'button', class: 'st-btn', text: t('devices.remove'), onclick: async function () {
-        if (!confirm(t('devices.removeConfirm', { name: deviceName(d) }))) return;
-        remove.disabled = true;
-        try {
-          await api('/api/push/remove', { id: d.id });
-          toast(t('devices.removed'));
-          draw();
-        } catch (error) {
-          toast(error.message, true);
-          remove.disabled = false;
-        }
-      } });
-      list.appendChild(el('li', { class: 'st-item' },
-        el('span', { class: 'st-item-icon' }, icon('device')),
-        el('div', { class: 'st-item-text' },
-          el('p', { class: 'st-item-name' }, el('span', { class: 'st-item-title', text: deviceName(d) })),
-          el('p', { class: 'st-item-meta', text: deviceMeta(d) })),
-        el('div', { class: 'st-item-actions' }, remove)));
-    });
+    devices.forEach(function (d) { list.appendChild(deviceRow(d, view)); });
     body.appendChild(list);
+  }
+  function onCancel(event) {
+    if (!view.editing) return;
+    event.preventDefault();
+    view.editing();
   }
   dialog.textContent = '';
   dialog.appendChild(form);
-  dialog.addEventListener('close', function once() { dialog.removeEventListener('close', once); load(); }, { once: true });
+  dialog.addEventListener('cancel', onCancel);
+  dialog.addEventListener('close', function once() { dialog.removeEventListener('close', once); dialog.removeEventListener('cancel', onCancel); load(); }, { once: true });
   dialog.showModal();
   void draw();
 }

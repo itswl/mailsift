@@ -155,11 +155,19 @@ async function readPush() {
   }
 }
 // What this device is called in the list of devices: where it runs and in what.
+// On an iPhone every browser is WebKit and says Safari in its UA, and a Home
+// Screen app has the very same UA as the Safari tab beside it, so those are
+// read first; otherwise two devices come out with one name.
 function deviceLabel() {
   const ua = navigator.userAgent || '';
-  const system = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
+  const system = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ? 'iPad'
+    : /Android/.test(ua) ? 'Android'
     : (navigator.userAgentData && navigator.userAgentData.platform) || (/Mac/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '');
-  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  const browser = standalone ? t('notify.homeScreen')
+    : /Edg\/|EdgiOS\//.test(ua) ? 'Edge'
+    : /Firefox\/|FxiOS\//.test(ua) ? 'Firefox'
+    : /Chrome\/|CriOS\//.test(ua) ? 'Chrome'
+    : /Safari\//.test(ua) ? 'Safari' : '';
   return [system, browser].filter(Boolean).join(DOT);
 }
 function savePush(sub) {

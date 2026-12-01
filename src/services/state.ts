@@ -2000,6 +2000,11 @@ export class StateStore {
     return Number(this.db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint).changes) > 0;
   }
 
+  /** A name the owner will know a device by; null leaves it unnamed. */
+  renamePushSubscription(endpoint: string, label: string | null): boolean {
+    return Number(this.db.prepare('UPDATE push_subscriptions SET label = ? WHERE endpoint = ?').run(label, endpoint).changes) > 0;
+  }
+
   /**
    * Note how a delivery went, and say how many have now failed in a row.
    *

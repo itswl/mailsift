@@ -1905,6 +1905,18 @@ export async function handlePush(path: string, req: IncomingMessage, store: Stat
     store.recordMcpAudit('web:push-remove', ctx.client, true);
     return json(200, { removed: true });
   }
+  // A name the owner will know a device by. Two phones may both come as "iPhone · Safari";
+  // the owner is the one who knows which is which.
+  if (path === '/api/push/rename') {
+    if (!ctx.mayMark) return readOnly();
+    const id = text(body?.['id'], 40);
+    const target = store.listPushSubscriptions().find((sub) => deviceId(sub.endpoint) === id);
+    if (!target) return json(404, { error: 'not found', code: 'notFound' });
+    const label = text(body?.['label'], 60).trim() || null;
+    store.renamePushSubscription(target.endpoint, label);
+    store.recordMcpAudit('web:push-rename', ctx.client, true);
+    return json(200, { renamed: true, label });
+  }
 
   if (!endpoint) return badRequest('endpoint is required');
   if (path === '/api/push/state') {
