@@ -391,7 +391,23 @@ describe('the queue, with agents at work', () => {
       expect(refusal.message).toMatch(/waits_for_owner|taken/);
     }
     expect(sent).toBe(0);
+    // Nor through a judgement that says it was handled.
+    expect(await refusalOf(asAgent(store, OPERATOR, 'record_feedback', { messageId: 'k1', label: 'handled' }))).toMatchObject({ code: 'ACTION_REFUSED' });
     expect(store.getMail('k1')!.handledAt).toBeNull();
+  });
+
+  it('tells nobody of a message the owner takes over from an agent: they have it in front of them', async () => {
+    const store = seeded();
+    store.sql.prepare('UPDATE seen SET notify_at = ? WHERE dedup_key = ?').run(later(2), 'k2');
+    await asAgent(store, OPERATOR, 'take_mail', { messageId: 'k2', reason: 'checking' });
+    expect(Date.parse(store.getMail('k2')!.notifyAt!)).toBeGreaterThan(Date.now() + 60_000);
+    await asOwner(store, 'release_mail', { messageId: 'k2' });
+    expect(store.getMail('k2')).toMatchObject({ takenBy: null, notifyAt: null });
+    // An agent that gives a message back, by contrast, has the owner told now.
+    store.sql.prepare('UPDATE seen SET notify_at = ? WHERE dedup_key = ?').run(later(2), 'k3');
+    await asAgent(store, OPERATOR, 'take_mail', { messageId: 'k3' });
+    await asAgent(store, OPERATOR, 'release_mail', { messageId: 'k3' });
+    expect(Date.parse(store.getMail('k3')!.notifyAt!) - Date.now()).toBeLessThanOrEqual(1_500);
   });
 
   it('leaves what one agent took to that agent, and lets the owner take it over', async () => {

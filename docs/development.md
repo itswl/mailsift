@@ -29,7 +29,7 @@ The doors are views of the catalogue through a transport, and define nothing of 
 
 `src/listen.ts` is the one port: it holds every request to HTTPS or a loopback address and to a budget, finds out who is calling on `/mcp` from the token alone, and hands everything else to `src/site.ts`, which tells the owner (a browser signed in with the password, under `/auth`) from an agent (a bearer token) and serves the page's shell and `/v1`. The action layer the mail operations run is `src/web-actions.ts` and `src/web-mailbox.ts` (marking, filing, sending, reading live), and the settings layer is `src/admin-api.ts`; each check has its one implementation there.
 
-A new operation is a definition in the catalogue and a line in `standing.ts`; every door has it from then on. Add it to the table in [docs/agents.md](agents.md#operations) too: `test/docs.test.ts` checks that every operation and every grant is named there.
+A new operation is a definition in the catalogue and a line in `standing.ts`; every door has it from then on. Add it to the table in [docs/agent-model.md](agent-model.md#operations) too: `test/docs.test.ts` checks that every operation and every grant is named there.
 
 ## Settings
 

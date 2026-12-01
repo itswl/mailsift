@@ -27,7 +27,7 @@ interface Field {
 }
 interface Mailbox {
   id: string; provider: string; username: string; name: string; host: string; port: number | null; ssl: boolean; folders: string[];
-  smtpHost: string; smtpPort: number | null; fromName: string; enabled: boolean; oauth: boolean; hasPassword: boolean; readiness: string; canSend?: boolean;
+  smtpHost: string; smtpPort: number | null; fromName: string; authservId?: string; enabled: boolean; oauth: boolean; hasPassword: boolean; readiness: string; canSend?: boolean;
 }
 interface State {
   mode: string; setupComplete: boolean; restart: { pending: boolean; manual: boolean }; mailboxes: Mailbox[]; oauthApps: { gmail: boolean; outlook: boolean };
@@ -194,14 +194,18 @@ function SectionPage(props: { section: string; state: State; reload: () => void 
 
 // ---- Mailboxes ----
 
-interface Draft { provider: string; username: string; name: string; password: string; host: string; port: string; smtpHost: string; smtpPort: string; fromName: string; folders: string; enabled: boolean }
+interface Draft {
+  provider: string; username: string; name: string; password: string; host: string; port: string; ssl: boolean; smtpHost: string; smtpPort: string;
+  fromName: string; folders: string; authservId: string; enabled: boolean;
+}
 
 function MailboxSheet(props: { state: State; mailbox: Mailbox | 'new' | null; onClose: () => void; reload: () => void }): JSX.Element | null {
   const existing = props.mailbox && props.mailbox !== 'new' ? props.mailbox : undefined;
   const fresh = (): Draft => ({
     provider: existing?.provider ?? 'gmail', username: existing?.username ?? '', name: existing?.name ?? '', password: '', host: existing?.host ?? '',
-    port: existing?.port ? String(existing.port) : '', smtpHost: existing?.smtpHost ?? '', smtpPort: existing?.smtpPort ? String(existing.smtpPort) : '',
-    fromName: existing?.fromName ?? '', folders: (existing?.folders ?? []).join(', '), enabled: existing?.enabled ?? true,
+    port: existing?.port ? String(existing.port) : '', ssl: existing?.ssl ?? true,
+    smtpHost: existing?.smtpHost ?? '', smtpPort: existing?.smtpPort ? String(existing.smtpPort) : '',
+    fromName: existing?.fromName ?? '', folders: (existing?.folders ?? []).join(', '), authservId: existing?.authservId ?? '', enabled: existing?.enabled ?? true,
   });
   const [draft, setDraft] = useState<Draft>(fresh);
   const [saved, setSaved] = useState<Mailbox | undefined>(existing);
@@ -219,8 +223,10 @@ function MailboxSheet(props: { state: State; mailbox: Mailbox | 'new' | null; on
   const set = (patch: Partial<Draft>): void => { setDraft({ ...draft, ...patch }); setProblem(''); setNote(''); };
   const body = (): Record<string, unknown> => ({
     provider: draft.provider, username: draft.username.trim(), name: draft.name.trim(), ...(draft.password ? { password: draft.password } : {}),
-    host: draft.host.trim(), port: draft.port ? Number(draft.port) : null, smtpHost: draft.smtpHost.trim(), smtpPort: draft.smtpPort ? Number(draft.smtpPort) : null,
-    fromName: draft.fromName.trim(), folders: draft.folders.split(/[,，]/).map((folder) => folder.trim()).filter(Boolean), enabled: draft.enabled,
+    host: draft.host.trim(), port: draft.port ? Number(draft.port) : null, ssl: draft.ssl,
+    smtpHost: draft.smtpHost.trim(), smtpPort: draft.smtpPort ? Number(draft.smtpPort) : null,
+    fromName: draft.fromName.trim(), folders: draft.folders.split(/[,，]/).map((folder) => folder.trim()).filter(Boolean),
+    authservId: draft.authservId.trim(), enabled: draft.enabled,
   });
   const fail = (error: unknown): void => {
     if (error instanceof ApiError) setProblem(error.message.replace(/^[a-z_]+: /, ''));
@@ -336,6 +342,15 @@ function MailboxSheet(props: { state: State; mailbox: Mailbox | 'new' | null; on
               <label class="field grow" style="margin:0"><span class="field-label">{t('mb.smtpHost')}</span><input class="input" value={draft.smtpHost} onInput={(event) => set({ smtpHost: (event.target as HTMLInputElement).value })} /></label>
               <label class="field" style="margin:0;width:96px"><span class="field-label">{t('mb.smtpPort')}</span><input class="input" type="number" value={draft.smtpPort} placeholder="465" onInput={(event) => set({ smtpPort: (event.target as HTMLInputElement).value })} /></label>
             </div>
+            <div class="setrow" style="padding:14px 0 0">
+              <span class="grow">{t('mb.ssl')}</span>
+              <Switch on={draft.ssl} label={t('mb.ssl')} onChange={(ssl) => set({ ssl })} />
+            </div>
+            <label class="field">
+              <span class="field-label">{t('mb.authserv')}</span>
+              <input class="input" value={draft.authservId} maxLength={255} placeholder="mx.example.com" onInput={(event) => set({ authservId: (event.target as HTMLInputElement).value })} />
+              <span class="field-help">{t('mb.authservHelp')}</span>
+            </label>
           </>
         )}
         <div class="setrow" style="padding:14px 0 0">

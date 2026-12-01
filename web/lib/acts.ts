@@ -43,7 +43,8 @@ export async function putOff(row: MailRow, when: string | 'now' | null, quiet = 
     changed();
     if (!quiet && when && when !== 'now') {
       toast(t('inbox.snoozed', { when: until(when) }), {
-        action: { label: t('do.undo'), run: () => { void putOff(row, previous && Date.parse(previous) > Date.now() ? previous : 'now', true); } },
+        // Back to what it was: the earlier reminder, or none at all (not "bring it back now", which is a reminder of its own).
+        action: { label: t('do.undo'), run: () => { void putOff(row, previous && Date.parse(previous) > Date.now() ? previous : null, true); } },
       });
     }
     return true;

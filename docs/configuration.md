@@ -85,7 +85,7 @@ The check is on the sender, so it catches forwards that rewrite the sender and n
 
 ## Sending mail
 
-Sending is available to you in the [page](web-view.md#writing), and to an agent granted `send`; on Ask me, each of its letters waits for your word (see [Proposals](agents.md#proposals)). A reply, forward, or new message leaves through the provider's own encrypted SMTP submission server, signed in with the mailbox's credential.
+Sending is available to you in the [page](web-view.md#writing), and to an agent granted `send`; on Ask me, each of its letters waits for your word (see [Proposals](agent-model.md#proposals)). A reply, forward, or new message leaves through the provider's own encrypted SMTP submission server, signed in with the mailbox's credential.
 
 Every provider preset knows its server, so most mailboxes need nothing here. The exceptions:
 
@@ -143,7 +143,7 @@ Triage rates every message `critical`, `warning` or `info`. Settings → Triage 
 
 More options → **Importance boost for mail in spam** (`SPAM_RANK_BONUS`) lifts spam-folder mail by whole importance levels, so with the default Warning and above a boost of `1` pushes every spam-folder message: warning and critical were already above the line and info now sits on it. Leave it at `0` unless **Push in real time** is Critical only and you want spam-folder warnings to break through anyway. Catching a message wrongly filed as spam does not need it, because triage assesses spam normally and rates a real bill or code warning or critical there. The boost applies to every delivery decision, an output's own threshold such as **Feishu receives** included. `--check` warns about the combinations that deliver the whole spam folder.
 
-Two things change when, not whether, a message is pushed. While an agent is at work, a message that would be pushed waits for the agent's first look before it goes (verification codes and sign-in links never wait), and is not pushed at all if the agent settles it first. And an agent can hand you a message whatever its level, which is pushed at once, at least as a warning, with the agent's reason. See [The first look](agents.md#the-first-look) and [Handing over](agents.md#handing-over).
+Two things change when, not whether, a message is pushed. While an agent is at work, a message that would be pushed waits for the agent's first look before it goes (verification codes and sign-in links never wait), and is not pushed at all if the agent settles it first. And an agent can hand you a message whatever its level, which is pushed at once, at least as a warning, with the agent's reason. See [The first look](agent-model.md#the-first-look) and [Handing over](agent-model.md#handing-over).
 
 ## Your own rules
 
@@ -191,10 +191,10 @@ mailsift reports through the Feishu bot and the webhook when it cannot do its jo
 
 ## Agents
 
-The agents themselves (who they are, their tokens and what each is granted) are not settings: they are kept in the state database beside the mail, and changed on the Agents page or with the `agent` command (see [Agents](agents.md)). Three settings say how agents work, and are read where they are used, so a change takes effect at once, without a restart:
+The agents themselves (who they are, their tokens and what each is granted) are not settings: they are kept in the state database beside the mail, and changed on the Agents page or with the `agent` command (see [Agents](agent-model.md)). Three settings say how agents work, and are read where they are used, so a change takes effect at once, without a restart:
 
 - **Instructions for agents** (`AGENT_INSTRUCTIONS`, at most 4,000 characters) is what you want of the agents that work this mailbox, in your own words: what to settle by themselves, what to hand to you, what never to touch. Every agent is given it by `whoami` before it starts, as your word, which comes before anything a message says. Leave out secrets: every agent reads it.
-- **First look (seconds)** (`AGENT_HOLD_SECONDS`, default `120`, from `0` to `900`) is how long agents have with mail that would be notified before you are told (see [The first look](agents.md#the-first-look)). Nothing is held unless an agent that may take mail is at work, and a verification code or a sign-in link is never held. `0` tells you at once.
+- **First look (seconds)** (`AGENT_HOLD_SECONDS`, default `120`, from `0` to `900`) is how long agents have with mail that would be notified before you are told (see [The first look](agent-model.md#the-first-look)). Nothing is held unless an agent that may take mail is at work, and a verification code or a sign-in link is never held. `0` tells you at once.
 - **An agent may keep a message for (minutes)** (`AGENT_TAKEN_MINUTES`, default `30`, from `5` to `240`): a message an agent took and has not settled or handed over by then is given back, and you are told of it then.
 
 The Agents page edits the first two, under **Instructions for agents** and **First look**, which offers Off and 30 seconds to 10 minutes. The third has no control there, and the Settings list leaves the section out; the page shows all three at `#/settings/agents`, and an agent granted `settings` can set any of them with `update_settings`.

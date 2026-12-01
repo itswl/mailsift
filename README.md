@@ -61,7 +61,7 @@ docker compose exec mailsift node dist/src/main.js agent hermes            # mak
 docker compose exec mailsift node dist/src/main.js agent hermes --revoke   # its token stops working
 ```
 
-Then move each of its grants on its page, and write under **Instructions for agents** what you want of them, in your own words: every agent reads it first. Upgrading from 0.3, the read, write and admin tokens become the agents `reader`, `operator` and `admin`, and go on working. See [Agents](docs/agents.md).
+Then move each of its grants on its page, and write under **Instructions for agents** what you want of them, in your own words: every agent reads it first. Upgrading from 0.3, the read, write and admin tokens become the agents `reader`, `operator` and `admin`, and go on working. See [Agents](docs/agent-model.md).
 
 ## The page
 
@@ -93,7 +93,7 @@ Every command and flag is in [docs/deployment.md](docs/deployment.md#commands).
 
 ## Documentation
 
-- [Agents](docs/agents.md): who does what, making and connecting an agent, grants and roles, the leash, proposals, the first look, handing over, waking, the ledger, and every operation.
+- [Agents](docs/agent-model.md): who does what, making and connecting an agent, grants and roles, the leash, proposals, the first look, handing over, waking, the ledger, and every operation.
 - [Configuration](docs/configuration.md): mailboxes and folders, outputs, push thresholds, your own rules, the digest, polling limits, IMAP IDLE, alerts, the agents' settings.
 - [Triage](docs/triage.md): how mail is judged, the LLM and what it sees, two-stage triage, fallback, verification codes and sign-in links.
 - [Web view](docs/web-view.md): the five places, reading and what keeps it safe, acting, writing, asking, notifications, the keyboard, and how the page is protected.

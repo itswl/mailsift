@@ -61,7 +61,7 @@ docker compose exec mailsift node dist/src/main.js agent hermes            # 新
 docker compose exec mailsift node dist/src/main.js agent hermes --revoke   # 收回它的令牌
 ```
 
-之后在它的页面上逐项调整授权，再在“给智能体的指示”里用你自己的话写下要它们怎么做：每个智能体开工前都会先读。从 0.3 升级上来时，原来的只读、写入和管理三个令牌会变成名为 `reader`、`operator`、`admin` 的三个智能体，照常可用。详见 [Agents](docs/agents.md)。
+之后在它的页面上逐项调整授权，再在“给智能体的指示”里用你自己的话写下要它们怎么做：每个智能体开工前都会先读。从 0.3 升级上来时，原来的只读、写入和管理三个令牌会变成名为 `reader`、`operator`、`admin` 的三个智能体，照常可用。详见 [Agents](docs/agent-model.md)。
 
 ## 网页
 
@@ -93,7 +93,7 @@ docker compose exec mailsift node dist/src/main.js --reset-admin    # 忘记管�
 
 ## 文档（英文）
 
-- [Agents](docs/agents.md)：谁做什么、新建和接入智能体、授权与角色、只属于你的部分、请求、先看时间、转交、唤醒、操作记录，以及全部操作的列表。
+- [Agents](docs/agent-model.md)：谁做什么、新建和接入智能体、授权与角色、只属于你的部分、请求、先看时间、转交、唤醒、操作记录，以及全部操作的列表。
 - [Configuration](docs/configuration.md)：邮箱和文件夹、推送出口、推送阈值、自定义规则、日报、轮询限制、IMAP IDLE、告警、智能体相关设置。
 - [Triage](docs/triage.md)：邮件怎么判定、大模型能看到什么、两段式分诊、降级兜底、验证码和登录链接。
 - [Web view](docs/web-view.md)：网页的五个部分、阅读及其安全措施、处理、写信、提问、通知、快捷键，以及页面如何受到保护。

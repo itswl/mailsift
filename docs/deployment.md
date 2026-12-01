@@ -136,11 +136,11 @@ With the proxy in place:
 - Cookies are marked `Secure` automatically when a request comes over HTTPS. Settings → Access → More options → **Secure cookies** can make that Always or Never instead of Automatic.
 - Browser notifications and installing the page as an app need HTTPS, or a localhost address.
 
-Agents then reach `https://mail.example.com/mcp` and the operations under `https://mail.example.com/v1/`; see [Connecting it](agents.md#connecting-it).
+Agents then reach `https://mail.example.com/mcp` and the operations under `https://mail.example.com/v1/`; see [Connecting it](agent-model.md#connecting-it).
 
 ## Signing in
 
-The page is opened with the administrator password, on its sign-in form. A browser stays signed in for 30 days. The password is the owner's alone: no token opens the page, and an agent never uses the password. Agents present their own tokens to `/mcp` and `/v1`, and are made and stopped under Agents (see [Agents](agents.md)).
+The page is opened with the administrator password, on its sign-in form. A browser stays signed in for 30 days. The password is the owner's alone: no token opens the page, and an agent never uses the password. Agents present their own tokens to `/mcp` and `/v1`, and are made and stopped under Agents (see [Agents](agent-model.md)).
 
 Settings → Password and sessions:
 
@@ -273,7 +273,7 @@ An upgrade from 0.3 needs nothing more. 0.3 had three API tokens instead of agen
 | write (`MCP_WRITE_TOKEN`) | `operator` | everything about mail, on (an operator) |
 | admin (`MCP_ADMIN_TOKEN`) | `admin` | an operator's grants, and `settings` |
 
-The log says which were carried over, and each agent's note says where it came from. A name that is already taken gets `-2`. Each token is carried over once, by its digest: an agent you later revoke, remove or give a new token is not made again from it. From then on they are agents like any other, to be moved and revoked under Agents. What 0.3's admin token could do besides the settings (make tokens, change the password, end browser sessions) is the owner's alone now (see [The leash](agents.md#the-leash)).
+The log says which were carried over, and each agent's note says where it came from. A name that is already taken gets `-2`. Each token is carried over once, by its digest: an agent you later revoke, remove or give a new token is not made again from it. From then on they are agents like any other, to be moved and revoked under Agents. What 0.3's admin token could do besides the settings (make tokens, change the password, end browser sessions) is the owner's alone now (see [The leash](agent-model.md#the-leash)).
 
 The tokens themselves stay in the stored settings, where nothing reads them any more, so that a server rolled back to 0.3 finds the tokens its clients hold. Agents made after the upgrade, and anything they were granted, do not exist for 0.3.
 
@@ -338,7 +338,7 @@ Given a command instead of a flag, `main.js` is the command line of the agents:
 | `call <operation> [key=value …]` | Runs one operation through the running service's `/v1`, as the agent whose token is in `MAILSIFT_TOKEN`, at `MAILSIFT_URL` (`http://127.0.0.1:8410` by default), and prints the answer as JSON. A value that reads as JSON is taken as that. |
 | `operations [detail=true]` | Lists the operations, with whether that agent may run each. |
 
-`agent` and `agents` write to the database directly and need no token and no password: whoever can run a command on the machine is the owner. They are how the first agent is made on a server nobody has opened in a browser, and how an agent is stopped when the page cannot be reached. `call` and `operations` are a client like any other and need an agent's token; see [Agents](agents.md#the-command-line). In Docker:
+`agent` and `agents` write to the database directly and need no token and no password: whoever can run a command on the machine is the owner. They are how the first agent is made on a server nobody has opened in a browser, and how an agent is stopped when the page cannot be reached. `call` and `operations` are a client like any other and need an agent's token; see [Agents](agent-model.md#the-command-line). In Docker:
 
 ```bash
 docker compose exec mailsift node dist/src/main.js agent hermes --note "works the queue at night"

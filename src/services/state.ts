@@ -1982,12 +1982,20 @@ export class StateStore {
    * to be told of the message is told now. Returns the row, or undefined when
    * nobody had it.
    */
-  releaseMail(idOrKey: string, onlyFrom?: string): MailRow | undefined {
+  releaseMail(idOrKey: string, onlyFrom?: string, byOwner = false): MailRow | undefined {
     const key = this.keyOf(idOrKey);
     const before = key === undefined ? undefined : this.getMail(key);
     if (!key || !before?.takenBy) return undefined;
     if (onlyFrom !== undefined && before.takenBy !== onlyFrom) return undefined;
     const waiting = before.notifyAt !== null && before.notifyAt > now();
+    if (byOwner) {
+      // The owner took it over, at the page: they have it in front of them, and are told of it nowhere.
+      this.db.prepare('UPDATE seen SET taken_by = NULL, taken_until = NULL, notify_at = CASE WHEN ? THEN NULL ELSE notify_at END WHERE dedup_key = ?')
+        .run(waiting ? 1 : 0, key);
+      if (waiting) this.db.prepare('DELETE FROM notification_outbox WHERE notification_key = ? AND delivered_at IS NULL').run(key);
+      this.bumpMailRevision();
+      return this.getMail(key);
+    }
     const soon = tellSoon();
     this.db.prepare(
       'UPDATE seen SET taken_by = NULL, taken_until = NULL, notify_at = CASE WHEN ? THEN ? ELSE notify_at END WHERE dedup_key = ?',

@@ -1877,6 +1877,8 @@ export function buildCatalogue(env: Env): Catalogue {
       },
       async (args) => {
         const key = storedRef(refOf(args.messageId, args.account));
+        // handled settles the message, as mark_handled does: not one handed to the owner, or another agent's.
+        if (args.label === 'handled') queueGuard(key);
         const row = store.getMail(key);
         // Kept either way; toward a sender rule only from a caller that may change the rules.
         const counted = principal.kind === 'owner' || may(principal, 'rules');

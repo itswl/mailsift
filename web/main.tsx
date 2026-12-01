@@ -59,7 +59,11 @@ async function signOut(): Promise<void> {
     await auth('/signout');
   } catch { /* the cookie is this device's to drop either way */ }
   try {
-    localStorage.removeItem('ms-overview');
+    // What this device kept of the mail goes with the session: the last overview, the drafts, and whose
+    // pictures load. How the page looks and which language it speaks are the device's, and stay.
+    for (const key of Object.keys(localStorage)) {
+      if (key === 'ms-overview' || key.startsWith('ms-draft:') || key === 'ms-images-from' || key === 'imagesFrom') localStorage.removeItem(key);
+    }
     const registration = await navigator.serviceWorker?.getRegistration();
     registration?.active?.postMessage({ type: 'signout' });
   } catch { /* nothing kept */ }

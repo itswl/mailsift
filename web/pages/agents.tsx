@@ -138,8 +138,12 @@ function Standing(props: { listing: Listing; onSaved: () => void }): JSX.Element
   const { listing } = props;
   const [text, setText] = useState(listing.instructions);
   const [hold, setHold] = useState(String(listing.firstLook.holdSeconds));
-  useEffect(() => { setText(listing.instructions); setHold(String(listing.firstLook.holdSeconds)); }, [listing.instructions, listing.firstLook.holdSeconds]);
-  const dirty = text !== listing.instructions || Number(hold) !== listing.firstLook.holdSeconds;
+  const [kept, setKept] = useState(String(listing.firstLook.takenForMinutes));
+  const reset = (): void => {
+    setText(listing.instructions); setHold(String(listing.firstLook.holdSeconds)); setKept(String(listing.firstLook.takenForMinutes));
+  };
+  useEffect(reset, [listing.instructions, listing.firstLook.holdSeconds, listing.firstLook.takenForMinutes]);
+  const dirty = text !== listing.instructions || Number(hold) !== listing.firstLook.holdSeconds || Number(kept) !== listing.firstLook.takenForMinutes;
   const listening = listing.agents.filter((agent) => agent.listening).map((agent) => agent.name);
   return (
     <section class="section">
@@ -160,21 +164,31 @@ function Standing(props: { listing: Listing; onSaved: () => void }): JSX.Element
           </div>
           <span class="field-help">
             {t('agents.firstLookHelp')}{' '}
-            {Number(hold) > 0 && (listening.length ? t('agents.firstLookOn', { names: listening.join(', ') }) : t('agents.firstLookIdle'))}{' '}
-            {t('agents.takenFor', { n: listing.firstLook.takenForMinutes })}
+            {Number(hold) > 0 && (listening.length ? t('agents.firstLookOn', { names: listening.join(', ') }) : t('agents.firstLookIdle'))}
           </span>
+        </label>
+        <label class="field">
+          <span class="field-label">{t('agents.keptFor')}</span>
+          <div class="row">
+            <select class="select" style="max-width:260px" value={kept} onChange={(event) => setKept((event.target as HTMLSelectElement).value)}>
+              {[5, 10, 15, 30, 60, 120, 240].concat([5, 10, 15, 30, 60, 120, 240].includes(Number(kept)) ? [] : [Number(kept)]).sort((a, b) => a - b).map((minutes) => (
+                <option value={String(minutes)} key={minutes}>{t('agents.keptMinutes', { n: minutes })}</option>
+              ))}
+            </select>
+          </div>
+          <span class="field-help">{t('agents.keptHelp')}</span>
         </label>
         {dirty && (
           <div class="row" style="margin-top:14px">
             <Do
               class="btn primary"
               onDo={async () => {
-                await call('update_settings', { values: { AGENT_INSTRUCTIONS: text, AGENT_HOLD_SECONDS: hold } });
+                await call('update_settings', { values: { AGENT_INSTRUCTIONS: text, AGENT_HOLD_SECONDS: hold, AGENT_TAKEN_MINUTES: kept } });
                 toast(t('do.saved'));
                 props.onSaved();
               }}
             >{t('do.save')}</Do>
-            <button class="btn quiet" onClick={() => { setText(listing.instructions); setHold(String(listing.firstLook.holdSeconds)); }}>{t('do.cancel')}</button>
+            <button class="btn quiet" onClick={reset}>{t('do.cancel')}</button>
           </div>
         )}
       </div>

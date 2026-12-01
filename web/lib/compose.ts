@@ -14,6 +14,12 @@ export interface ComposeStart {
   account?: string;
   /** An agent's letter, opened to be changed: sent, it goes in the owner's name and settles the proposal. */
   proposal?: Proposal;
+  /**
+   * The letter as it was sent, put back in front of its writer (taken back,
+   * refused, or not confirmed): its id, so that the same letter sent again is
+   * known as one already on its way, and its files, which no draft keeps.
+   */
+  carry?: { id: string; files: Array<{ name: string; type: string; size: number; data: string }> };
 }
 
 export const composing = signal<ComposeStart | null>(null);

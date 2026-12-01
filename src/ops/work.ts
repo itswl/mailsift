@@ -216,7 +216,8 @@ export function defineWork(b: Builder): void {
       description:
         'Give back a message you took, without settling it: you cannot finish with it, and it does not need the owner ' +
         'more than it did. It is nobody\'s again, and if taking it had kept it from the owner they are told now, as ' +
-        'it was judged. To say that it needs a person, and why, use hand_to_owner instead.',
+        'it was judged. To say that it needs a person, and why, use hand_to_owner instead. The owner calling it takes ' +
+        'the message over from the agent that has it, and is told of it nowhere: they have it in front of them.',
       inputSchema: {
         messageId: z.string().min(1).max(5000),
         account: z.string().min(3).max(320).optional(),

@@ -127,7 +127,7 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
   const [withSignature, setWithSignature] = useState(asked['signature'] !== false);
   const [originals, setOriginals] = useState<Original[]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
-  const [files, setFiles] = useState<File64[]>([]);
+  const [files, setFiles] = useState<File64[]>(start.carry?.files ?? []);
   // The files the agent attached to the letter it asked to send: shown by name, kept unless taken off, never held here.
   const [askedFiles, setAskedFiles] = useState<Array<{ index: number; name: string; size?: number }>>(
     Array.isArray(asked['attachments']) ? asked['attachments'] as Array<{ index: number; name: string; size?: number }> : [],
@@ -221,7 +221,8 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
     if (start.mode !== 'forward' && !text.trim()) { setProblem(t('write.needText')); return; }
     if (!from && start.mode === 'new') { setProblem(t('write.noMailbox')); return; }
     setProblem('');
-    const id = letterId();
+    // A letter put back and sent again keeps its id: if the first went after all, it is not sent twice.
+    const id = start.carry?.id ?? letterId();
     const letter: Record<string, unknown> = {
       id, text, to: toList.list, cc: ccList.list, bcc: bccList.list, subject, signature: withSignature, language: lang.value,
       ...(files.length || (start.proposal && askedAttachments) ? {
@@ -235,7 +236,7 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
         ? { forward: start.messageId, includeAttachments: chosen, ...(from ? { from } : {}) }
         : start.mode === 'new' ? { account: from } : { replyTo: start.messageId, replyAll: start.mode === 'replyAll', quote: withQuote && Boolean(quoted) }),
     };
-    const again: ComposeStart = start;
+    const again: ComposeStart = { ...start, carry: { id, files } };
     props.onClose();
     // Five seconds to take it back; then it leaves.
     let left = 5;
@@ -265,7 +266,9 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
         void refreshOverview().catch(() => undefined);
       } catch (error) {
         const failure = error as ApiError;
-        if (failure.message?.includes('send_timeout')) toast(t('write.unconfirmed'), { bad: true, ms: 9000 });
+        if (failure.message?.includes('send_timeout')) {
+          toast(t('write.unconfirmed'), { bad: true, ms: 12000, action: { label: t('write.openAgain'), run: () => startCompose(again) } });
+        }
         else {
           sayFailed(error);
           // Nothing left: the letter is put back in front of its writer.

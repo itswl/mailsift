@@ -151,7 +151,7 @@ export function releaseMail(
 ): MailRow | undefined {
   const before = store.getMail(key);
   const holder = before?.takenBy ?? undefined;
-  const row = store.releaseMail(key, by.from);
+  const row = store.releaseMail(key, by.from, by.why === 'owner');
   if (!row) return undefined;
   record(store, {
     actor: by.actor, op: 'release_mail', outcome: 'done', key: row.dedupKey, account: row.account,

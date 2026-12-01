@@ -176,7 +176,7 @@ const entry = process.argv[1];
 if (entry && (entry.endsWith('mcp.ts') || entry.endsWith('mcp.js'))) {
   process.stderr.write(
     'mailsift: the MCP server is not run as a process of its own. Point the client at the mailsift server instead: '
-    + 'its /mcp address over HTTP, with an agent\'s token from the page (Agents → Add agent; see docs/agents.md).\n',
+    + 'its /mcp address over HTTP, with an agent\'s token from the page (Agents → Add agent; see docs/agent-model.md).\n',
   );
   process.exit(1);
 }

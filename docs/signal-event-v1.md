@@ -50,7 +50,7 @@ credentials or tokens.
 ## A message an agent hands over
 
 When an agent hands a message to the owner (`hand_to_owner`, see
-[Handing over](agents.md#handing-over)), the webhook is told of it again, at once,
+[Handing over](agent-model.md#handing-over)), the webhook is told of it again, at once,
 in the same shape. It names the same message as its first notification:
 `type` is still `email.received`, and `source_event_id`, `dedup_key`,
 `evidence_ref` and `occurred_at` (when the message arrived, not when it was handed
@@ -68,4 +68,4 @@ While an agent is at work, a first notification can also come later than the
 message: when the agent's first look ends (`AGENT_HOLD_SECONDS`), or, for a message
 an agent took, when it gives the message back or its time runs out
 (`AGENT_TAKEN_MINUTES`). It does not come at all for a message the agent settled
-first. See [The first look](agents.md#the-first-look).
+first. See [The first look](agent-model.md#the-first-look).

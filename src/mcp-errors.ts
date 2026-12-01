@@ -42,7 +42,7 @@ const HINTS: Record<McpErrorCode, string | undefined> = {
   ATTACHMENT_UNSUPPORTED:
     'Skipped by the size or type limit. list_attachments shows each file with its type and size.',
   ACTION_REFUSED: 'The action or destination is not allowed. Read the manage_mail schema for the permitted set.',
-  WRITE_DISABLED: 'This deployment has no write credential configured, so the mailbox cannot be changed.',
+  WRITE_DISABLED: 'This server does not allow it as it is set up (sending turned off in its settings, say). Only the owner can change that, in the page; do not try another way round.',
   NOT_GRANTED:
     'You are not granted this. whoami lists what you are granted and on which rung; only the owner can change it, in the page under Agents.',
   OWNER_ONLY:

@@ -45,23 +45,23 @@ describe('the size of a letter', () => {
 });
 
 describe('the agents, as the documents name them', () => {
-  const agents = read('docs/agents.md');
+  const agents = read('docs/agent-model.md');
 
-  it('names every operation of the catalogue in docs/agents.md, each with its grant', () => {
+  it('names every operation of the catalogue in docs/agent-model.md, each with its grant', () => {
     for (const name of Object.keys(STANDING)) {
       expect(agents, name).toContain(`| \`${name}\` |`);
     }
   });
 
-  it('names every grant in docs/agents.md', () => {
+  it('names every grant in docs/agent-model.md', () => {
     for (const grant of GRANTS) {
       expect(agents, grant).toContain(`| \`${grant}\` |`);
     }
   });
 
   it('is linked from both READMEs', () => {
-    expect(read('README.md')).toContain('](docs/agents.md)');
-    expect(read('README.zh-CN.md')).toContain('](docs/agents.md)');
+    expect(read('README.md')).toContain('](docs/agent-model.md)');
+    expect(read('README.zh-CN.md')).toContain('](docs/agent-model.md)');
   });
 
   it('describes in docs/configuration.md every setting of the agents section', () => {

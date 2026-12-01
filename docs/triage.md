@@ -19,7 +19,7 @@ This page explains how mailsift decides what a message is worth, and what it sen
 
 The result is a level (`critical`, `warning` or `info`), a category, a one-line summary, the reason, and a deadline when there is one. The level decides what is pushed and what waits for the digest (see [Configuration](configuration.md#what-gets-pushed)).
 
-An agent changes when you are told, not how a message was judged. While one is at work it has a short first look before a message is pushed, and it can hand you a message whatever its level (see [Agents](agents.md#the-first-look)). That notification is sent at least as a warning, its summary leads with the agent's name and reason, and it is marked as decided by `agent` (`decided_by` in the webhook payload); the stored judgement stays as it was.
+An agent changes when you are told, not how a message was judged. While one is at work it has a short first look before a message is pushed, and it can hand you a message whatever its level (see [Agents](agent-model.md#the-first-look)). That notification is sent at least as a warning, its summary leads with the agent's name and reason, and it is marked as decided by `agent` (`decided_by` in the webhook payload); the stored judgement stays as it was.
 
 ## What the model is shown
 
@@ -71,7 +71,7 @@ After that many consecutive failures, mailsift sends an outage alert. When calls
 
 ## Verification codes and sign-in links
 
-A verification code appears in the Feishu card itself; the webhook payload and the signal event only say that one arrived. In the [page](web-view.md#verification-codes) the code is set large and copies on tap. No agent is shown a stored code unless you grant it `codes` (see [Reading, and codes](agents.md#reading-and-codes)), and none is ever held for an agent's first look.
+A verification code appears in the Feishu card itself; the webhook payload and the signal event only say that one arrived. In the [page](web-view.md#verification-codes) the code is set large and copies on tap. No agent is shown a stored code unless you grant it `codes` (see [Reading, and codes](agent-model.md#reading-and-codes)), and none is ever held for an agent's first look.
 
 Settings → Privacy and retention → **Judge codes and sign-in links locally** (`LLM_SKIP_SENSITIVE`, on by default) keeps verification codes, one-time passwords, and auth-code messages in the local keyword/rule path. They remain eligible for normal notifications, but their content is never sent to the configured LLM.
 
