@@ -304,9 +304,9 @@ export const SECRET_KEYS = new Set(SETTING_FIELDS.filter((field) => field.type =
 /**
  * The three API tokens of 0.3 (read, write, admin). They are no longer
  * settings: each is carried over once as an agent of its own (see
- * agents/registry.ts, adoptLegacyTokens) and then leaves the stored
- * settings. Named here so that a database from 0.3 still hands them to the
- * process on its first start, which is when they are carried over.
+ * agents/registry.ts, adoptLegacyTokens). Named here so that a database from
+ * 0.3 still hands them to the process, which is how they are carried over,
+ * and kept, so that a server rolled back to 0.3 still has them.
  */
 export const ACCESS_TOKEN_KEYS = ['MCP_TOKEN', 'MCP_WRITE_TOKEN', 'MCP_ADMIN_TOKEN'] as const;
 

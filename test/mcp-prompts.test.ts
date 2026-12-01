@@ -84,3 +84,17 @@ describe('review_triage', () => {
     expect(text).toContain('Never record feedback on a verification code');
   });
 });
+
+describe('work_the_queue', () => {
+  it('fixes the order of an agent’s pass: grants and the owner’s word first, decisions, then each first look before its time', async () => {
+    const { renderWorkTheQueue } = await import('../src/mcp-prompts.js');
+    const text = renderWorkTheQueue({ wait: '30' });
+    const at = (word: string) => text.indexOf(word);
+    expect(at('whoami')).toBeGreaterThan(-1);
+    expect(at('whoami')).toBeLessThan(at('list_work with wait=30'));
+    expect(at('Read every decision')).toBeLessThan(at('For each firstLook'));
+    for (const tool of ['hand_to_owner', 'mark_handled', 'take_mail', 'release_mail']) expect(text).toContain(tool);
+    expect(text).toContain('do not call it again');
+    expect(renderWorkTheQueue({})).not.toContain('wait=');
+  });
+});

@@ -23,10 +23,8 @@ import { skillCatalogOrNone, SKILL_URI } from './mcp-skills.js';
 import { MCP_MAX_REQUEST_BODY_BYTES, type InFlight } from './ops/catalogue.js';
 import { PushDispatcher, type PushDispatcherOptions } from './services/push-dispatcher.js';
 import { bootId, serverMode, startedAt } from './services/runtime-control.js';
-import { updateSettings } from './services/settings-store.js';
 import { StateStore } from './services/state.js';
 import { HEARTBEAT_KEY, type PollStats } from './services/watcher.js';
-import { ACCESS_TOKEN_KEYS } from './settings-catalog.js';
 import { publicAsset, routeSite, type SiteOptions } from './site.js';
 import { APP_VERSION } from './version.js';
 import { insecureChannelResponse, requestChannel } from './web-access.js';
@@ -198,11 +196,13 @@ export interface ListenOptions {
 }
 
 /**
- * The tokens of 0.3, carried over once as agents of their own and then taken
- * out of the stored settings, where they no longer belong. A client connected
- * before the upgrade goes on working with exactly what it had.
+ * The tokens of 0.3, carried over once as agents of their own, so that a
+ * client connected before the upgrade goes on working with exactly what it
+ * had. The stored settings keep them: nothing reads them there any more, and
+ * a server rolled back to 0.3 finds the tokens its clients hold instead of
+ * making new ones.
  */
-function carryOverTokens(fromSettings: boolean): void {
+function carryOverTokens(): void {
   const tokens = {
     read: process.env.MCP_TOKEN, write: process.env.MCP_WRITE_TOKEN, admin: process.env.MCP_ADMIN_TOKEN,
   };
@@ -215,14 +215,6 @@ function carryOverTokens(fromSettings: boolean): void {
     }
   } finally {
     store.close();
-  }
-  if (!fromSettings) return;
-  try {
-    updateSettings((doc) => {
-      for (const key of ACCESS_TOKEN_KEYS) delete doc.values[key];
-    });
-  } catch (error) {
-    console.error('mailsift: the old API tokens could not be removed from the stored settings:', error);
   }
 }
 
@@ -242,7 +234,7 @@ export async function startHttp(options: ListenOptions = {}): Promise<Server> {
     onRefresh: options.onRefresh,
     backend: options.backend,
   };
-  carryOverTokens(Boolean(options.adminAuth));
+  carryOverTokens();
   // Read once, here: every server made below is given what this read found (mcp-skills.ts).
   const skills = await skillCatalogOrNone();
 
