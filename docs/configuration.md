@@ -1,6 +1,6 @@
 # Configuration
 
-Everything is configured in the web view, under **Settings** (the gear icon in the mail view, or `/settings`), signed in with the administrator password. The sections are Mailboxes, AI model, Notifications, Triage rules, Checking and digest, Privacy and retention, Web mail, Access and Advanced; the less common settings of a section are under its **More options**. Each field has its default as a placeholder and a line of help. This page explains what needs more than that. An MCP client holding the admin token reaches the same settings, each with its help and limits, through `get_settings` and `update_settings`; see [MCP](mcp.md#settings-and-the-admin-token).
+Everything is configured in the page, under **Settings**, signed in with the administrator password. Settings lists Mailboxes and This device, then the sections AI model, Notifications, Triage rules, Checking and digest, Privacy and retention, Web mail, Gmail and Outlook sign-in, Access and Advanced; the less common settings of a section are under its **More options**. Each field has its default and a line of help. The agents' own settings are on the Agents page (see [Agents](#agents)). This page explains what needs more than that. An agent granted `settings` reaches the same settings, each with its help and limits, through `get_settings` and `update_settings`, and one granted `rules` the four rules that decide mail without a model; see [MCP](mcp.md#rules-and-settings).
 
 A setting is named here by its section and label. The key the code reads is given in backticks where it helps, because the log and `--check` use it. How a save is applied, and which saves restart the service, is in [Deployment](deployment.md#how-saved-settings-are-applied).
 
@@ -15,20 +15,25 @@ A setting is named here by its section and label. The key the code reads is give
 - [Polling and limits](#polling-and-limits)
 - [Real-time wake-ups with IMAP IDLE](#real-time-wake-ups-with-imap-idle)
 - [Alerts](#alerts)
+- [Agents](#agents)
+- [Access](#access)
 
-The AI model settings are described in [Triage](triage.md), the Access settings in [Deployment](deployment.md#signing-in) and [MCP](mcp.md#connecting), and what the web view does with the settings below in [Web view](web-view.md).
+The AI model settings are described in [Triage](triage.md), and what the page does with the settings below in [Web view](web-view.md).
 
 ## Mailboxes and folders
 
-Settings → Mailboxes lists the mailboxes, each marked Ready, Off, Needs sign-in, Needs password or Check settings. **Add mailbox** opens a dialog; any number can be added.
+Settings → Mailboxes lists the mailboxes, each marked Checked, Switched off, Needs sign-in, Needs a password or Settings incomplete, Not answering while it fails, and "reads only" when it cannot send. **Add mailbox** opens a form; any number can be added.
 
-- **Provider**: a preset that knows the provider's servers. QQ Mail, Tencent Exmail, NetEase 163 and 126, Sina Mail, Alibaba Mail, Feishu Mail, Lark Mail, Gmail (Google sign-in), Gmail (app password), Outlook / Microsoft 365, iCloud Mail, Fastmail, Yahoo Mail, Zoho Mail, Yandex Mail and GMX, or **Other IMAP server**, for which you enter the server.
-- **Email address** and **App password**. Most providers want an app password (or authorization code) created in their settings, with IMAP turned on, rather than your login password. Gmail (Google sign-in) and Outlook / Microsoft 365 sign in with OAuth instead; see [Deployment](deployment.md#gmail-and-outlook-sign-in).
-- **Display name**: how the mailbox is named in notifications and the web view.
-- **Folders to check**: **Inbox and spam** (the default), **All folders except Sent, Drafts and Trash**, which also leaves out provider-wide views such as Gmail's All Mail, or **Choose folders**, whose list appears after **Test connection**. The spam folder is found per provider and checked like the inbox.
-- **Server and sending**: **IMAP server**, **IMAP port** and **Use SSL/TLS** for a server of your own; **SMTP server**, **SMTP port** and **Send as (name)** for sending (see [Sending mail](#sending-mail)); and the **Authentication-Results server ID** (see [Reading a message](web-view.md#reading-a-message)).
+- **Provider**: a preset that knows the provider's servers: QQ, Tencent Exmail, 163, 126, Sina, Aliyun, Feishu, Lark, Gmail (OAuth), Gmail (app password), Outlook (OAuth), iCloud, Fastmail, Yahoo, Zoho, Yandex and GMX, or **IMAP (any server)**, for which you enter its **IMAP host** and **Port**.
+- **Email address** and **Password or app password**. Most providers want an app password (or authorization code) created in their settings, with IMAP turned on, rather than your login password. Gmail (OAuth) and Outlook (OAuth) sign in instead, with **Sign in with Google** or **Microsoft**; see [Deployment](deployment.md#gmail-and-outlook-sign-in).
+- **Name shown here**: how the mailbox is named in notifications and the page.
+- Under **More options**: **Your name on mail you send** (see [Sending mail](#sending-mail)); **Folders to watch**; the **IMAP host** and **Port** of a preset, to use other ones; and the **SMTP host** and **SMTP port** for sending.
+- **Folders to watch** is a comma-separated list, and empty watches the inbox and spam (`INBOX, spam`). `spam` names the spam folder, which is found per provider and checked like the inbox; `all` names every folder except Sent, Drafts and Trash, and leaves out provider-wide views such as Gmail's All Mail; anything else is a folder's path. `npm run probe` lists the folders a server offers (see [Commands](deployment.md#commands)).
+- **Check this mailbox**: turned off, it stops checking a mailbox without forgetting it.
 
-**Test connection** signs in once and lists the mailbox's folders. A saved password is never shown again: leave the field empty to keep it. Turning off **Check this mailbox** stops checking a mailbox without forgetting it. Deleting one stops checking it and forgets its password or OAuth record; mail on the server is not touched. From a terminal, `npm run probe` lists the folders a server offers (see [Commands](deployment.md#commands)).
+**Test connection** signs in once and says how many folders it found. A saved password is never shown again: leave the field empty to keep it. **Remove this mailbox** stops checking it and forgets its password or OAuth record; mail on the server is not touched.
+
+Two fields of a mailbox are not in the page's form: whether its IMAP connection is TLS from the first byte (`ssl`, on unless set off, for a server whose port starts in plain text), and the **Authentication-Results server ID** (`authservId`, see [Reading a message](web-view.md#reading-a-message)). `manage_mailbox` sets them, for an agent granted `settings`; a save from the page keeps what is stored for both.
 
 ## Forwarding between mailboxes
 
@@ -74,32 +79,32 @@ Outlook has two forwarding mechanisms that know nothing of each other, which mak
 
 Turning off the first does not turn off the second. If copies keep coming after Forwarding is off, look under Rules for one whose action is "Forward to". A copy made by a rule carries headers such as `x-ms-exchange-generated-message-source: Mailbox Rules Agent`, `X-MS-Exchange-Inbox-Rules-Loop` and `auto-submitted: auto-generated`. Gmail's forwarding keeps the original sender, like Outlook's account forwarding.
 
-Settings → Triage rules → More options → **Ignore copies forwarded between your own mailboxes** (`SUPPRESS_SELF_FORWARDS`, on by default) recognises a copy whose sender is one of your other watched mailboxes, as an inbox rule produces, and files it as `Forwarded copy`: not pushed, not in the digest, no model call. The record stays, and `list_mail` with the category `Forwarded copy` finds it. Mail you send to yourself inside a single mailbox is unaffected, and a sender listed under **Always important senders** still wins. For the same reason a message forwarded from the web view or `send_mail` only to your own mailboxes stays in the queue where it is: the copy that arrives is not put before you again.
+Settings → Triage rules → More options → **Ignore copies forwarded between your own mailboxes** (`SUPPRESS_SELF_FORWARDS`, on by default) recognises a copy whose sender is one of your other watched mailboxes, as an inbox rule produces, and files it as `Forwarded copy`: not pushed, not in the digest, no model call. The record stays, and `list_mail` with the category `Forwarded copy` finds it. Mail you send to yourself inside a single mailbox is unaffected, and a sender listed under **Always important senders** still wins. For the same reason a message forwarded from the page or by an agent only to your own mailboxes stays in the queue where it is: the copy that arrives is not put before you again.
 
 The check is on the sender, so it catches forwards that rewrite the sender and not those that keep it (Outlook's account forwarding, Gmail's forwarding). Those keep the original Message-ID, and recognising them would take deduplication across mailboxes, which mailsift does not do; turn such a forward off.
 
 ## Sending mail
 
-Sending is available to the owner in the [web view](web-view.md#writing), and to an MCP client only when it presents the write token or the admin token, which carries it. A reply, forward, or new message leaves through the provider's own encrypted SMTP submission server, signed in with the mailbox's credential.
+Sending is available to you in the [page](web-view.md#writing), and to an agent granted `send`; on Ask me, each of its letters waits for your word (see [Proposals](agents.md#proposals)). A reply, forward, or new message leaves through the provider's own encrypted SMTP submission server, signed in with the mailbox's credential.
 
 Every provider preset knows its server, so most mailboxes need nothing here. The exceptions:
 
-- **A custom host** has no known submission server. Enter its **SMTP server** and **SMTP port** under the mailbox's Server and sending. Port 465 is TLS from the first byte; any other port must offer STARTTLS. There is no setting that sends a password unencrypted.
+- **A custom host** has no known submission server. Enter its **SMTP host** and **SMTP port** under the mailbox's More options. Port 465 is TLS from the first byte; any other port must offer STARTTLS. There is no setting that sends a password unencrypted.
 - **Outlook with OAuth** asks for permission to send when it signs in while sending is on. The Microsoft app needs the delegated `SMTP.Send` permission; see [Deployment](deployment.md#gmail-and-outlook-sign-in). Gmail's OAuth scope already covers sending.
 
-**Send as (name)** is the name mail is sent under; without it the bare address is used. The sender is always the mailbox's own address.
+**Your name on mail you send** is the name mail is sent under; without it the bare address is used. The sender is always the mailbox's own address.
 
 Gmail, Outlook and QQ file a copy of what was sent into Sent by themselves. For every other provider mailsift appends the copy over IMAP.
 
 Turning off Settings → Web mail → **Allow sending from the web view and MCP** (`SMTP_ENABLED`) switches sending off for every mailbox, and so does Settings → Notifications → More options → **Dry run**.
 
-Settings → Web mail → More options → **Attachment limit per letter (bytes)** (`SMTP_ATTACHMENT_MAX_BYTES`) is how many bytes of files one message may carry, decoded, counting the files added in the web view and those a forward carries on from the original: 20 MiB (`20971520`) by default, and never more than 35 MiB however it is set. Files grow by a third when they are encoded for mail, and most providers take about 25 MB of files on a message (about 35 MB as the message travels): the default, about 28 MB as it travels, is within that, so raise it only for a provider known to take more. A message also carries at most twenty files. The web view refuses what would go over before it sends, and the server refuses it again with `send_too_large` and the limit. Behind a reverse proxy, the proxy has to accept a request of that size for `/api/send` (the files in base64 and the letter: at least `client_max_body_size 30m` in nginx for the default, `48m` for the ceiling), or it refuses the letter before mailsift sees it; see [Behind a reverse proxy](web-view.md#behind-a-reverse-proxy).
+Settings → Web mail → More options → **Attachment limit per letter (bytes)** (`SMTP_ATTACHMENT_MAX_BYTES`) is how many bytes of files one message may carry, decoded, counting the files added in the page and those a forward carries on from the original: 20 MiB (`20971520`) by default, and never more than 35 MiB however it is set. Files grow by a third when they are encoded for mail, and most providers take about 25 MB of files on a message (about 35 MB as the message travels): the default, about 28 MB as it travels, is within that, so raise it only for a provider known to take more. A message also carries at most twenty files. The page refuses what would go over before it sends, and the server refuses it again with `send_too_large` and the limit. Behind a reverse proxy, the proxy has to accept a request of that size for `/v1/send_mail` (the files in base64 and the letter: at least `client_max_body_size 30m` in nginx for the default, `48m` for the ceiling), or it refuses the letter before mailsift sees it; see [Behind a reverse proxy](web-view.md#behind-a-reverse-proxy).
 
-The **Authentication-Results server ID** is unrelated to sending but lives beside these settings: it names the server that receives this mailbox's mail, so the reader can tell a provider's verdict on a sender from one the sender wrote. See [Reading a message](web-view.md#reading-a-message).
+The **Authentication-Results server ID** (`authservId`) is unrelated to sending: it names the server that receives this mailbox's mail, so the reader can tell a provider's verdict on a sender from one the sender wrote. See [Reading a message](web-view.md#reading-a-message).
 
 ## Your sent mail
 
-Settings → Privacy and retention → **Read Sent folders into conversations** (`SENT_MAIL_ENABLED`, on by default) has the poll read each mailbox's Sent folder, after the folders it monitors, and store what you sent, so that a conversation in the web view and in MCP has both sides, a message you answered from another mail client leaves the queue, and the composer can suggest the people you write to. What is sent from the web view or through `send_mail` is stored the moment it leaves. It is one switch for every mailbox.
+Settings → Privacy and retention → **Read Sent folders into conversations** (`SENT_MAIL_ENABLED`, on by default) has the poll read each mailbox's Sent folder, after the folders it monitors, and store what you sent, so that a conversation in the page and for agents has both sides, a message you answered from another mail client leaves the queue, and the composer can suggest the people you write to. What is sent through `send_mail`, from the page or by an agent, is stored the moment it leaves. It is one switch for every mailbox.
 
 A sent message is stored locally, in the state database, like the snippets of the mail you receive: who it went to (Bcc included), its subject and date, the names of its files, and the text you wrote without the quoted history below it, at most 8,000 characters. It is used for the conversation only. It is never judged, never sent to the model, never notified, never in a digest, and never in the queue, the list or the search. It is removed with everything else after the retention period (**Keep triage records for**, below), counted from the day it was sent.
 
@@ -111,7 +116,7 @@ Turning it off stops reading Sent and stops storing what is sent from mailsift. 
 
 ## Outputs
 
-Settings → Notifications. External outputs are optional and can be used together. With neither, mail is still triaged and shown in the web view, and browser notifications still work, but no daily digest is sent: the digest needs a destination outside mailsift. Browser notifications are turned on per device with the bell in the mail view (see [Notifications](web-view.md#notifications)); turning off **Browser notifications** here removes the feature.
+Settings → Notifications. External outputs are optional and can be used together. With neither, mail is still triaged and shown in the page, and browser notifications still work, but no daily digest is sent: the digest needs a destination outside mailsift. Browser notifications are turned on per device under Settings → This device (see [Notifications](web-view.md#notifications)); turning off **Browser notifications** here removes the feature.
 
 - **Feishu or Lark**: **Feishu / Lark bot webhook** is a custom bot's webhook (in the group: Group settings → Bots → Add bot → Custom bot). **Feishu signing secret** is needed only when the bot verifies signatures. **Feishu receives** (`FEISHU_MIN_IMPORTANCE`) raises the bar for Feishu alone.
 - **Webhook**: **Webhook address** is the complete endpoint each push is posted to as JSON. **Webhook token**, when set, is sent as a `token` header.
@@ -124,7 +129,7 @@ A verification code appears in the Feishu card itself. The webhook payload only 
 
 Webhook deliveries carry the `mail` / `triage` payload and a small source-neutral `signal.v1` event. It carries the triage summary and an MCP lookup reference instead of copying the raw message body. The reference can fetch a bounded normalized body from IMAP on demand without persisting it; Settings → Advanced → **MCP: body characters returned** (`MCP_LIVE_BODY_CHARS`) caps the returned body. Live lookup is read-only and bounded by the other MCP limits in Advanced (`MCP_LIVE_SOURCE_BYTES`, `MCP_LIVE_LOOKBACK_DAYS`, `MCP_LIVE_SEARCH_MAX_MESSAGES`).
 
-The reference needs an MCP token as its bearer credential; generate one under Settings → Access → MCP. Credentials are accepted only over HTTPS or at a localhost address; see [Deployment](deployment.md#reaching-it-from-another-computer). See [signal-event-v1.md](signal-event-v1.md) for the contract.
+The reference needs an agent's token as its bearer credential (Agents → Add agent; an observer, which only reads, is enough). Credentials are accepted only over HTTPS or at a localhost address; see [Deployment](deployment.md#reaching-it-from-another-computer). See [signal-event-v1.md](signal-event-v1.md) for the contract.
 
 ### Delivery retries
 
@@ -138,6 +143,8 @@ Triage rates every message `critical`, `warning` or `info`. Settings → Triage 
 
 More options → **Importance boost for mail in spam** (`SPAM_RANK_BONUS`) lifts spam-folder mail by whole importance levels, so with the default Warning and above a boost of `1` pushes every spam-folder message: warning and critical were already above the line and info now sits on it. Leave it at `0` unless **Push in real time** is Critical only and you want spam-folder warnings to break through anyway. Catching a message wrongly filed as spam does not need it, because triage assesses spam normally and rates a real bill or code warning or critical there. The boost applies to every delivery decision, an output's own threshold such as **Feishu receives** included. `--check` warns about the combinations that deliver the whole spam folder.
 
+Two things change when, not whether, a message is pushed. While an agent is at work, a message that would be pushed waits for the agent's first look before it goes (verification codes and sign-in links never wait), and is not pushed at all if the agent settles it first. And an agent can hand you a message whatever its level, which is pushed at once, at least as a warning, with the agent's reason. See [The first look](agents.md#the-first-look) and [Handing over](agents.md#handing-over).
+
 ## Your own rules
 
 Settings → Triage rules → **About you** (`MAIL_CONTEXT`) is a few sentences about you that the LLM reads with every batch: who you are and what you want pushed. Leave out secrets.
@@ -146,9 +153,9 @@ Settings → Triage rules → **About you** (`MAIL_CONTEXT`) is a few sentences 
 
 More options → **Fallback keywords** (`MAIL_KEYWORDS`) are the keywords the local fallback looks for, on top of its built-in list, when no LLM is configured or it fails; see [Triage](triage.md#when-the-llm-fails).
 
-Feedback becomes rules too. After two feedback records for the same sender, recorded through MCP `record_feedback` or by correcting a judgement in the web view, `missed` feedback infers an always-important rule and `false_positive` feedback infers a never-important rule. Putting a message in spam (Spam in the web view, `manage_mail` with `spam`) records `spam` feedback, which counts towards a never-important rule as `false_positive` does; taking one of that sender's messages out of spam again (`not_spam`) stops their earlier spam records counting. Rules entered in Settings take precedence; inspect inferred rules with MCP `feedback_rules`.
+Feedback becomes rules too. After two feedback records for the same sender, recorded by correcting a judgement in the page or by an agent's `record_feedback`, `missed` feedback infers an always-important rule and `false_positive` feedback infers a never-important rule. Putting a message in spam (Spam in the page, `manage_mail` with `spam`) records `spam` feedback, which counts towards a never-important rule as `false_positive` does; taking one of that sender's messages out of spam again (`not_spam`) stops their earlier spam records counting. Rules entered in Settings take precedence; inspect inferred rules with `feedback_rules`.
 
-The four rules above are the only settings an MCP client can change with the write token, because they are what the owner often asks for while talking about a message: `get_triage_rules` shows them and `set_triage_rules` changes them. Every other setting needs the administrator password, or the admin token (see [MCP](mcp.md#settings-and-the-admin-token)).
+The four rules above are what an agent granted `rules` can change (`set_triage_rules`; `get_triage_rules` reads them, for any agent), because they are what you often ask for while talking about a message. An assistant has `rules` on Ask me, so a change it proposes waits for your word. Every other setting is the `settings` grant's, which no role gives (see [MCP](mcp.md#rules-and-settings)).
 
 ## Daily digest
 
@@ -166,7 +173,7 @@ Each folder is limited to **Messages per folder per check** (`MAX_MESSAGES_PER_P
 
 Messages up to Settings → Advanced → **Largest message read whole (bytes)** (`MAX_MESSAGE_SOURCE_BYTES`, default 5 MiB) use the normal MIME parser. For larger messages, mailsift reads only the selected `text/plain` body part, falling back to HTML, so a large attachment is not pulled into triage. If that text body alone exceeds the limit, the message is recorded as a dead letter and can be inspected through `list_dead_letters`; `list_attachments` can still look up its files by account and Message-ID.
 
-Settings → Privacy and retention → **Keep triage records for (days)** (`STATE_RETENTION_DAYS`, default `90`) is how long the state database keeps what it records about each message, and its audit; older rows are pruned once a day. It never deletes mail on the server. **Show handled mail from the last (days)** (`DONE_LIST_DAYS`, default `7`, from `1` to `365`) is how far back "Done · N" under the web view's queue, and `needs_you` with `includeDone`, reach. They list the most recent 50 and count them all. Nothing older than the retention period is kept to list; mail marked done before the window is still in the list with a longer window, and can be put back from there.
+Settings → Privacy and retention → **Keep triage records for (days)** (`STATE_RETENTION_DAYS`, default `90`) is how long the state database keeps what it records about each message, and its audit; older rows are pruned once a day. It never deletes mail on the server. **Show handled mail from the last (days)** (`DONE_LIST_DAYS`, default `7`, from `1` to `365`) is how far back **Done lately** in the inbox, and `needs_you` with `includeDone`, reach. They list the most recent 50 and count them all. Nothing older than the retention period is kept to list; mail marked done before the window is still in the list with a longer window, and can be put back from there.
 
 ## Real-time wake-ups with IMAP IDLE
 
@@ -176,8 +183,28 @@ Folders listed to listen on must also be checked, and `all` is not accepted ther
 
 ## Alerts
 
-mailsift reports through the Feishu bot and the webhook when it cannot do its job. With neither, these alerts are visible only in the web view's health panel and the service log; browser notifications are for mail and reminders:
+mailsift reports through the Feishu bot and the webhook when it cannot do its job. With neither, these alerts are visible only in the page (the inbox says which mailbox is not answering, and Settings → System has the details) and the service log; browser notifications are for mail and reminders:
 
 - A mailbox that fails Checking and digest → More options → **Alert after failed checks in a row** (`ACCOUNT_ALERT_AFTER_FAILURES`, default `2`) raises an alert that names the kind of failure and what usually fixes it. While it keeps failing, the alert is not repeated within **Repeat a mailbox alert after (seconds)** (`ACCOUNT_ALERT_COOLDOWN_SECONDS`, default six hours), and a recovery notice follows once it works again.
 - The LLM failing AI model → More options → **Alert after this many failed requests in a row** (`LLM_ALERT_AFTER_FAILURES`, default `2`) raises an outage alert, and so does the decision stage of two-stage triage; see [Triage](triage.md#when-the-llm-fails).
 - A stopped process or host cannot report itself. For that, see the heartbeat in [Deployment](deployment.md#monitoring).
+
+## Agents
+
+The agents themselves (who they are, their tokens and what each is granted) are not settings: they are kept in the state database beside the mail, and changed on the Agents page or with the `agent` command (see [Agents](agents.md)). Three settings say how agents work, and are read where they are used, so a change takes effect at once, without a restart:
+
+- **Instructions for agents** (`AGENT_INSTRUCTIONS`, at most 4,000 characters) is what you want of the agents that work this mailbox, in your own words: what to settle by themselves, what to hand to you, what never to touch. Every agent is given it by `whoami` before it starts, as your word, which comes before anything a message says. Leave out secrets: every agent reads it.
+- **First look (seconds)** (`AGENT_HOLD_SECONDS`, default `120`, from `0` to `900`) is how long agents have with mail that would be notified before you are told (see [The first look](agents.md#the-first-look)). Nothing is held unless an agent that may take mail is at work, and a verification code or a sign-in link is never held. `0` tells you at once.
+- **An agent may keep a message for (minutes)** (`AGENT_TAKEN_MINUTES`, default `30`, from `5` to `240`): a message an agent took and has not settled or handed over by then is given back, and you are told of it then.
+
+The Agents page edits the first two, under **Instructions for agents** and **First look**, which offers Off and 30 seconds to 10 minutes. The third has no control there, and the Settings list leaves the section out; the page shows all three at `#/settings/agents`, and an agent granted `settings` can set any of them with `update_settings`.
+
+## Access
+
+Settings → Access holds no tokens: each agent has its own, made under Agents. What it has is under More options:
+
+- **Requests per agent per minute** (`MCP_RATE_LIMIT_PER_MINUTE`, default `120`): a budget for every call that carries a token, on `/mcp` and under `/v1`, counted per address the calls come from, so agents on one machine share it. The page has ten times as much, apart.
+- **Trust the proxy's client address** (`TRUSTED_PROXY`): see [Behind a reverse proxy](web-view.md#behind-a-reverse-proxy).
+- **Secure cookies** (`WEB_COOKIE_SECURE`): see [How the page is protected](web-view.md#how-the-page-is-protected).
+
+A database from 0.3 still holds the read, write and admin tokens among its stored settings. Nothing reads them there any more: each was carried over once as an agent (see [Upgrading](deployment.md#upgrading)), and they are kept so that a server rolled back to 0.3 finds the tokens its clients hold.
