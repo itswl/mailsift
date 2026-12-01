@@ -1,0 +1,358 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import './setup.js';
+import { agentEnv, asAgent, asOwner, ownerEnv, refusalOf } from './helpers.js';
+import { ROLES, type Grants } from '../src/agents/grants.js';
+import { activity } from '../src/agents/ledger.js';
+import { getProposal, listProposals } from '../src/agents/proposals.js';
+import { agentPrincipal, owner } from '../src/agents/principal.js';
+import { agentByToken, getAgent, makeAgent } from '../src/agents/registry.js';
+import { callArguments, runCli } from '../src/cli.js';
+import { createServer } from '../src/mcp.js';
+import { buildCatalogue } from '../src/ops/catalogue.js';
+import { decide, invoke, shown } from '../src/ops/gate.js';
+import { STANDING } from '../src/ops/standing.js';
+import { StateStore } from '../src/services/state.js';
+import type { WebBackend } from '../src/web-actions.js';
+
+const later = (minutes: number): string => new Date(Date.now() + minutes * 60_000).toISOString();
+
+/** The mailbox as the operations reach it: every action works, and nothing leaves this process. */
+const backend: Partial<WebBackend> = {
+  act: async (account, messageId, action) => ({ action, account: account.username, messageId, sourceFolder: 'INBOX' }),
+};
+
+function seeded(): StateStore {
+  const store = new StateStore(':memory:');
+  const rows: Array<[string, string, boolean]> = [['k1', 'critical', true], ['k2', 'warning', true], ['k3', 'info', false]];
+  for (const [key, importance, pushed] of rows) {
+    store.markSeen(key, 'me@qq.com', `subject ${key}`);
+    store.recordOutcome(key, importance, pushed, {
+      messageId: `<${key}@x>`, sender: 'billing@vendor.com', senderName: 'Vendor', summary: `summary of ${key}`, folder: 'INBOX',
+    });
+  }
+  return store;
+}
+
+const agent = (name: string, grants: Grants) => ({ name, grants });
+const OPERATOR = agent('hermes', ROLES.operator);
+const ASSISTANT = agent('helper', ROLES.assistant);
+const READER = agent('eyes', ROLES.observer);
+/** On trial: everything it asks for waits for the owner. */
+const APPRENTICE = agent('trainee', ROLES.apprentice);
+
+beforeEach(() => {
+  process.env.MAIL_ACCOUNT_1 = 'gmail_pw|me@qq.com|pw';
+});
+
+describe('the gate', () => {
+  it('lets anyone whose token is good read, granted or not', async () => {
+    const store = seeded();
+    expect(await asAgent(store, READER, 'needs_you')).toMatchObject({ count: 2 });
+    expect(await asAgent(store, READER, 'whoami')).toMatchObject({ you: 'agent:eyes', grants: { triage: 'off', send: 'off' } });
+  });
+
+  it('refuses what an agent is not granted, says so in the ledger, and changes nothing', async () => {
+    const store = seeded();
+    const refusal = await refusalOf(asAgent(store, READER, 'mark_handled', { messageId: 'k1', reason: 'done' }, { backend }));
+    expect(refusal).toMatchObject({ code: 'NOT_GRANTED' });
+    expect(refusal.hint).toContain('whoami');
+    expect(store.getMail('k1')!.handledAt).toBeNull();
+    expect(activity(store)[0]).toMatchObject({ actor: 'agent:eyes', op: 'mark_handled', outcome: 'refused', key: 'k1' });
+  });
+
+  it('runs what an agent is granted, and writes it down in the agent’s name with its reason, on the message it settled', async () => {
+    const store = seeded();
+    const answer = await asAgent(store, OPERATOR, 'mark_handled', { messageId: 'k1', reason: 'a receipt; nothing to do' }, { backend });
+    expect(answer).toMatchObject({ handled: true });
+    expect(store.getMail('k1')).toMatchObject({ handledBy: 'agent:hermes', handledNote: 'a receipt; nothing to do' });
+    expect(activity(store)[0]).toMatchObject({
+      actor: 'agent:hermes', op: 'mark_handled', outcome: 'done', key: 'k1', reason: 'a receipt; nothing to do', via: 'mcp',
+    });
+  });
+
+  it('keeps what an agent may only ask for as one proposal, however often it asks, and does nothing', async () => {
+    const store = seeded();
+    const ask = { account: 'me@qq.com', to: ['a@b.example'], subject: 'hello', text: 'Hi there', reason: 'they asked for an answer' };
+    const first = await asAgent(store, ASSISTANT, 'send_mail', ask, { backend });
+    expect(first).toMatchObject({ applied: false, mode: 'ask', proposal: { op: 'send_mail', status: 'pending' } });
+    const again = await asAgent(store, ASSISTANT, 'send_mail', ask, { backend });
+    expect(again['note']).toMatch(/already asked/);
+    expect((again['proposal'] as { id: number }).id).toBe((first['proposal'] as { id: number }).id);
+    const [proposal] = listProposals(store);
+    // The arguments kept are those the operation takes; the reason is kept apart from them.
+    expect(proposal).toMatchObject({ agent: 'helper', reason: 'they asked for an answer', args: { to: ['a@b.example'], text: 'Hi there' } });
+    expect(proposal!.args).not.toHaveProperty('reason');
+    expect(activity(store).filter((entry) => entry.outcome === 'asked')).toHaveLength(1);
+  });
+
+  it('carries out what the owner said yes to, as the agent that asked, and tells the agent', async () => {
+    const store = seeded();
+    makeAgent(store, { name: 'helper', role: 'assistant' });
+    await asAgent(store, ASSISTANT, 'manage_mail', { messageId: 'k3', action: 'trash', reason: 'a newsletter' }, { backend });
+    const [asked] = listProposals(store);
+    expect(asked).toMatchObject({ key: 'k3', title: 'trash a message' });
+    const decided = await asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'approve' }, { backend });
+    expect(decided['proposal']).toMatchObject({ status: 'approved', decidedBy: 'owner' });
+    const done = activity(store).find((entry) => entry.op === 'manage_mail' && entry.outcome === 'done')!;
+    expect(done).toMatchObject({ actor: 'agent:helper', key: 'k3', proposalId: asked!.id, reason: 'a newsletter', detail: { approvedBy: 'owner' } });
+    expect(store.getMail('k3')!.handledBy).toBe('agent:helper');
+    const work = await asAgent(store, ASSISTANT, 'list_work');
+    expect(work['decisions']).toEqual([expect.objectContaining({ proposal: asked!.id, status: 'approved' })]);
+  });
+
+  it('writes an approved act in the name of the agent that asked, even one no longer in the list', async () => {
+    const store = seeded();
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2', reason: 'paid' }, { backend });
+    const [asked] = listProposals(store);
+    await asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'approve' }, { backend });
+    expect(store.getMail('k2')).toMatchObject({ handledBy: 'agent:trainee', handledNote: 'paid' });
+    expect(activity(store)[0]).toMatchObject({ actor: 'agent:trainee', outcome: 'done', detail: { approvedBy: 'owner' } });
+  });
+
+  it('withdraws what a revoked agent asked for, the failed with the waiting, so nobody approves it later', async () => {
+    const store = seeded();
+    makeAgent(store, { name: 'trainee', role: 'apprentice' });
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k1' }, { backend });
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2' }, { backend });
+    const [second, first] = listProposals(store);
+    store.sql.prepare("UPDATE proposals SET status = 'failed' WHERE id = ?").run(first!.id);
+    await asOwner(store, 'revoke_agent', { name: 'trainee' });
+    expect(getProposal(store, first!.id)!.status).toBe('withdrawn');
+    expect(getProposal(store, second!.id)!.status).toBe('withdrawn');
+    expect(await refusalOf(asOwner(store, 'decide_proposal', { id: first!.id, decision: 'approve' }, { backend }))).toMatchObject({ code: 'ACTION_REFUSED' });
+  });
+
+  it('carries out a letter the owner changed in the owner’s own name', async () => {
+    const store = seeded();
+    const env = ownerEnv(store, { backend });
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2', handled: true }, { backend });
+    const [asked] = listProposals(store);
+    await decide(env, asked!.id, 'approve', undefined, { messageId: 'k1' });
+    expect(store.getMail('k1')!.handledBy).toBe('owner');
+    expect(store.getMail('k2')!.handledAt).toBeNull();
+    expect(getProposal(store, asked!.id)).toMatchObject({ status: 'approved', decisionNote: 'carried out with the owner\'s changes' });
+  });
+
+  it('does nothing for what the owner turned down, and tells the agent in the owner’s words', async () => {
+    const store = seeded();
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2' }, { backend });
+    const [asked] = listProposals(store);
+    await asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'reject', note: 'I deal with her mail myself' });
+    expect(store.getMail('k2')!.handledAt).toBeNull();
+    expect((await asAgent(store, APPRENTICE, 'list_work'))['decisions']).toEqual([
+      expect.objectContaining({ status: 'rejected', note: 'I deal with her mail myself' }),
+    ]);
+    expect(await refusalOf(asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'approve' }))).toMatchObject({ code: 'ACTION_REFUSED' });
+  });
+
+  it('marks what could not be carried out as failed, with why, and lets it be tried again', async () => {
+    const store = seeded();
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2' }, { backend });
+    const [asked] = listProposals(store);
+    const kept = store.getMail('k2')!;
+    store.sql.prepare('DELETE FROM seen WHERE dedup_key = ?').run('k2');
+    const failed = await asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'approve' }, { backend });
+    expect(failed).toMatchObject({ proposal: { status: 'failed' }, error: { code: 'NOT_FOUND' } });
+    store.markSeen('k2', kept.account, kept.subject ?? '');
+    store.recordOutcome('k2', 'warning', true, { messageId: '<k2@x>', folder: 'INBOX', sender: kept.sender ?? '' });
+    expect(await asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'approve' }, { backend })).toMatchObject({ proposal: { status: 'approved' } });
+  });
+
+  it('keeps the leash out of every agent’s reach, whatever it is granted', async () => {
+    const store = seeded();
+    const everything = agent('root', Object.fromEntries(Object.keys(ROLES.operator).concat(['settings', 'codes']).map((grant) => [grant, 'on'])) as Grants);
+    for (const name of ['list_agents', 'make_agent', 'revoke_agent', 'forget_agent', 'set_grants', 'update_agent', 'test_wake', 'decide_proposal', 'finish_setup', 'subscribe_push', 'ask_mail']) {
+      const refusal = await refusalOf(asAgent(store, everything, name, { name: 'root', grants: { send: 'on' }, id: 1, decision: 'approve' }));
+      expect(refusal.code, name).toBe('OWNER_ONLY');
+    }
+    expect(getAgent(store, 'root')).toBeUndefined();
+    // An agent's own proposal it may take back, and nobody else's.
+    await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2' }, { backend });
+    const [asked] = listProposals(store);
+    expect(await refusalOf(asAgent(store, READER, 'withdraw_proposal', { id: asked!.id }))).toMatchObject({ code: 'ACTION_REFUSED' });
+    expect(await asAgent(store, APPRENTICE, 'withdraw_proposal', { id: asked!.id })).toMatchObject({ withdrawn: true });
+  });
+
+  it('shows a verification code to the owner and to an agent granted codes, and to no other agent', () => {
+    const value = { mail: [{ subject: 'Your code', verificationCode: '482913' }] };
+    expect(shown(value, owner())).toContain('482913');
+    expect(shown(value, agentPrincipal('a', { codes: 'on' }))).toContain('482913');
+    expect(shown(value, agentPrincipal('b', ROLES.operator))).not.toContain('482913');
+    expect(shown(value, agentPrincipal('b', ROLES.operator))).toContain('Your code');
+  });
+
+  it('answers an operation nobody defined as that, for an agent and for the owner', async () => {
+    const store = seeded();
+    expect(await refusalOf(invoke(ownerEnv(store), 'rotate_token', {}))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(await refusalOf(invoke(agentEnv(store, 'x', ROLES.operator), 'no_such_thing', {}))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+});
+
+describe('the queue, with agents at work', () => {
+  it('leaves what was handed to the owner to the owner: no agent settles it, files it or takes it back', async () => {
+    const store = seeded();
+    store.handOver('k1', 'agent:hermes', 'needs your signature', false);
+    for (const [name, args] of [
+      ['mark_handled', { messageId: 'k1' }], ['snooze', { messageId: 'k1', until: later(60) }], ['manage_mail', { messageId: 'k1', action: 'archive' }],
+      ['take_mail', { messageId: 'k1' }],
+    ] as const) {
+      const refusal = await refusalOf(asAgent(store, OPERATOR, name, args, { backend }));
+      expect(refusal.code, name).toBe('ACTION_REFUSED');
+      expect(refusal.message, name).toMatch(/waits_for_owner|handed/);
+    }
+    // Reading it, and the star, are no claim on it.
+    expect(await asAgent(store, OPERATOR, 'manage_mail', { messageId: 'k1', action: 'mark_read' }, { backend })).toMatchObject({ success: true });
+    expect(await asOwner(store, 'mark_handled', { messageId: 'k1' }, { backend })).toMatchObject({ handled: true });
+  });
+
+  it('leaves what one agent took to that agent, and lets the owner take it over', async () => {
+    const store = seeded();
+    await asAgent(store, OPERATOR, 'take_mail', { messageId: 'k2', reason: 'checking' });
+    const other = agent('scout', ROLES.operator);
+    expect(await refusalOf(asAgent(store, other, 'mark_handled', { messageId: 'k2' }, { backend }))).toMatchObject({ code: 'ACTION_REFUSED' });
+    expect(await refusalOf(asAgent(store, other, 'take_mail', { messageId: 'k2' }))).toMatchObject({ code: 'ACTION_REFUSED' });
+    // The one that has it may settle it.
+    expect(await asAgent(store, OPERATOR, 'snooze', { messageId: 'k2', until: later(60) }, { backend })).toMatchObject({ snoozedUntil: expect.any(String) });
+    // And the owner, whatever an agent has, which takes it over.
+    await asAgent(store, OPERATOR, 'take_mail', { messageId: 'k1' });
+    await asOwner(store, 'snooze', { messageId: 'k1', until: later(30) }, { backend });
+    expect(store.getMail('k1')!.takenBy).toBeNull();
+  });
+
+  it('hands a message to the owner with the agent’s reason, and the queue says so', async () => {
+    const store = seeded();
+    const answer = await asAgent(store, OPERATOR, 'hand_to_owner', { messageId: 'k3', reason: 'the landlord wants an answer by Friday' });
+    expect(answer).toMatchObject({ handed: true, toldOwner: true, needsYou: 3 });
+    const queue = await asOwner(store, 'needs_you');
+    expect((queue['mail'] as Array<{ dedupKey: string; handedReason: string }>)[0]).toMatchObject({
+      dedupKey: 'k3', handedReason: 'the landlord wants an answer by Friday',
+    });
+    // Handing over needs the escalate grant.
+    expect(await refusalOf(asAgent(store, agent('quiet', { triage: 'on' }), 'hand_to_owner', { messageId: 'k2', reason: 'x needs you' })))
+      .toMatchObject({ code: 'NOT_GRANTED' });
+  });
+});
+
+describe('the table of who may do what', () => {
+  it('names every operation the catalogue defines, and no other', () => {
+    const catalogue = buildCatalogue({ principal: owner(), store: new StateStore(':memory:'), onRefresh: async () => ({}) as never });
+    const defined = [...catalogue.operations.keys()].sort();
+    expect(Object.keys(STANDING).sort()).toEqual(defined);
+  });
+
+  it('says every operation that changes something needs a grant, or is the owner’s', () => {
+    for (const [name, rule] of Object.entries(STANDING)) {
+      if (rule.effect !== 'write' || rule.audience === 'owner' || name === 'withdraw_proposal') continue;
+      expect(rule.grant, name).not.toBeNull();
+    }
+  });
+});
+
+describe('the MCP door', () => {
+  const open: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    for (const close of open.splice(0)) await close();
+  });
+
+  async function connect(grants: Grants, store = seeded()): Promise<Client> {
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const server = createServer({ state: store, principal: agentPrincipal('test', grants), backend });
+    const client = new Client({ name: 'gate-test', version: '0.0.0' });
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    open.push(async () => { await client.close(); await server.close(); });
+    return client;
+  }
+  const names = async (grants: Grants): Promise<Set<string>> => new Set((await (await connect(grants)).listTools()).tools.map((tool) => tool.name));
+
+  it('offers each agent the tools it may run or ask for, and never the leash', async () => {
+    const reader = await names(ROLES.observer);
+    const assistant = await names(ROLES.assistant);
+    const settings = await names({ ...ROLES.operator, settings: 'on' });
+    for (const read of ['whoami', 'list_work', 'needs_you', 'read_message', 'list_activity', 'list_proposals']) expect(reader.has(read), read).toBe(true);
+    for (const write of ['mark_handled', 'send_mail', 'manage_mail', 'take_mail', 'hand_to_owner', 'update_settings']) expect(reader.has(write), write).toBe(false);
+    // On the ask rung a tool is offered: calling it files a proposal.
+    for (const tool of ['mark_handled', 'take_mail', 'manage_mail', 'send_mail', 'set_triage_rules', 'hand_to_owner']) expect(assistant.has(tool), tool).toBe(true);
+    expect(assistant.has('update_settings')).toBe(false);
+    for (const tool of ['get_settings', 'update_settings', 'manage_mailbox', 'remove_push_device']) expect(settings.has(tool), tool).toBe(true);
+    for (const leash of ['list_agents', 'make_agent', 'revoke_agent', 'set_grants', 'decide_proposal', 'subscribe_push', 'ask_mail', 'finish_setup']) {
+      expect(settings.has(leash), leash).toBe(false);
+    }
+  });
+
+  it('asks for a reason with what changes something, and not with what only reads', async () => {
+    const { tools } = await (await connect(ROLES.operator)).listTools();
+    const schema = (name: string) => tools.find((tool) => tool.name === name)!.inputSchema as { properties: Record<string, unknown> };
+    expect(schema('mark_handled').properties).toHaveProperty('reason');
+    expect(schema('hand_to_owner').properties).toHaveProperty('reason');
+    expect(schema('needs_you').properties).not.toHaveProperty('reason');
+    expect(tools.find((tool) => tool.name === 'needs_you')!.annotations?.readOnlyHint).toBe(true);
+    expect(tools.find((tool) => tool.name === 'send_mail')!.annotations?.readOnlyHint).toBe(false);
+  });
+
+  it('answers a tool that was not offered with why, as a body a caller can branch on', async () => {
+    const client = await connect(ROLES.observer);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      return JSON.parse((result.content as Array<{ text: string }>)[0]!.text) as { code: string };
+    };
+    expect(await call('mark_handled', { messageId: 'k1' })).toMatchObject({ code: 'NOT_GRANTED' });
+    expect(await call('make_agent', { name: 'x' })).toMatchObject({ code: 'OWNER_ONLY' });
+  });
+});
+
+describe('the command line', () => {
+  let out: string[];
+  let err: string[];
+  beforeEach(() => {
+    process.env.STATE_DB_PATH = join(mkdtempSync(join(tmpdir(), 'mailsift-cli-')), 'state.db');
+    out = [];
+    err = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { out.push(String(chunk)); return true; });
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => { err.push(String(chunk)); return true; });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('reads key=value arguments as what they are', () => {
+    expect(callArguments(['hours=48', 'spamOnly=true', 'importance=critical', 'messageIds=["a","b"]', 'values={"X":"1"}', 'note=two words']))
+      .toEqual({ hours: 48, spamOnly: true, importance: 'critical', messageIds: ['a', 'b'], values: { X: '1' }, note: 'two words' });
+    expect(callArguments(['nothing'])).toMatch(/key=value/);
+  });
+
+  it('makes an agent at the server’s keyboard, its token alone on the first line, and revokes it', async () => {
+    expect(await runCli(['agent', 'hermes', '--note', 'works at night'])).toBe(0);
+    const token = out.join('').trim();
+    expect(token).toMatch(/^ms_/);
+    const store = new StateStore();
+    expect(agentByToken(store, token)).toMatchObject({ name: 'hermes', note: 'works at night', role: 'assistant' });
+    expect(err.join('')).toContain('shown once');
+    expect(activity(store)[0]).toMatchObject({ actor: 'owner', op: 'make_agent', via: 'cli', target: 'hermes' });
+
+    expect(await runCli(['agent', 'hermes', '--revoke'])).toBe(0);
+    expect(agentByToken(store, token)).toBeUndefined();
+    expect(await runCli(['agent', 'hermes', '--role', 'boss'])).toBe(2);
+    expect(await runCli(['agent', 'Not A Name'])).toBe(1);
+    store.close();
+  });
+
+  it('calls an operation of the running service with an agent’s token, and prints its answer', async () => {
+    process.env.MAILSIFT_TOKEN = 'ms_token';
+    process.env.MAILSIFT_URL = 'http://127.0.0.1:9/';
+    const fetched = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ ok: true, result: { you: 'agent:hermes' } })));
+    expect(await runCli(['call', 'whoami', 'hours=2'])).toBe(0);
+    const [url, init] = fetched.mock.calls[0]!;
+    expect(url).toBe('http://127.0.0.1:9/v1/whoami');
+    expect(init).toMatchObject({ method: 'POST', headers: { authorization: 'Bearer ms_token' }, body: '{"hours":2}' });
+    expect(JSON.parse(out.join(''))).toEqual({ you: 'agent:hermes' });
+
+    fetched.mockResolvedValue(new Response(JSON.stringify({ ok: false, error: { code: 'NOT_GRANTED', message: 'no', hint: 'ask the owner' } }), { status: 403 }));
+    expect(await runCli(['call', 'mark_handled'])).toBe(1);
+    expect(err.join('')).toContain('NOT_GRANTED: no');
+    delete process.env.MAILSIFT_TOKEN;
+    expect(await runCli(['call', 'whoami'])).toBe(2);
+  });
+});
+

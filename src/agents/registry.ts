@@ -179,7 +179,8 @@ export function makeAgent(
  * Take an agent's token away. From its next call it is refused. What it had
  * taken is given back (the caller tells the owner of anything that was kept
  * from them), and what it was still asking for is withdrawn: a proposal from
- * an agent the owner no longer trusts is not left waiting for a tap.
+ * an agent the owner no longer trusts is not left waiting for a tap, and nor
+ * is one that failed and could be tried again.
  * What it did stays on the record.
  */
 export function revokeAgent(store: StateStore, name: string): { agent: Agent; released: MailRow[]; withdrawn: number } {
@@ -189,7 +190,7 @@ export function revokeAgent(store: StateStore, name: string): { agent: Agent; re
   const released = releaseAllOf(store, name);
   const withdrawn = Number(store.sql.prepare(
     `UPDATE proposals SET status = 'withdrawn', decided_at = ?, decided_by = 'mailsift', decision_note = 'the agent was revoked'
-     WHERE agent = ? AND status = 'pending'`,
+     WHERE agent = ? AND status IN ('pending', 'failed')`,
   ).run(now(), name).changes);
   store.touch();
   return { agent: getAgent(store, name)!, released, withdrawn };

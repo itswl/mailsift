@@ -275,7 +275,7 @@ describe('the skill in what ships', () => {
   it('is put beside the compiled server by the build, where the server looks for it', () => {
     // What `npm run build` runs after tsc.
     const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
-    expect(scripts['build']).toBe('tsc && node scripts/copy-skills.mjs');
+    expect(scripts['build']).toBe('tsc && node scripts/build-web.mjs && node scripts/copy-skills.mjs');
     const dist = mkdtempSync(join(tmpdir(), 'mailsift-dist-'));
     try {
       const skills = join(dist, 'skills');

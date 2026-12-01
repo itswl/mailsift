@@ -264,10 +264,11 @@ export async function decide(
 
   const changed = changes && Object.keys(changes).length > 0;
   // As the agent that asked, unless the owner changed what was asked: then it is the owner's.
-  const agent = getAgent(store, before.agent);
-  const actor: Principal = changed || !agent
+  // The act is the agent's, whatever became of it since: the owner's word is what lets it through, and the
+  // ledger says so (approvedBy). Only a change of the owner's own makes it the owner's.
+  const actor: Principal = changed
     ? owner(env.principal.via)
-    : agentPrincipal(agent.name, agent.grants, env.principal.via);
+    : agentPrincipal(before.agent, getAgent(store, before.agent)?.grants ?? {}, env.principal.via);
   const runEnv: Env = { ...env, principal: actor };
   const args = { ...before.args, ...(changed ? changes : {}), ...(before.reason ? { reason: before.reason } : {}) };
   try {

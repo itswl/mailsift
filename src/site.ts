@@ -33,7 +33,7 @@ import { isLanguage, type Language } from './lang.js';
 import { McpToolError } from './mcp-errors.js';
 import { bootId, serverMode } from './services/runtime-control.js';
 import {
-  adminPasswordSet, endAdminSession, signInAdmin,
+  adminPasswordSet, endAdminSession, readSettings, signInAdmin,
 } from './services/settings-store.js';
 import type { StateStore } from './services/state.js';
 import { APP_VERSION } from './version.js';
@@ -279,10 +279,18 @@ const noStore = (answer: WebResponse): WebResponse => ({ ...answer, cacheControl
 const refused = (status: number, code: string, message: string, headers?: Record<string, string>): WebResponse =>
   noStore({ ...json(status, { ok: false, error: { code, message } }), ...(headers ? { headers } : {}) });
 
-/** Whether first-run setup is finished; without a settings store there is none to finish. */
+/**
+ * Whether first-run setup is finished: the owner pressed Start (it is in the
+ * stored settings), or the server already runs past it. Without a settings
+ * store there is none to finish.
+ */
 function setupFinished(options: SiteOptions): boolean {
-  if (options.owner === 'open') return true;
-  return serverMode() !== 'setup';
+  if (options.owner === 'open' || serverMode() !== 'setup') return true;
+  try {
+    return Boolean(readSettings().setupCompletedAt);
+  } catch {
+    return false;
+  }
 }
 
 /** Whether the request is the owner's. */
