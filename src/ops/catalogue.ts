@@ -506,6 +506,13 @@ export interface Env {
    * the call settles.
    */
   reason?: string | undefined;
+  /**
+   * Carried out on the owner's word: a proposal they approved, run as the
+   * agent that asked. What waits for the owner (a message handed to them, one
+   * another agent has, mail carrying a code) is theirs to let through, and
+   * their yes does.
+   */
+  approved?: boolean | undefined;
 }
 
 /** What a caller is told of an operation, and what it takes. */
@@ -597,8 +604,12 @@ export function buildCatalogue(env: Env): Catalogue {
   const client = principal.actor;
   /** Whether this caller is shown what belongs to sending, a mailbox's signature: one whose sending stands. */
   const writable = may(principal, 'send');
-  /** Whether this caller is shown what a verification code, a sign-in link or a credential mail says: the owner, or an agent granted codes. */
-  const seesCodes = principal.kind === 'owner' || may(principal, 'codes');
+  /**
+   * Whether this caller is shown what a verification code, a sign-in link or a
+   * credential mail says, and may quote or forward one: the owner, an agent
+   * granted codes, and an act the owner said yes to, card in hand.
+   */
+  const seesCodes = principal.kind === 'owner' || may(principal, 'codes') || Boolean(env.approved);
   /**
    * The kind of sensitive message this is, when it is one and this caller is
    * not shown such: its subject and text are then given as WITHHELD says.
@@ -781,7 +792,8 @@ export function buildCatalogue(env: Env): Catalogue {
   const queueGuard = (ref: string): void => {
     const row = handleShaped(ref) ? storedOfHandle(ref) : store.getMail(ref);
     if (!row) return;
-    if (principal.kind === 'owner') {
+    // The owner's own act, or one they said yes to: theirs, whatever waits for them or an agent has.
+    if (principal.kind === 'owner' || env.approved) {
       store.ownerTouched(row.dedupKey);
       return;
     }

@@ -273,7 +273,7 @@ export async function decide(
   const actor: Principal = changed
     ? owner(env.principal.via)
     : agentPrincipal(before.agent, getAgent(store, before.agent)?.grants ?? {}, env.principal.via);
-  const runEnv: Env = { ...env, principal: actor };
+  const runEnv: Env = { ...env, principal: actor, approved: true };
   const args = { ...before.args, ...(changed ? withAskedFiles(changes, before.args) : {}), ...(before.reason ? { reason: before.reason } : {}) };
   try {
     const result = await invoke(runEnv, before.op, args, { approved: { proposalId: id, by } });

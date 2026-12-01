@@ -396,6 +396,34 @@ describe('the queue, with agents at work', () => {
     expect(store.getMail('k1')!.handledAt).toBeNull();
   });
 
+  it('lets the owner’s yes carry an agent’s letter to a message handed to them, and the forward of a code they saw', async () => {
+    const store = seeded();
+    store.handOver('k1', 'agent:hermes', 'needs your signature', false);
+    const original = {
+      folder: 'INBOX', flags: { seen: false, flagged: false, answered: false }, uid: 17, uidValidity: '9',
+      readable: {
+        html: null, htmlOmitted: false, text: 'Your verification code is 482913.', quoted: '', truncated: false,
+        from: { name: 'Bank', address: 'no-reply@bank.example' }, to: [{ name: '', address: 'me@qq.com' }], cc: [], replyTo: [],
+        subject: 'Your code', date: '2026-11-10T08:00:00.000Z', messageId: '<k1@x>', inReplyTo: null, references: [],
+        auth: { result: 'pass' }, unsubscribe: null, inlineImages: 0,
+      },
+    };
+    const sent: Array<Record<string, any>> = [];
+    const mailbox = {
+      ...backend, read: async () => original, attachments: async () => ({ folder: 'INBOX', manifest: { items: [], truncated: false } }),
+      sending: () => ({ available: true }), savesSentCopy: () => false, appendSent: async () => 'Sent',
+      send: async (_account: unknown, mail: Record<string, any>) => { sent.push(mail); return { messageId: `<sent${sent.length}@x>`, raw: Buffer.from('r'), copy: Buffer.from('r'), accepted: mail['to'], rejected: [] }; },
+    } as unknown as Partial<WebBackend>;
+    await asAgent(store, APPRENTICE, 'send_mail', { replyTo: 'k1', text: 'Signed and attached.', quote: false, reason: 'the owner signed it' }, { backend: mailbox });
+    await asAgent(store, APPRENTICE, 'send_mail', { forward: 'k1', to: ['me@other.example'], text: '', reason: 'the owner asked for it on the other address' }, { backend: mailbox });
+    for (const asked of listProposals(store).reverse()) {
+      const decided = await asOwner(store, 'decide_proposal', { id: asked.id, decision: 'approve' }, { backend: mailbox });
+      expect(decided['proposal'], asked.title).toMatchObject({ status: 'approved' });
+    }
+    expect(sent).toHaveLength(2);
+    expect(String(sent[1]!['text'])).toContain('482913');
+  });
+
   it('tells nobody of a message the owner takes over from an agent: they have it in front of them', async () => {
     const store = seeded();
     store.sql.prepare('UPDATE seen SET notify_at = ? WHERE dedup_key = ?').run(later(2), 'k2');
