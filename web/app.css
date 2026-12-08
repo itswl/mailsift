@@ -155,9 +155,6 @@ svg { display: block; flex: none; }
   background: var(--ground); border-bottom: 1px solid transparent; transition: border-color 0.15s;
 }
 .bar.scrolled { border-bottom-color: var(--line); }
-/* On a phone, the inbox, everything judged and the folders, one tap apart under the bar. */
-.surfaces { padding: 2px calc(16px + var(--safe-right)) 6px calc(16px + var(--safe-left)); }
-.surfaces .seg { display: grid; width: 100%; }
 .bar-title { font-weight: 650; font-size: 16px; padding: 0 6px; opacity: 0; transition: opacity 0.15s; }
 .bar.titled .bar-title { opacity: 1; }
 .brand { display: flex; align-items: center; gap: 9px; padding: 0 8px; font-weight: 700; font-size: 17px; letter-spacing: -0.01em; color: var(--ink); }

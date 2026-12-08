@@ -5,7 +5,8 @@
  * who settled it. A search looks through that first, and then offers the
  * mailbox's own search for what was never stored. Folders are read live from
  * the mailbox, any of them, as far back as it goes. Where the window and the
- * filters are is in the address, so a view can be kept or sent.
+ * filters are is in the address, so a view can be kept or sent. On a phone
+ * all of it follows the inbox on the same page, as JudgedStream.
  */
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -120,7 +121,25 @@ function Answer(props: { question: string }): JSX.Element {
 export function MailPlace(): JSX.Element {
   const now = route.value;
   if (now.rest[0] === 'folders') return <Folders />;
-  return <Judged />;
+  return (
+    <div class="page">
+      <h1 class="t-h1" style="padding:10px 2px 12px">{t('place.mail')}</h1>
+      <Judged />
+    </div>
+  );
+}
+
+/**
+ * Everything that was judged where it follows the inbox on a phone: the next
+ * stretch of the same page under its own heading, so nothing is switched to.
+ */
+export function JudgedStream(): JSX.Element {
+  return (
+    <section class="section">
+      <div class="section-head"><h2 class="t-label">{t('place.mail')}</h2></div>
+      <Judged />
+    </section>
+  );
 }
 
 function Judged(): JSX.Element {
@@ -194,8 +213,7 @@ function Judged(): JSX.Element {
   ];
 
   return (
-    <div class="page">
-      <h1 class="t-h1" style="padding:10px 2px 12px">{t('place.mail')}</h1>
+    <>
       <form
         class="searchbox" role="search"
         onSubmit={(event) => { event.preventDefault(); writeFilters({ ...filters, q: typed.trim() }); }}
@@ -290,7 +308,7 @@ function Judged(): JSX.Element {
       </Sheet>
       <FilterSheet open={filtering} filters={filters} onChange={(next) => writeFilters(next)} onClose={() => setFiltering(false)} />
       <LaterSheet row={later} onClose={() => setLater(null)} />
-    </div>
+    </>
   );
 }
 

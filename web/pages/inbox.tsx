@@ -6,8 +6,10 @@
  * with it on the spot: a fresh code to copy, a letter an agent wants to
  * send, a message an agent handed over with its reason, mail that was judged
  * to matter. What agents have in hand is listed apart, and asks nothing.
+ * On a phone everything that was judged follows as the next stretch of the
+ * page: the shell hands it over as the page's children.
  */
-import type { JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { call } from '../lib/api.ts';
 import { startCompose } from '../lib/compose.ts';
@@ -87,7 +89,7 @@ function Aside(props: { which: 'later' | 'done'; n: number }): JSX.Element | nul
   );
 }
 
-export function Inbox(): JSX.Element {
+export function Inbox(props: { children?: ComponentChildren }): JSX.Element {
   const now = overview.value;
   const [later, setLater] = useState<MailRow | null>(null);
   const wantsCode = new URLSearchParams(location.search).get('focus') === 'code';
@@ -210,6 +212,7 @@ export function Inbox(): JSX.Element {
 
       <Aside which="later" n={now.snoozed} />
       <Aside which="done" n={now.doneRecently} />
+      {props.children}
 
       <LaterSheet row={later} onClose={() => setLater(null)} />
     </div>
