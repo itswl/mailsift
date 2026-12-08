@@ -201,7 +201,7 @@ The Agents page edits all three, under **Instructions for agents**, **First look
 
 ## Access
 
-Settings → Access holds no tokens: each agent has its own, made under Agents. What it has is under More options:
+Settings → Access holds no tokens: each agent has its own, made under Agents. What it has:
 
 - **Requests per agent per minute** (`MCP_RATE_LIMIT_PER_MINUTE`, default `120`): each agent's budget, on `/mcp` and under `/v1`, counted by the agent its token names wherever it calls from, so agents on one machine each have their own. One address may send ten times as much over all its tokens, and a token that names no agent has 30 tries a minute per address. The page has ten times as much, apart.
 - **Trust the proxy's client address** (`TRUSTED_PROXY`): see [Behind a reverse proxy](web-view.md#behind-a-reverse-proxy).

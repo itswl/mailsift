@@ -138,8 +138,11 @@ function SectionPage(props: { section: string; state: State; reload: () => void 
   const outgoing = (): Record<string, string | null> => ({
     ...Object.fromEntries(changed.map((key) => [key, values[key]!])), ...Object.fromEntries(cleared.map((key) => [key, null])),
   });
+  // The less common settings fold under More options only where something stands above them: a section that is
+  // nothing else (Access) shows them as they are, with no fold to open first.
   const plain = fields.filter((field) => !field.advanced);
-  const advanced = fields.filter((field) => field.advanced);
+  const shown = plain.length > 0 ? plain : fields;
+  const advanced = plain.length > 0 ? fields.filter((field) => field.advanced) : [];
   const title = fields[0]?.sectionTitle ?? props.section;
   const draw = (list: Field[]): JSX.Element => (
     <div class="list">
@@ -156,7 +159,7 @@ function SectionPage(props: { section: string; state: State; reload: () => void 
   return (
     <div class="page">
       <h1 class="t-h1" style="padding:10px 2px 14px">{title}</h1>
-      {plain.length > 0 && draw(plain)}
+      {shown.length > 0 && draw(shown)}
       {advanced.length > 0 && (
         <section class="section">
           <button class="section-head" style="width:100%" aria-expanded={more} onClick={() => setMore(!more)}>
