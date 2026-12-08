@@ -78,6 +78,9 @@ function FieldRow(props: { field: Field; value: string | undefined; clear: boole
   const value = props.value ?? field.value ?? '';
   const input = (event: Event): void => props.onChange((event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value);
   const hint = [field.help, field.default !== undefined && field.type !== 'boolean' ? t('settings.default', { value: field.default }) : '', field.live ? t('settings.live') : ''].filter(Boolean).join(' ');
+  // A choice with no value says in its own words what unset means ("Same as real-time pushes"); where there is none, unset is the default, or nothing.
+  const blank = field.choices?.find((choice) => choice.value === '')?.label
+    ?? (field.default !== undefined ? t('settings.default', { value: field.choices?.find((choice) => choice.value === field.default)?.label ?? field.default }) : '—');
   if (field.type === 'boolean') {
     const on = (value || field.default || 'false') === 'true';
     return (
@@ -93,8 +96,8 @@ function FieldRow(props: { field: Field; value: string | undefined; clear: boole
       {field.type === 'select'
         ? (
           <select class="select" value={value} onChange={input}>
-            <option value="">{field.default !== undefined ? t('settings.default', { value: field.choices?.find((choice) => choice.value === field.default)?.label ?? field.default }) : '—'}</option>
-            {field.choices?.map((choice) => <option value={choice.value} key={choice.value}>{choice.label}</option>)}
+            <option value="">{blank}</option>
+            {field.choices?.filter((choice) => choice.value !== '').map((choice) => <option value={choice.value} key={choice.value}>{choice.label}</option>)}
           </select>
         )
         : field.type === 'textarea'
