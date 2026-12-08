@@ -65,10 +65,10 @@ Then move each of its grants on its page, and write under **Instructions for age
 
 ## The page
 
-Open the page and sign in with the administrator password. It has five places; a wide window shows them in a rail, and on a phone they are in the menu, with Inbox, Mail and Folders one tap apart in a row under the bar.
+Open the page and sign in with the administrator password. It has five places; a wide window shows them in a rail, and on a phone they are in the menu, with everything judged following the inbox on the same page.
 
 - **Inbox**: what needs you, said first, in a sentence. A fresh code to copy; what agents ask to do, with Do it, Edit first and No; what they handed to you, with their reason; the mail that was judged to matter, each with a ring to tick it off or a swipe to put it off until later; and what agents have in hand.
-- **Mail**: everything judged, by day, with filters and the search; ask a question across your mail; open any folder, read live; select several to act on at once.
+- **Mail**: everything judged, by day, with filters and the search; ask a question across your mail; open any folder, read live; select several to act on at once. On a phone it is the next stretch of the inbox page, not a tab to switch to.
 - **Activity**: what the agents, you and mailsift did, with the reasons, as a timeline.
 - **Agents**: each agent's grants, moved between Off, Ask me and On; its wake address, a new token, Revoke; the instructions for agents, and how long the first look lasts.
 - **Settings**: mailboxes, this device's notifications, the AI model, notifications, triage rules, checking and the daily digest, privacy, web mail, access, the password, and how the system stands. A change the running service depends on restarts it on its own; see [Configuration](docs/configuration.md).
