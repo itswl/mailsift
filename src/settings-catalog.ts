@@ -301,7 +301,7 @@ export const SECTION_TITLES: Record<SectionId, Words> = {
   privacy: w('Privacy and retention', '隐私与保留'),
   sending: w('Web mail', '网页邮件'),
   oauth: w('Gmail and Outlook sign-in', 'Gmail 与 Outlook 登录'),
-  access: w('Access', '访问与凭证'),
+  access: w('Access', '访问控制'),
   advanced: w('Advanced', '高级'),
 };
 
