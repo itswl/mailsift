@@ -9,7 +9,9 @@
 import { z } from 'zod';
 import { IMPORTANCE, IMPORTANCE_RANK, type Importance, type Rules } from '../config.js';
 import { aiGatewayHeaders, deciderConfigured, decideMessages, type DeciderDecision } from './decider.js';
+import { forMatching } from '../imap/lexicon/index.js';
 import {
+  codeOfOtpToken,
   extractVerificationCode,
   SENSITIVE_WORDS,
   sensitiveKindOf,
@@ -428,17 +430,17 @@ export function applyRules(message: MailMessage, rules: Rules): TriageResult | u
 
 /** Safe fallback when the LLM is unavailable. */
 export function keywordFallback(message: MailMessage, rules: Rules): TriageResult {
-  const kind = sensitiveKindOf(message.subject, message.body);
+  const token = codeOfOtpToken(message.otpToken);
+  const kind: SensitiveKind | undefined = token ? 'code' : sensitiveKindOf(message.subject, message.body);
   if (kind) {
     return sensitiveVerificationResult(
-      kind === 'code' ? extractVerificationCode(message.subject, message.body) : undefined, undefined, false, kind,
+      token ?? (kind === 'code' ? extractVerificationCode(message.subject, message.body) : undefined), undefined, false, kind,
     );
   }
 
-  const haystack = `${message.subject}\n${snippet(message)}`.toLowerCase();
-  const hits = [...rules.keywords, ...FALLBACK_KEYWORDS].filter(
-    (kw) => kw && haystack.includes(kw.toLowerCase()),
-  );
+  // Read in the matching text, so Traditional Chinese and accented words meet their keyword.
+  const haystack = forMatching(`${message.subject}\n${snippet(message)}`);
+  const hits = [...rules.keywords, ...FALLBACK_KEYWORDS].filter((kw) => kw && haystack.includes(forMatching(kw)));
   const preview = `(LLM unavailable; message preview) ${snippet(message).slice(0, 200)}`;
 
   if (hits.length) {
@@ -854,10 +856,10 @@ export async function triage(
   const pending: Array<[number, MailMessage]> = [];
 
   messages.forEach((message, index) => {
-    const kind = sensitiveKindOf(message.subject, message.body);
-    const verificationCode = kind === 'code'
-      ? extractVerificationCode(message.subject, message.body)
-      : undefined;
+    // A code the sender put in the OTP-Token header is the code by its own word, whatever the body says.
+    const token = codeOfOtpToken(message.otpToken);
+    const kind: SensitiveKind | undefined = token ? 'code' : sensitiveKindOf(message.subject, message.body);
+    const verificationCode = token ?? (kind === 'code' ? extractVerificationCode(message.subject, message.body) : undefined);
     const ruled = applyRules(message, rules);
     const unasked = unaskedLink(message, kind);
     if (ruled && kind) {

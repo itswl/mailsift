@@ -395,6 +395,11 @@ function attachmentWarningDetail(code: NonNullable<AttachmentInfo['safetyWarning
 }
 
 /** The Message-IDs of a header block's References line, in order, as written. */
+/** The OTP-Token header as sent (draft-goto-otp-token): the code, and nothing after a semicolon. */
+export function otpTokenHeader(headers: string): string | undefined {
+  return /^otp-token:[ \t]*([^\r\n;]+)/im.exec(headers)?.[1]?.trim() || undefined;
+}
+
 export function referenceIds(headers: string): string[] {
   const match = /^references:\s*([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)/im.exec(headers);
   return (match?.[1]?.match(/<[^>\s]+>/g) ?? []).map((id) => id.trim());
@@ -714,6 +719,7 @@ async function toMailMessage(
   const envelope = raw.envelope;
   const from = firstAddress(envelope?.from);
   const headers = raw.headers?.toString('utf8') ?? '';
+  const otpToken = otpTokenHeader(headers);
   const { body, hasAttachments } = parsedBody ?? await extractBody(raw.source);
   const attachmentManifest = extractAttachmentManifest(raw.bodyStructure);
 
@@ -744,6 +750,7 @@ async function toMailMessage(
     date: normalizeDate(envelope?.date),
     body,
     threadKey: threadKeyOf(account.username, headers, envelope?.inReplyTo, messageId),
+    ...(otpToken ? { otpToken } : {}),
     hasAttachments: hasAttachments || attachmentManifest.items.length > 0 || attachmentManifest.truncated,
     attachmentManifest,
     listUnsubscribe: /^list-unsubscribe:/im.test(headers),
@@ -846,7 +853,7 @@ export async function fetchNew(
         size: true,
         envelope: true,
         bodyStructure: true,
-        headers: ['list-unsubscribe', 'references'],
+        headers: ['list-unsubscribe', 'references', 'otp-token'],
       },
       { uid: true },
     )) {

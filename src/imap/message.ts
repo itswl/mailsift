@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { MessageStructureObject } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { cleanBody, normalizeWhitespace } from './body.js';
+import { ANNOUNCEMENT, CODE_WORDS, EXPIRY, NOT_A_CODE, STRONG_LABELS, SUBJECT_CODE, SUBJECT_LINK, SUBJECT_NOT_LINK, SUBJECT_WITH_CODE, WEAK_LABELS, forMatching } from './lexicon/index.js';
 
 export const SNIPPET_CHARS = 400;
 export const MAX_ATTACHMENT_MANIFEST_ITEMS = 100;
@@ -55,6 +56,8 @@ export interface MailMessage {
   subject: string;
   fromAddr: string;
   fromName: string;
+  /** The code in the OTP-Token header (draft-goto-otp-token), when the sender set it: a code by its own word, whatever the body says. */
+  otpToken?: string;
   toAddrs: string[];
   date: string;
   body: string;
@@ -255,19 +258,11 @@ export function findBodyParts(structure: MessageStructureObject | undefined): { 
   return { ...(plain ? { plain } : {}), ...(html ? { html } : {}) };
 }
 
-/** Phrases that identify a verification-code email without sending it to an LLM. */
-export const SENSITIVE_LOCAL_KEYWORDS = [
-  '验证码', '驗證碼', '动态密码', '動態密碼', '一次性密码', '一次性密碼',
-  '身份验证码', '身份驗證碼', '安全码', '安全碼', '登录码', '登入碼',
-  '校验码', '校驗碼', '认证码', '認證碼',
-  // Meta writes "確認碼" in Traditional Chinese and nothing else that names a code.
-  '确认码', '確認碼',
-  'verification code', 'verify code', 'one-time password', 'one time password',
-  'one-time code', 'one time code', 'authentication code', 'authorization code', 'auth code',
-  'security code', 'sign-in code', 'sign in code', 'log-in code', 'log in code',
-  'login code', 'passcode', 'confirmation code', 'code to sign in', 'code to log in',
-  'code to verify', 'code for sign-in', 'code for login', 'otp',
-] as const;
+/**
+ * The words that mark a verification-code mail without sending it to an LLM: every lexicon's
+ * (lexicon/), read through forMatching.
+ */
+export const SENSITIVE_LOCAL_KEYWORDS: readonly string[] = CODE_WORDS;
 
 /**
  * Characters that make up an opaque run: base64 image data, tracking tokens,
@@ -337,10 +332,11 @@ const JWT = new RegExp(JWT_SOURCE, 'g');
  * "token" or "bearer" to count.
  */
 export function containsCredentialMaterial(subject: string, body: string): boolean {
+  // The shapes are case-sensitive (AKIA…, eyJ…), so they are read in the text as written; only the words beside a JWT are read in the matching text.
   const text = withoutLinks(`${subject}\n${body}`);
   if (PRIVATE_KEY.test(text) || KEY_PREFIX.test(text)) return true;
   for (const match of text.matchAll(JWT)) {
-    const around = text.slice(Math.max(0, match.index - 60), match.index + match[0].length + 60);
+    const around = forMatching(text.slice(Math.max(0, match.index - 60), match.index + match[0].length + 60));
     if (JWT_CONTEXT.test(around)) return true;
   }
   return false;
@@ -366,40 +362,17 @@ export const SENSITIVE_WORDS: Record<SensitiveKind, {
 };
 
 /**
- * Subject wording that announces a sign-in or password-reset link. Only the
+ * The subject wording that announces a sign-in or password-reset link, and the wording
+ * that talks of one without carrying it: every lexicon's (lexicon/). Only the
  * subject is read: a body that merely mentions signing in is ordinary mail,
  * and a security alert about a new sign-in is not a link anyone should use.
  */
-const SIGN_IN_LINK_SUBJECT = new RegExp([
-  String.raw`\b(?:sign|log)[\s-]?in\s+link\b`,
-  String.raw`\bmagic\s+link\b`,
-  // "Reset your password", "Reset your Dropbox password", "Reset password instructions"
-  String.raw`\breset\s+(?:your\s+)?(?:[\w'’-]+\s+){0,3}password\b`,
-  String.raw`\bpassword\s+reset\b`,
-  String.raw`\bforgot\s+(?:your\s+)?password\b`,
-  // "Sign in to Medium", "Log in to Acme", "Login to Acme", "Sign into Acme": the whole message is the link.
-  String.raw`^(?:sign|log)[\s-]?in\s*to\b`,
-  '(?:重置|重设|重設|找回|忘记|忘記)(?:您的|你的)?(?:登录|登錄)?密[码碼]',
-  '密[码碼](?:重置|重设|重設|找回)',
-  '登[录錄入](?:链接|鏈接|連結)',
-].join('|'), 'i');
 /**
  * Forwarding prefixes and a sender's bracketed tag ("[Medium]", "【网易】"),
  * read past so "Fwd: [Medium] Sign in to Medium" still starts with its verb.
  * A tag with a slash is a repository thread and is kept for the check below.
  */
-const SUBJECT_PREFIX = /^\s*(?:(?:fwd?|转发|轉發)\s*[:：]\s*|\[[^\]/]*\]\s*|【[^】]*】\s*)+/i;
-/**
- * Subjects that talk about a reset without carrying one: replies, repository
- * notification threads ("[owner/repo] Fix password reset email"), and the
- * confirmation that a password was changed.
- */
-const NOT_A_LINK_SUBJECT = new RegExp([
-  String.raw`^\s*(?:re|aw|回复|答复|回覆)\s*[:：]`,
-  String.raw`\[[\w.-]+\/[\w.-]+\]`,
-  String.raw`\b(?:successful(?:ly)?|succeeded|(?:has|have) been (?:reset|changed|updated)|was (?:reset|changed|updated))\b`,
-  '成功|已重置|已重设|已重設|已修改|已更改',
-].join('|'), 'i');
+const SUBJECT_PREFIX = /^\s*(?:(?:fwd?|转发)\s*:\s*|\[[^\]/]*\]\s*|【[^】]*】\s*)+/i;
 const LINK = /https?:\/\/[^\s<>"'()[\]]+/g;
 /** Query parameters a sign-in or reset token travels in. */
 const TOKEN_PARAM = /^(?:t|key|code|otp|magic|ticket|auth|oobcode|nonce)$|token$/i;
@@ -502,8 +475,8 @@ function decodeSegment(segment: string): string {
 }
 
 export function containsSignInLink(subject: string, body: string): boolean {
-  const plain = subject.replace(SUBJECT_PREFIX, '');
-  if (NOT_A_LINK_SUBJECT.test(plain) || !SIGN_IN_LINK_SUBJECT.test(plain)) return false;
+  const plain = forMatching(subject).replace(SUBJECT_PREFIX, '');
+  if (SUBJECT_NOT_LINK.test(plain) || !SUBJECT_LINK.test(plain)) return false;
   for (const link of body.slice(0, LINK_SCAN_CHARS).matchAll(LINK)) {
     if (hasSignInToken(link[0])) return true;
   }
@@ -518,9 +491,7 @@ export function containsSignInLink(subject: string, body: string): boolean {
  * signing in or verifying ("Fix login redirect (#4821)", "verify your
  * account") are not among them: they carry no code.
  */
-const SUBJECT_CODE_WORDS = /\b(?:codes?|passcodes?|otp|pins?|2fa|mfa|one[- ]time (?:code|password|passcode|pin))\b|验证码|校验码|动态码|动态密码|安全码|登录码|确认码|確認碼|授权码|驗證碼|安全碼|動態碼/i;
-/** "Code" in senses that are no secret, taken out before the words above are looked for. */
-const NOT_A_SECRET_CODE = /\b(?:code reviews?|source code|code of conduct|qr codes?|(?:zip|postal|promo|promotion(?:al)?|discount|coupon|referral|gift|voucher|tracking|country|area|error|status|dress) codes?)\b/gi;
+/** The words that name a code in a subject, and the "codes" that are no secret: every lexicon's (lexicon/). */
 /**
  * What a code in a subject looks like: three to eight digits, or capitals and
  * digits from four to ten, either of them perhaps in two groups split by a
@@ -528,9 +499,19 @@ const NOT_A_SECRET_CODE = /\b(?:code reviews?|source code|code of conduct|qr cod
  */
 const SUBJECT_CODE_TOKEN = /(?<![\p{L}\p{N}])(?:\p{Nd}{2,4}[ -]\p{Nd}{2,4}|[A-Z0-9]{3,5}-[A-Z0-9]{3,5}|\p{Nd}{3,8}|[A-Z0-9]{4,10})(?![\p{L}\p{N}])/gu;
 
-/** Whether a subject reads as one about a code to sign in with (see SUBJECT_CODE_WORDS). */
+/** Whether a subject reads as one about a code to sign in with (every lexicon's words, lexicon/). */
 function aboutACode(subject: string): boolean {
-  return SUBJECT_CODE_WORDS.test(subject.replace(NOT_A_SECRET_CODE, ' ')) || containsSensitiveVerificationContent(subject, '');
+  return SUBJECT_CODE.test(forMatching(subject).replace(NOT_A_CODE, ' ')) || containsSensitiveVerificationContent(subject, '');
+}
+
+/**
+ * The code put out of sight wherever the text has it: as the recogniser read it, or as the
+ * text writes it before forMatching (fullwidth digits, Traditional letters).
+ */
+function maskCode(text: string, code: string): string {
+  const dots = '•'.repeat(Math.min(code.length, 8));
+  if (text.includes(code)) return text.split(code).join(dots);
+  return text.replace(/[\p{L}\p{N} -]{4,12}/gu, (token) => (forMatching(token).replace(/[ -]/g, '') === code ? dots : token));
 }
 
 /**
@@ -545,7 +526,7 @@ export function subjectWithoutSecrets(subject: string): string {
   if (!aboutACode(subject)) return subject;
   let masked = subject.replace(SUBJECT_CODE_TOKEN, (token) => token.replace(/[\p{L}\p{N}]/gu, '•'));
   const code = extractVerificationCode(subject, '');
-  if (code) masked = masked.split(code).join('•'.repeat(Math.min(code.length, 8)));
+  if (code) masked = maskCode(masked, code);
   return masked;
 }
 
@@ -563,7 +544,7 @@ export function sayingWithoutSecrets(text: string, subject = ''): string {
   if (containsCredentialMaterial(subject, text) || containsSignInLink(subject, text)) return WITHHELD_SAYING;
   let masked = text.replace(SUBJECT_CODE_TOKEN, (token) => token.replace(/[\p{L}\p{N}]/gu, '•'));
   const code = extractVerificationCode(subject, text);
-  if (code) masked = masked.split(code).join('•'.repeat(Math.min(code.length, 8)));
+  if (code) masked = maskCode(masked, code);
   return masked;
 }
 
@@ -586,6 +567,15 @@ export function secretKindOf(subject: string, said: string): SensitiveKind | und
 }
 
 /** Which kind of sensitive mail this is, if any. A code wins when a message offers both. */
+/**
+ * The code a sender put in the OTP-Token header, when it is shaped like one: four to twelve
+ * letters and digits, as written (not folded to lower case, since a code may be case-sensitive).
+ */
+export function codeOfOtpToken(raw: string | undefined): string | undefined {
+  const value = raw?.normalize('NFKC').trim() ?? '';
+  return /^[A-Za-z0-9]{4,12}$/.test(value) ? value : undefined;
+}
+
 export function sensitiveKindOf(subject: string, body: string): SensitiveKind | undefined {
   if (containsSensitiveVerificationContent(subject, body)) return 'code';
   if (containsSignInLink(subject, body)) return 'link';
@@ -628,9 +618,11 @@ function withoutLinks(text: string): string {
 }
 
 export function containsSensitiveVerificationContent(subject: string, body: string): boolean {
-  const text = `${subject}\n${body}`;
-  const haystack = text.toLowerCase();
+  const text = forMatching(`${subject}\n${body}`);
+  const haystack = text;
   if (SENSITIVE_LOCAL_KEYWORDS.some((keyword) => containsKeyword(haystack, keyword))) return true;
+  // "482913 is your Instagram code": the subject shows the code and says it is one, without the words above.
+  if (SUBJECT_WITH_CODE.test(forMatching(withoutLinks(subject)))) return true;
   // Some senders never write "verification code"; they announce the code with a
   // delivery phrase instead ("Use the code below to complete your registration:
   // 083897"). That is still a one-time code, so it must stay out of the model
@@ -643,26 +635,11 @@ export function containsSensitiveVerificationContent(subject: string, body: stri
 }
 
 /**
- * Labels that mark a nearby number as an authentication code.
- *
- * These are words, not a pattern per phrasing: `extractVerificationCode` scores
- * every candidate by its context, so a sender's new wording needs no new rule.
+ * The words that mark a nearby number as the code, the verbs that announce it and the
+ * words that say how long it is good for: every lexicon's (lexicon/). They are words, not a
+ * pattern per phrasing: a candidate is scored by its context, so a sender's new
+ * wording needs no new rule.
  */
-const CODE_LABELS_STRONG = [
-  'verification code', 'verify code', 'verification_code', 'verificationcode',
-  'one-time code', 'one time code', 'one-time password', 'one time password',
-  'authentication code', 'authorization code', 'security code', 'sign-in code',
-  'sign in code', 'log-in code', 'log in code', 'login code', 'confirmation code',
-  'code challenge', 'passcode', 'otp',
-  '验证码', '驗證碼', '动态密码', '動態密碼', '一次性密码', '一次性密碼',
-  '身份验证码', '身份驗證碼', '安全码', '安全碼', '登录码', '登入碼',
-  '校验码', '校驗碼', '认证码', '認證碼',
-  '确认码', '確認碼',
-];
-const CODE_LABELS_WEAK = ['code', 'pin', 'password', '验证', '驗證', '代码', '代碼'];
-/** A delivery verb in front of the word "code" announces the value that follows. */
-const CODE_ANNOUNCEMENT = /\b(?:use|enter|type|input)\s+(?:this|the|following)\s+code\b|\bcode\s+(?:below|above)\b/i;
-const EXPIRY_HINT = /expir|有效|分钟内|minutes?\b|mins?\b|小时|hours?\b/i;
 /** Digits followed by one of these are a date, not a code. */
 const DATE_UNIT = /^\s*(?:年|月|日|[-\/])/;
 const CURRENCY_NEAR = /[¥$€£]|元/;
@@ -674,17 +651,17 @@ function labelBonus(lower: string, start: number, end: number, floor: number): n
   const before = lower.slice(Math.max(floor, start - 48), start);
   const after = lower.slice(end, end + 32);
   let best = 0;
-  for (const label of CODE_LABELS_STRONG) {
+  for (const label of STRONG_LABELS) {
     if (before.includes(label)) best = Math.max(best, 70);
   }
   if (best === 0) {
-    for (const label of CODE_LABELS_WEAK) {
+    for (const label of WEAK_LABELS) {
       if (before.includes(label)) { best = 25; break; }
     }
   }
   // "322435 是你的 Zoom 验证码": the label follows, joined by a copula.
   if (best < 50 && /^\s*(?:是|为|is\b)/i.test(after)) {
-    for (const label of CODE_LABELS_STRONG) {
+    for (const label of STRONG_LABELS) {
       if (after.includes(label)) best = Math.max(best, 50);
     }
   }
@@ -726,10 +703,10 @@ function scoreCandidate(
   const label = labelBonus(lower, start, end, inSubject ? 0 : subjectLength + 1);
   score += label;
   // The announcement can sit a sentence away from the code it introduces.
-  if (CODE_ANNOUNCEMENT.test(lower.slice(Math.max(0, start - 160), start))) score += 55;
+  if (ANNOUNCEMENT.test(lower.slice(Math.max(0, start - 160), start))) score += 55;
   if (isStandalone(text, start, end, raw)) score += 40;
   const context = text.slice(Math.max(0, start - 100), Math.min(text.length, end + 100));
-  if (EXPIRY_HINT.test(context)) score += 20;
+  if (EXPIRY.test(context)) score += 20;
   if (DATE_UNIT.test(text.slice(end))) score -= 90;
   if (/^(?:19|20)\d{2}$/.test(value) && label === 0) score -= 70;
   if (CURRENCY_NEAR.test(text.slice(Math.max(0, start - 2), start))
@@ -754,9 +731,10 @@ export function extractVerificationCodeCandidates(
   body: string,
 ): CodeCandidate[] {
   if (!containsSensitiveVerificationContent(subject, body)) return [];
-  const subjectText = withoutLinks(subject);
-  const text = `${subjectText}\n${withoutLinks(body)}`;
-  const lower = text.toLowerCase();
+  // Everything is read in the matching text, whose length may differ from the mail's: positions are taken here, and nowhere else.
+  const subjectText = forMatching(withoutLinks(subject));
+  const text = `${subjectText}\n${forMatching(withoutLinks(body))}`;
+  const lower = text; // forMatching made it lower case
 
   const scored = new Map<string, { score: number; count: number }>();
   const record = (value: string, score: number): void => {
