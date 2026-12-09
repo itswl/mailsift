@@ -173,6 +173,7 @@ export function closeLive(): void {
 // ---- Places ----
 
 export type Place = 'inbox' | 'mail' | 'activity' | 'agents' | 'settings';
+/** The places an address can name: `mail` only for the folders under it (`#/mail/folders`), the list itself being the inbox's. */
 export const PLACES: Place[] = ['inbox', 'mail', 'activity', 'agents', 'settings'];
 
 export interface Route {
@@ -192,6 +193,9 @@ export function parseRoute(hash: string): Route {
   const parts = path.split('/').filter(Boolean).map(safeDecode);
   let place: Place = 'inbox';
   if (parts[0] && (PLACES as string[]).includes(parts[0])) place = parts.shift() as Place;
+  // Everything judged is the inbox's own stretch of page: an address that led to its list (#/mail, #/mail?hours=72,
+  // #/mail/m/<key>) opens the inbox with what it asked for; the folders keep their address under the mail.
+  if (place === 'mail' && parts[0] !== 'folders') place = 'inbox';
   const at = parts.indexOf('m');
   let message: string | undefined;
   if (at >= 0 && parts[at + 1]) {
