@@ -268,7 +268,7 @@ function Bar(props: { onMenu: () => void }): JSX.Element {
   );
 }
 
-/** A list beside what is open in it, from 900 pixels; with nothing open the list has the window to itself. On a phone the message takes the screen, and the list is as it was left behind it. */
+/** A list beside what is open in it, from 900 pixels: the pane is there whether or not a message is open, so nothing moves when one is. On a phone the message takes the screen, and the list is as it was left behind it. */
 function Split(props: { list: JSX.Element }): JSX.Element {
   const wide = useWide();
   const message = route.value.message;
@@ -285,7 +285,7 @@ function Split(props: { list: JSX.Element }): JSX.Element {
     }
     was.current = message;
   }, [message, wide]);
-  if (wide && message) {
+  if (wide) {
     return (
       <div class="split">
         <div class="split-list">{props.list}</div>
