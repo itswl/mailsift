@@ -260,6 +260,8 @@ export const SENSITIVE_LOCAL_KEYWORDS = [
   '验证码', '驗證碼', '动态密码', '動態密碼', '一次性密码', '一次性密碼',
   '身份验证码', '身份驗證碼', '安全码', '安全碼', '登录码', '登入碼',
   '校验码', '校驗碼', '认证码', '認證碼',
+  // Meta writes "確認碼" in Traditional Chinese and nothing else that names a code.
+  '确认码', '確認碼',
   'verification code', 'verify code', 'one-time password', 'one time password',
   'one-time code', 'one time code', 'authentication code', 'authorization code', 'auth code',
   'security code', 'sign-in code', 'sign in code', 'log-in code', 'log in code',
@@ -516,7 +518,7 @@ export function containsSignInLink(subject: string, body: string): boolean {
  * signing in or verifying ("Fix login redirect (#4821)", "verify your
  * account") are not among them: they carry no code.
  */
-const SUBJECT_CODE_WORDS = /\b(?:codes?|passcodes?|otp|pins?|2fa|mfa|one[- ]time (?:code|password|passcode|pin))\b|验证码|校验码|动态码|动态密码|安全码|登录码|确认码|授权码|驗證碼|安全碼|動態碼/i;
+const SUBJECT_CODE_WORDS = /\b(?:codes?|passcodes?|otp|pins?|2fa|mfa|one[- ]time (?:code|password|passcode|pin))\b|验证码|校验码|动态码|动态密码|安全码|登录码|确认码|確認碼|授权码|驗證碼|安全碼|動態碼/i;
 /** "Code" in senses that are no secret, taken out before the words above are looked for. */
 const NOT_A_SECRET_CODE = /\b(?:code reviews?|source code|code of conduct|qr codes?|(?:zip|postal|promo|promotion(?:al)?|discount|coupon|referral|gift|voucher|tracking|country|area|error|status|dress) codes?)\b/gi;
 /**
@@ -655,6 +657,7 @@ const CODE_LABELS_STRONG = [
   '验证码', '驗證碼', '动态密码', '動態密碼', '一次性密码', '一次性密碼',
   '身份验证码', '身份驗證碼', '安全码', '安全碼', '登录码', '登入碼',
   '校验码', '校驗碼', '认证码', '認證碼',
+  '确认码', '確認碼',
 ];
 const CODE_LABELS_WEAK = ['code', 'pin', 'password', '验证', '驗證', '代码', '代碼'];
 /** A delivery verb in front of the word "code" announces the value that follows. */
