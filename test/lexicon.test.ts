@@ -3,7 +3,7 @@ import { es } from '../src/imap/lexicon/fixtures/es.js';
 import { en } from '../src/imap/lexicon/fixtures/en.js';
 import { zh } from '../src/imap/lexicon/fixtures/zh.js';
 import { LEXICONS, forMatching, type Fixture } from '../src/imap/lexicon/index.js';
-import { codeOfOtpToken, containsSignInLink, extractVerificationCode, sensitiveKindOf } from '../src/imap/message.ts';
+import { codeLifetime, codeOfOtpToken, containsSignInLink, extractVerificationCode, recognise, senderMismatch, sensitiveKindOf } from '../src/imap/message.ts';
 
 /**
  * The words the recogniser reads mail with live in lexicons apart from its
@@ -21,7 +21,7 @@ describe('the lexicons', () => {
       for (const word of [...lexicon.codeWords, ...lexicon.strongLabels, ...lexicon.weakLabels]) {
         expect(forMatching(word), `${lexicon.lang} word ${word}`).toBe(word);
       }
-      for (const pattern of [lexicon.subjectCode, lexicon.subjectWithCode, lexicon.subjectNotCode, lexicon.announcement, lexicon.expiry, lexicon.subjectLink, lexicon.subjectNotLink]) {
+      for (const pattern of [lexicon.subjectCode, lexicon.subjectWithCode, lexicon.subjectNotCode, lexicon.lifetime.pattern, lexicon.announcement, lexicon.expiry, lexicon.subjectLink, lexicon.subjectNotLink]) {
         if (pattern) expect(forMatching(pattern.source), `${lexicon.lang} pattern ${pattern.source}`).toBe(pattern.source);
       }
     }
@@ -55,6 +55,39 @@ describe('the matching text', () => {
   it('folds the case of a text, and leaves what it must not touch alone', () => {
     expect(forMatching('Your OTP is 482913')).toBe('your otp is 482913');
     expect(forMatching('https://example.com/Reset?Token=AbC#frag')).toBe('https://example.com/reset?token=abc#frag');
+  });
+});
+
+describe('how long a code is good for', () => {
+  it('is read from the amount beside the words that say it, in every lexicon, the shortest said winning', () => {
+    expect(codeLifetime('Your code', 'Your verification code is 482913. It expires in 10 minutes.')).toBe(10);
+    expect(codeLifetime('验证码', '您的验证码是 482913，5 分钟内有效。')).toBe(5);
+    expect(codeLifetime('Código', 'Tu código es 482913. Expira en 24 horas.')).toBe(24 * 60);
+    expect(codeLifetime('Code', 'Valid for 2 hours; do not reply within 30 days.')).toBe(120);
+  });
+
+  it('is nothing when the mail does not say, or says a number about something else', () => {
+    expect(codeLifetime('Your code', 'Your verification code is 482913.')).toBeUndefined();
+    expect(codeLifetime('Your code', 'Code 482913. You have 3 devices signed in.')).toBeUndefined();
+  });
+});
+
+describe('a code from somewhere it should not come from', () => {
+  it('names the service a subject names that the sender is not', () => {
+    expect(senderMismatch('Your GitHub code', 'noreply@github.com')).toBeUndefined();
+    expect(senderMismatch('Your GitHub code', 'noreply@github-login.example')).toBe('GitHub');
+    expect(senderMismatch('Your PayPal code', 'no-reply@paypalsecurity.example')).toBe('PayPal');
+    expect(senderMismatch('Your Wells Fargo code', 'alerts@wellsfargo.com')).toBeUndefined();
+    expect(senderMismatch('Facebook', 'security@facebookmail.com')).toBeUndefined();
+    expect(senderMismatch('Your Microsoft account security code', 'account-security-noreply@accountprotection.microsoft.com')).toBeUndefined();
+    expect(senderMismatch('您的验证码是 482913', 'service@example.xyz')).toBeUndefined();
+    expect(senderMismatch('Your verification code', 'noreply@evil.example')).toBeUndefined();
+    expect(senderMismatch('Your Apple Account', 'noreply@id.apple.com')).toBeUndefined();
+    expect(senderMismatch('Reset your password', '')).toBeUndefined();
+  });
+
+  it('rides with the recognition', () => {
+    expect(recognise('Your GitHub code', 'Your verification code is 482913. It expires in 10 minutes.')).toMatchObject({ kind: 'code', expiresIn: 10 });
   });
 });
 

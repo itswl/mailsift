@@ -34,23 +34,32 @@ function CodeLane(props: { rows: MailRow[]; waiting: boolean }): JSX.Element | n
     <section class="section" id="codes">
       <div class="section-head"><h2 class="t-label">{t('inbox.codes')}</h2></div>
       {props.rows.length === 0 && <div class="card card-pad row ink-3"><span class="spin" />{t('inbox.codeWaiting')}</div>}
-      {props.rows.map((row) => (
-        <button
-          class="card code" key={row.dedupKey}
-          onClick={async () => {
-            if (!row.verificationCode) { openMessage(row.dedupKey); return; }
-            if (await copyText(row.verificationCode)) { tick(); setCopied(row.dedupKey); window.setTimeout(() => setCopied(''), 1800); }
-          }}
-        >
-          <span class="grow">
-            <span class="t-meta" style="display:block;margin-bottom:4px">
-              {t('inbox.codeFrom', { sender: row.senderName || row.sender || t('who.unknown'), when: ago(row.createdAt) })}
-            </span>
-            {row.verificationCode ? <Digits code={row.verificationCode} /> : <span class="t-strong">{t('inbox.codeUnread')}</span>}
-          </span>
-          {row.verificationCode && <span class="code-copy">{copied === row.dedupKey ? t('do.copied') : t('do.copy')}</span>}
-        </button>
-      ))}
+      {props.rows.map((row) => {
+        // A code the mail said how long it was good for, and that time is past: kept, said so, and quieter.
+        const expired = Boolean(row.codeExpiresAt && Date.parse(row.codeExpiresAt) <= Date.now());
+        return (
+          <div key={row.dedupKey}>
+            <button
+              class={`card code${expired ? ' expired' : ''}`}
+              onClick={async () => {
+                if (!row.verificationCode) { openMessage(row.dedupKey); return; }
+                if (await copyText(row.verificationCode)) { tick(); setCopied(row.dedupKey); window.setTimeout(() => setCopied(''), 1800); }
+              }}
+            >
+              <span class="grow">
+                <span class="t-meta" style="display:block;margin-bottom:4px">
+                  {t('inbox.codeFrom', { sender: row.senderName || row.sender || t('who.unknown'), when: ago(row.createdAt) })}
+                </span>
+                {row.verificationCode ? <Digits code={row.verificationCode} /> : <span class="t-strong">{t('inbox.codeUnread')}</span>}
+              </span>
+              {row.verificationCode && <span class="code-copy">{expired ? t('inbox.codeExpired') : copied === row.dedupKey ? t('do.copied') : t('do.copy')}</span>}
+            </button>
+            {row.senderMismatch && (
+              <div style="margin:-4px 0 10px"><Notice tone="warn">{t('inbox.senderMismatch', { brand: row.senderMismatch, domain: (row.sender ?? '').split('@')[1] ?? (row.sender ?? '') })}</Notice></div>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { MessageStructureObject } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { cleanBody, normalizeWhitespace } from './body.js';
-import { ANNOUNCEMENT, CODE_WORDS, EXPIRY, LEXICONS, NOT_A_CODE, STRONG_LABELS, SUBJECT_CODE, SUBJECT_LINK, SUBJECT_NOT_LINK, SUBJECT_WITH_CODE, WEAK_LABELS, forMatching } from './lexicon/index.js';
+import { ANNOUNCEMENT, CODE_WORDS, EXPIRY, LEXICONS, LIFETIMES, NOT_A_CODE, STRONG_LABELS, SUBJECT_CODE, SUBJECT_LINK, SUBJECT_NOT_LINK, SUBJECT_WITH_CODE, WEAK_LABELS, forMatching } from './lexicon/index.js';
 
 export const SNIPPET_CHARS = 400;
 export const MAX_ATTACHMENT_MANIFEST_ITEMS = 100;
@@ -622,10 +622,75 @@ export interface Recognition {
   code?: string;
   /** The link the mail asks the reader to open, when it was found by how it looks and not by its token. */
   link?: string;
+  /** How long the mail says its code is good for, in minutes, when it says. */
+  expiresIn?: number;
   evidence: Evidence[];
 }
 
 const NOTHING: Evidence = { rule: 'nothing' };
+
+/**
+ * How long the mail says its code is good for, in minutes: an amount and a
+ * unit ("10 minutes", "5 分钟", "24 horas") within reach of a word that says
+ * how long it is good for. The shortest said wins, since a code is worth
+ * minutes and the longer time is usually about something else ("within 30 days
+ * contact us").
+ */
+export function codeLifetime(subject: string, body: string): number | undefined {
+  const text = forMatching(withoutLinks(`${subject}\n${body}`));
+  let best: number | undefined;
+  for (const expiry of text.matchAll(new RegExp(EXPIRY.source, 'gi'))) {
+    const window = text.slice(Math.max(0, expiry.index! - 48), expiry.index! + 48);
+    for (const { pattern, units } of LIFETIMES) {
+      const found = pattern.exec(window);
+      if (!found?.groups) continue;
+      const minutes = Number(found.groups['n']) * (units[(found.groups['unit'] ?? '').toLowerCase()] ?? 0);
+      if (minutes > 0 && (best === undefined || minutes < best)) best = minutes;
+    }
+  }
+  return best;
+}
+
+/** Words a subject leans on that name no service. */
+const NOT_A_BRAND = new Set([
+  'your', 'code', 'verification', 'verify', 'security', 'account', 'accounts', 'login', 'log', 'sign', 'reset', 'password', 'passcode',
+  'email', 'address', 'new', 'update', 'updated', 'confirmation', 'confirm', 'identity', 'authentication', 'access', 'recovery',
+  'team', 'support', 'service', 'notification', 'notifications', 'alert', 'welcome', 'request', 'change', 'changed', 'single',
+  'time', 'mobile', 'phone', 'device', 'devices', 'inbox', 'message', 'messages', 'letter', 'apple', 'windows', 'online', 'cloud',
+]);
+
+/**
+ * The service a subject names that its sender is not: "Your GitHub code" from
+ * somewhere other than github.com. Nothing when the subject names none, or when
+ * the sender's domain has the name in it. A code that names one service and
+ * comes from another is the commonest way a code is phished, so the page and
+ * the notification say so; the owner judges.
+ */
+export function senderMismatch(subject: string, fromAddr: string): string | undefined {
+  const labels = (fromAddr.split('@')[1] ?? '').toLowerCase().split('.');
+  if (labels.length < 2) return undefined;
+  // The registered name, not any label: "accountprotection.microsoft.com" is Microsoft.
+  const root = labels.slice(labels.at(-1)!.length === 2 ? -3 : -2).slice(0, -1).join('');
+  // A service is named by a word set off with a capital: "GitHub", "Meta", or in two, "PayPal", "WeChat".
+  const tokens = [...subject.matchAll(/\b([A-Z][a-z]{2,}(?:[A-Z][a-z]+)*)\b/g)].map((match) => match[1]!);
+  const words = new Set<string>();
+  for (const token of tokens) {
+    words.add(token);
+    for (const part of token.split(/(?=[A-Z])/)) if (part.length >= 3) words.add(part);
+  }
+  const named = [...words].filter((word) => !NOT_A_BRAND.has(word.toLowerCase()));
+  if (!named.length) return undefined;
+  const shown = tokens.find((token) => !NOT_A_BRAND.has(token.toLowerCase())) ?? named[0]!;
+  // The sender is the service when the registered name is its word ("github.com", "wellsfargo.com"),
+  // or its word and a word of mail ("facebookmail.com", "tm.openai.com" for OpenAI): "github-login.example",
+  // "paypalsecurity.example" name the service and are not it.
+  const label = root.replace(/[^a-z0-9]/g, '');
+  const maximal = named.filter((word) => !named.some((other) => other !== word && other.toLowerCase().includes(word.toLowerCase())));
+  const rest = maximal.reduce((left, word) => left.replace(word.toLowerCase(), ''), label);
+  const ofMail = rest === '' || rest.length <= 2 || /^(?:mail|emails?|msgs?|messages?|notif(?:y|ication|ications)?|noreply|replies|reply|sends?|alerts?|system|team)$/i.test(rest);
+  const itself = maximal.every((word) => label.includes(word.toLowerCase())) && ofMail;
+  return itself ? undefined : shown;
+}
 
 /**
  * What the recogniser makes of a message, and why: for triage, for the owner's
@@ -641,10 +706,12 @@ export function recognise(subject: string, body: string, extra: { otpToken?: str
   if (gate.length) {
     const found = extractVerificationCodeExplained(subject, body);
     const evidence = [...gate, ...found.evidence];
-    if (found.code) return { kind: 'code', code: found.code, evidence };
+    const expiresIn = codeLifetime(subject, body);
+    const lifetime = expiresIn ? { expiresIn } : {};
+    if (found.code) return { kind: 'code', code: found.code, evidence, ...lifetime };
     const apart = extra.structure?.emphasizedCode;
-    if (apart) return { kind: 'code', code: apart, evidence: [...evidence, { rule: 'structure', detail: apart }] };
-    return { kind: 'code', evidence };
+    if (apart) return { kind: 'code', code: apart, evidence: [...evidence, { rule: 'structure', detail: apart }], ...lifetime };
+    return { kind: 'code', evidence, ...lifetime };
   }
   const link = linkEvidence(subject, body);
   if (link.some((entry) => entry.rule.startsWith('token'))) return { kind: 'link', evidence: link };

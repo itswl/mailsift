@@ -44,7 +44,8 @@ export interface MailRow {
   decidedBy: string | null; pushed: boolean; withheld: boolean; mailDate: string | null; createdAt: string;
   handledAt: string | null; snoozedUntil: string | null; notifyAt: string | null; takenBy: string | null; takenUntil: string | null;
   handedAt: string | null; handedBy: string | null; handedReason: string | null; handledBy: string | null; handledNote: string | null;
-  verificationCode?: string; attachmentManifest?: { items: Array<{ partId: string; filename?: string; contentType: string; inline: boolean; sizeBytes?: number }> } | null;
+  verificationCode?: string; codeExpiresAt?: string; senderMismatch?: string;
+  attachmentManifest?: { items: Array<{ partId: string; filename?: string; contentType: string; inline: boolean; sizeBytes?: number }> } | null;
   provider?: string; link?: { url: string; label: string; exact: boolean };
   queued?: boolean;
 }

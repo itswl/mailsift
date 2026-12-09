@@ -86,7 +86,7 @@ export interface PushNotice {
 }
 
 type Words = Record<
-  'code' | 'codeUnread' | 'critical' | 'reminder' | 'handed' | 'unknown' | 'more' | 'more1' | 'test', string
+  'code' | 'codeUnread' | 'mismatch' | 'critical' | 'reminder' | 'handed' | 'unknown' | 'more' | 'more1' | 'test', string
 >;
 
 // The dispatcher's own few words. The page's table is the browser's; these
@@ -95,6 +95,7 @@ const WORDS: Record<'en' | 'zh', Words> = {
   en: {
     code: '{sender} · verification code',
     codeUnread: 'Verification email · open it for the code',
+    mismatch: '⚠️ The sender does not match the service named; check before using it',
     critical: 'Critical · {sender}',
     reminder: 'Reminder: {sender}',
     handed: '{agent} · needs you · {sender}',
@@ -106,6 +107,7 @@ const WORDS: Record<'en' | 'zh', Words> = {
   zh: {
     code: '{sender} · 验证码',
     codeUnread: '验证码邮件 · 打开查看验证码',
+    mismatch: '⚠️ 发件域名与主题提到的服务不符，使用前请核对',
     critical: '紧急 · {sender}',
     reminder: '提醒：{sender}',
     handed: '{agent} · 需要你 · {sender}',
@@ -192,6 +194,12 @@ function isCodeRow(row: MailRow): boolean {
   return Boolean(row.verificationCode) || Boolean(row.summary?.startsWith(VERIFICATION_SUMMARY_PREFIX));
 }
 
+/** A code the mail said how long it was good for, and that time is past: nothing to tell. */
+function codeExpired(row: MailRow, now: number): boolean {
+  const until = Date.parse(row.codeExpiresAt ?? '');
+  return Number.isFinite(until) && until <= now;
+}
+
 /** Handed to the owner by an agent just now, to be told of: still open, and its telling came due (set a moment after the handing over). */
 function isHanded(row: MailRow, now: number): boolean {
   if (!row.handedAt || row.handledAt || !row.notifyAt) return false;
@@ -239,7 +247,7 @@ export function wants(sub: PushSubscriptionRow, row: MailRow, now = Date.now()):
   // Inside its hold, or with an agent that took it: the device is told when
   // that time comes (see due), if the message still needs anyone by then.
   if (row.notifyAt && Date.parse(row.notifyAt) > now && !isCodeRow(row)) return false;
-  if (isCodeRow(row)) return sub.codes && stillNews(row, now, CODE_FRESH_MS, CODE_MAX_LAG_MS);
+  if (isCodeRow(row)) return sub.codes && !codeExpired(row, now) && stillNews(row, now, CODE_FRESH_MS, CODE_MAX_LAG_MS);
   if (row.decidedBy === 'digest') return false;
   const level = row.importance;
   const asked = level === 'critical' || (sub.level === 'warning' && level === 'warning');
@@ -271,15 +279,17 @@ function tagFor(dedupKey: string): string {
 export function noticeFor(row: MailRow, lang: string): PushNotice {
   const words = wordsFor(lang);
   const sender = cut(row.senderName || row.sender || words.unknown, TITLE_CHARS);
+  // A code that names one service and comes from another is the commonest phished code: said under the code, never instead of it.
+  const caution = row.senderMismatch ? `\n${words.mismatch}` : '';
   if (row.verificationCode) {
     return {
-      kind: 'code', title: groupCode(row.verificationCode), body: words.code.replace('{sender}', sender),
+      kind: 'code', title: groupCode(row.verificationCode), body: `${words.code.replace('{sender}', sender)}${caution}`,
       tag: 'code', url: '/?focus=code', key: row.dedupKey,
     };
   }
   if (isCodeRow(row)) {
     // The code is in the message but could not be read out of it.
-    return { kind: 'code', title: sender, body: words.codeUnread, tag: 'code', url: '/?focus=code', key: row.dedupKey };
+    return { kind: 'code', title: sender, body: `${words.codeUnread}${caution}`, tag: 'code', url: '/?focus=code', key: row.dedupKey };
   }
   return {
     kind: 'mail',

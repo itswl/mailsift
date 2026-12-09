@@ -106,6 +106,8 @@ export interface TriageResult {
   sensitiveVerification?: boolean;
   /** Which kind of authentication email, so outputs can name it. Absent on records written before links were recognised. */
   sensitiveKind?: SensitiveKind;
+  /** When the mail says how long its code is good for: when it stops being worth anything. */
+  codeExpiresAt?: string;
   /** Kept only long enough for the Feishu notification and any pending retry. */
   verificationCode?: string;
 }
@@ -432,7 +434,7 @@ export function applyRules(message: MailMessage, rules: Rules): TriageResult | u
 export function keywordFallback(message: MailMessage, rules: Rules): TriageResult {
   // By the sender's OTP-Token header, by the words of the lexicons, or by how the HTML sets its code apart: with why.
   const found = recognise(message.subject, message.body, message);
-  if (found.kind) return sensitiveVerificationResult(found.code, undefined, false, found.kind);
+  if (found.kind) return sensitiveVerificationResult(found.code, undefined, false, found.kind, found.expiresIn, Date.parse(message.date) || Date.now());
 
   // Read in the matching text, so Traditional Chinese and accented words meet their keyword.
   const haystack = forMatching(`${message.subject}\n${snippet(message)}`);
@@ -460,6 +462,8 @@ function sensitiveVerificationResult(
   base?: TriageResult,
   ensurePush = false,
   kind: SensitiveKind = 'code',
+  expiresIn?: number,
+  from = Date.now(),
 ): TriageResult {
   const link = kind === 'link';
   const secret = kind === 'secret';
@@ -486,6 +490,8 @@ function sensitiveVerificationResult(
     sensitiveVerification: true,
     sensitiveKind: kind,
     ...(verificationCode && !link && !secret ? { verificationCode } : {}),
+    // Counted from when the mail was sent, not from when mailsift got to it: a code caught up with late is already old.
+    ...(kind === 'code' && expiresIn ? { codeExpiresAt: new Date(from + expiresIn * 60_000).toISOString() } : {}),
   };
 }
 
@@ -867,7 +873,7 @@ export async function triage(
       if (unasked) {
         decided.set(index, unaskedLinkResult(message, ruled));
       } else {
-        const result = sensitiveVerificationResult(verificationCode, ruled, muted, kind);
+        const result = sensitiveVerificationResult(verificationCode, ruled, muted, kind, found.expiresIn, Date.parse(message.date) || Date.now());
         decided.set(index, muted
           ? { ...result, reason: `${result.reason} 发件人已被反馈规则静音，这类邮件仍照常提醒。` }
           : result);
@@ -877,7 +883,7 @@ export async function triage(
     } else if (kind && skipSensitiveContent()) {
       decided.set(index, unasked
         ? unaskedLinkResult(message)
-        : sensitiveVerificationResult(verificationCode, undefined, false, kind));
+        : sensitiveVerificationResult(verificationCode, undefined, false, kind, found.expiresIn, Date.parse(message.date) || Date.now()));
     } else {
       pending.push([index, message]);
       if (kind) sensitive.set(index, { code: verificationCode, kind, unasked });

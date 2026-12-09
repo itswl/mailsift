@@ -29,8 +29,9 @@ export interface Lexicon {
   weakLabels: readonly string[];
   /** A verb that announces the value that follows: "use the code below". */
   announcement: RegExp;
-  /** How long a code is good for. */
+  /** How long a code is good for: the words that say it is, and the amount as the mail writes it, "<n> <unit>" in named groups, with what each unit is in minutes. */
   expiry: RegExp;
+  lifetime: { pattern: RegExp; units: Record<string, number> };
   /** A subject announcing a sign-in or password-reset link. */
   subjectLink: RegExp;
   /** A subject that talks of a sign-in or a reset without carrying one: a reply, a confirmation. */

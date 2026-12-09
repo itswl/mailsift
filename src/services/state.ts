@@ -21,7 +21,7 @@ const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as typeof import('node:sqlite');
 type DatabaseSync = import('node:sqlite').DatabaseSync;
 import { getLogger } from '../logger.js';
-import { attachmentSafetyWarnings, SIGN_IN_LINK_SUMMARY, VERIFICATION_SUMMARY_PREFIX } from '../imap/message.js';
+import { attachmentSafetyWarnings, SIGN_IN_LINK_SUMMARY, VERIFICATION_SUMMARY_PREFIX, senderMismatch } from '../imap/message.js';
 import type { AttachmentInfo, AttachmentManifest, MailMessage } from '../imap/message.js';
 import type { TriageResult } from './triage.js';
 
@@ -144,6 +144,8 @@ export interface MailRecord {
   mailDate?: string;
   snippet?: string;
   verificationCode?: string;
+  /** When the mail said how long its code is good for. */
+  codeExpiresAt?: string;
   attachmentManifest?: AttachmentManifest;
   /**
    * Where the message is in its folder: its UID, and the folder's UIDVALIDITY
@@ -208,6 +210,9 @@ export interface MailRow {
   snippet?: string | null;
   /** Extracted one-time code, kept locally so the web view can show it. */
   verificationCode?: string;
+  /** When the mail said how long its code is good for; and the service its subject names that its sender is not, when it names one. */
+  codeExpiresAt?: string;
+  senderMismatch?: string;
   attachmentManifest?: AttachmentManifest | null;
 }
 
@@ -662,7 +667,7 @@ export function notificationRetryDelayMs(attempt: number): number {
 const ROW_COLUMNS = [
   'dedup_key', 'message_id', 'thread_key', 'account', 'account_label', 'subject', 'sender', 'sender_name',
   'folder', 'in_spam', 'importance', 'category', 'summary', 'reason', 'deadline',
-  'decided_by', 'pushed', 'withheld', 'mail_date', 'attachments_json', 'verification_code', 'handled_at', 'snoozed_until', 'created_at',
+  'decided_by', 'pushed', 'withheld', 'mail_date', 'attachments_json', 'verification_code', 'code_expires_at', 'handled_at', 'snoozed_until', 'created_at',
   'notify_at', 'taken_by', 'taken_until', 'handed_at', 'handed_by', 'handed_reason', 'handled_by', 'handled_note',
 ] as const;
 
@@ -699,6 +704,8 @@ function parseAttachmentManifest(value: unknown): AttachmentManifest | null {
 }
 
 function toRow(raw: Record<string, unknown>): MailRow {
+  // Read here rather than stored: it depends on nothing but the subject and the sender, and the rule may improve.
+  const mismatch = senderMismatch(String(raw['subject'] ?? ''), String(raw['sender'] ?? ''));
   return {
     dedupKey: String(raw['dedup_key'] ?? ''),
     messageId: (raw['message_id'] as string) ?? null,
@@ -732,6 +739,8 @@ function toRow(raw: Record<string, unknown>): MailRow {
     handledNote: (raw['handled_note'] as string) ?? null,
     ...(raw['snippet'] !== undefined ? { snippet: raw['snippet'] as string } : {}),
     ...(raw['verification_code'] ? { verificationCode: String(raw['verification_code']) } : {}),
+    ...(raw['code_expires_at'] ? { codeExpiresAt: String(raw['code_expires_at']) } : {}),
+    ...(mismatch ? { senderMismatch: mismatch } : {}),
     attachmentManifest: parseAttachmentManifest(raw['attachments_json']),
   };
 }
@@ -780,7 +789,7 @@ export class StateStore {
     // exposed. Multiple service processes may open the same DB concurrently.
     const seenColumns = this.db.prepare('PRAGMA table_info(seen)').all() as Array<Record<string, unknown>>;
     for (const [name, definition] of [
-      ['attachments_json', 'TEXT'], ['thread_key', 'TEXT'], ['verification_code', 'TEXT'], ['handled_at', 'TEXT'],
+      ['attachments_json', 'TEXT'], ['thread_key', 'TEXT'], ['verification_code', 'TEXT'], ['handled_at', 'TEXT'], ['code_expires_at', 'TEXT'],
       ['uid', 'INTEGER'], ['uid_validity', 'TEXT'], ['snoozed_until', 'TEXT'],
       ['kept_at', 'TEXT'], ['withheld', 'INTEGER NOT NULL DEFAULT 0'], ['done_by_spam', 'INTEGER NOT NULL DEFAULT 0'],
       // Run by agents: when the owner is to be told, who has the message, who handed it over, who settled it.
@@ -1029,7 +1038,7 @@ export class StateStore {
         `UPDATE seen SET importance = ?, pushed = ?, message_id = ?, thread_key = ?, account_label = ?,
            sender = ?, sender_name = ?, folder = ?, in_spam = ?, category = ?,
            summary = ?, reason = ?, deadline = ?, decided_by = ?, mail_date = ?, snippet = ?, attachments_json = ?,
-           verification_code = ?, uid = COALESCE(?, uid), uid_validity = COALESCE(?, uid_validity)
+           verification_code = ?, code_expires_at = ?, uid = COALESCE(?, uid), uid_validity = COALESCE(?, uid_validity)
          WHERE dedup_key = ?`,
       )
       .run(
@@ -1041,6 +1050,7 @@ export class StateStore {
         fields.decidedBy ?? null, fields.mailDate ?? null, fields.snippet ?? null,
         fields.attachmentManifest ? JSON.stringify(fields.attachmentManifest) : null,
         fields.verificationCode ?? null,
+        fields.codeExpiresAt ?? null,
         // A second verdict is made from the stored row and knows no UID; what the poll recorded stays.
         fields.uid && fields.uid > 0 && fields.uidValidity ? fields.uid : null,
         fields.uid && fields.uid > 0 && fields.uidValidity ? fields.uidValidity : null,

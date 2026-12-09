@@ -84,7 +84,11 @@ A mailbox that cannot be read, and notifications that could not be delivered yet
 
 A verification code is the most frequent reason to open the page, so it is never a sentence to read. A code that arrived in the last fifteen minutes is set large at the top of the inbox, under **Fresh code**, with its sender and how long ago it came, and the digits are themselves the copy button: pressing them copies the bare code, and the button says Copied. Six or eight digits are drawn in two halves, for reading aloud; the gap is not copied. A verification message whose code could not be extracted says "Open the message for the code", and opens it.
 
+A code past the time its mail said it was good for is kept, quieter, and says **Expired**. A code whose subject names a service its sender is not carries a warning under it, with the sender's domain (see [Verification codes and sign-in links](triage.md#verification-codes-and-sign-in-links)).
+
 The home-screen shortcut **Latest code** opens the page at `/?focus=code`. It is usually pressed right after asking a site for a code, before the code has arrived, so the page asks every mailbox to be checked at once and, while no fresh code is there, says it is waiting for one, for a minute and a half. The code appears the moment it is judged. Codes are never held for an agent's first look, and no agent is shown one unless you granted it `codes` (see [Reading, and codes](agent-model.md#reading-and-codes)).
+
+In the mail list under **Mail**, a message the inbox shows above as needing you is kept in the list, since the list is everything judged, but quieter.
 
 ## What agents ask for
 

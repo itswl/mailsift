@@ -39,6 +39,8 @@ export interface RowProps {
   picked?: boolean;
   onPick?: (row: MailRow) => void;
   onLater?: (row: MailRow) => void;
+  /** Shown already somewhere above on the page: kept, quieter. */
+  muted?: boolean;
 }
 
 /** One message in a list. On a phone a swipe to the right ticks it off, and one to the left puts it off. */
@@ -86,7 +88,7 @@ export function Row(props: RowProps): JSX.Element {
 
   return (
     <div
-      class={`mail-row${done ? ' handled' : ''}`} role="button" tabIndex={0} aria-current={props.current ? 'true' : undefined}
+      class={`mail-row${done ? ' handled' : ''}${props.muted ? ' muted' : ''}`} role="button" tabIndex={0} aria-current={props.current ? 'true' : undefined}
       data-key={row.dedupKey}
       onClick={() => {
         if (swallow.current) { swallow.current = false; return; }

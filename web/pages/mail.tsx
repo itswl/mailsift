@@ -171,6 +171,8 @@ function Judged(): JSX.Element {
     else days.push({ key, label: dayLabel(at), rows: [row] });
   }
   const current = route.value.message;
+  // What the inbox already shows above, as needing the owner: kept in the list, since this is everything judged, but quieter.
+  const above = new Set([...(overview.value?.queue ?? []).map((row) => row.dedupKey), ...(overview.value?.codes ?? []).map((row) => row.dedupKey)]);
   const active = activeCount(filters);
   const questionLike = typed.trim().length > 8 && (/[?？]$/.test(typed.trim()) || typed.trim().split(/\s+/).length >= 4);
 
@@ -255,7 +257,7 @@ function Judged(): JSX.Element {
             {day.rows.map((row) => (
               <Row
                 key={row.dedupKey} row={row} ring current={current === row.dedupKey} onOpen={(opened) => openMessage(opened.dedupKey, Boolean(current))}
-                onLater={setLater} picking={picking} picked={picked.includes(row.dedupKey)}
+                onLater={setLater} picking={picking} picked={picked.includes(row.dedupKey)} muted={above.has(row.dedupKey)}
                 onPick={(one) => setPicked(picked.includes(one.dedupKey) ? picked.filter((key) => key !== one.dedupKey) : [...picked, one.dedupKey])}
               />
             ))}
