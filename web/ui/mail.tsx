@@ -95,7 +95,6 @@ export function Row(props: RowProps): JSX.Element {
       onKeyDown={(event) => { if (event.key === 'Enter') props.onOpen(row); }}
       onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => { start.current = null; move(0); }}
     >
-      {(handed || level) && <span class={`rail-mark ${handed ? 'handed' : level}`} />}
       {props.picking
         ? <span class={`ring${props.picked ? ' done' : ''}`} aria-hidden="true"><Icon name="check" /></span>
         : props.ring

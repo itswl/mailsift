@@ -106,7 +106,7 @@ export function Inbox(props: { children?: ComponentChildren }): JSX.Element {
     if (now?.codes.length) document.getElementById('codes')?.scrollIntoView({ block: 'nearest' });
   }, [now?.codes[0]?.dedupKey]);
 
-  if (!now) return <div class="page"><div class="lede"><div class="skeleton" style="height:36px;width:60%" /><div class="skeleton" style="height:16px;width:80%;margin-top:14px" /></div></div>;
+  if (!now) return <div class="page"><div class="lede"><div class="skeleton" style="height:28px;width:60%" /><div class="skeleton" style="height:14px;width:70%;margin-top:12px" /></div></div>;
 
   const at = Date.now();
   const open = (row: MailRow): void => openMessage(row.dedupKey);
@@ -125,8 +125,10 @@ export function Inbox(props: { children?: ComponentChildren }): JSX.Element {
     if (now.proposals) parts.push(t('inbox.sub.asks', { n: now.proposals }));
     if (judged) parts.push(t('inbox.sub.judged', { n: judged }));
   }
-  if (now.summary.total) parts.push(t('inbox.sub.judgedToday', { n: now.summary.total }));
-  parts.push(now.lastPollAt ? t('inbox.sub.checked', { when: ago(now.lastPollAt) }) : t('inbox.sub.neverChecked'));
+  // What the number is made of is said under it; how much was judged and when mail was last checked, more quietly under that.
+  const notes: string[] = [];
+  if (now.summary.total) notes.push(t('inbox.sub.judgedToday', { n: now.summary.total }));
+  notes.push(now.lastPollAt ? t('inbox.sub.checked', { when: ago(now.lastPollAt) }) : t('inbox.sub.neverChecked'));
 
   const byAgent = new Map<string, number>();
   for (const row of taken) byAgent.set(agentName(row.takenBy), (byAgent.get(agentName(row.takenBy)) ?? 0) + 1);
@@ -138,7 +140,8 @@ export function Inbox(props: { children?: ComponentChildren }): JSX.Element {
           {total > 0 && <span class="hero-dot" aria-hidden="true" />}
           {total > 0 ? count('inbox.needs', total) : t('inbox.clear')}
         </h1>
-        <p class="lede-sub" title={now.lastPollAt ? fullTime(now.lastPollAt) : undefined}>{parts.join(' · ')}</p>
+        {parts.length > 0 && <p class="lede-sub">{parts.join(' · ')}</p>}
+        <p class="lede-sub quiet" title={now.lastPollAt ? fullTime(now.lastPollAt) : undefined}>{notes.join(' · ')}</p>
       </header>
 
       {(failing.length > 0 || now.outboxPending > 0) && (

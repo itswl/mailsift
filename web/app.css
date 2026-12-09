@@ -18,8 +18,8 @@
   --card: #ffffff;
   --subtle: #f1f1f3;
   --muted: #e8e8ec;
-  --line: #e4e4e8;
-  --line-strong: #d3d3da;
+  --line: #e9e9ee;
+  --line-strong: #d7d7de;
   --ink: #16161a;
   --ink-2: #4a4a55;
   --ink-3: #74747f;
@@ -38,8 +38,8 @@
   --agent-soft: #e2f4f7;
   --scrim: rgba(18, 18, 24, 0.36);
   --float: 0 12px 40px rgba(18, 18, 24, 0.16), 0 2px 8px rgba(18, 18, 24, 0.08);
-  --radius: 12px;
-  --radius-s: 9px;
+  --radius: 14px;
+  --radius-s: 10px;
   --bar: 52px;
   --rail: 232px;
   --safe-top: env(safe-area-inset-top, 0px);
@@ -133,7 +133,7 @@ svg { display: block; flex: none; }
 .clip3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* ---- Type: a short scale, one job each ---- */
-.t-display { font-size: 30px; line-height: 1.16; font-weight: 700; letter-spacing: -0.02em; }
+.t-display { font-size: 24px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; }
 .t-h1 { font-size: 22px; line-height: 1.25; font-weight: 700; letter-spacing: -0.01em; }
 .t-h2 { font-size: 16px; line-height: 1.35; font-weight: 650; }
 .t-label { font-size: 13px; line-height: 1.35; font-weight: 600; color: var(--ink-3); }
@@ -243,9 +243,11 @@ svg { display: block; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---- The sentence the inbox opens on ---- */
-.lede { padding: 18px 2px 14px; }
+.lede { padding: 20px 2px 16px; }
 .lede .t-display { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.lede-sub { margin-top: 8px; color: var(--ink-3); font-size: 14px; line-height: 1.5; }
+.lede-sub { margin-top: 8px; color: var(--ink-2); font-size: 14px; line-height: 1.5; }
+/* The line under the line: how much was judged and when mail was last checked, said more quietly. */
+.lede-sub.quiet { margin-top: 2px; color: var(--ink-3); font-size: 13px; }
 .lede-sub button { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 .lede-sub button:hover { color: var(--ink); }
 .hero-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); flex: none; align-self: center; box-shadow: 0 0 0 0 var(--danger); animation: pulse 2.4s ease-out infinite; }
@@ -255,13 +257,15 @@ svg { display: block; flex: none; }
 .section { margin-top: 22px; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 2px 8px; }
 .section-head .count { font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+/* The inbox page's second chapter, everything judged: set apart by room and a hairline. */
+#mail { margin-top: 36px; padding-top: 28px; border-top: 1px solid var(--line); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
 .card + .card { margin-top: 10px; }
 .card-pad { padding: 14px; }
 .list { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .list > * + * { border-top: 1px solid var(--line); }
 
-.mail-row { position: relative; display: flex; gap: 11px; padding: 12px 14px 12px 12px; cursor: pointer; background: var(--card); transition: background 0.1s; touch-action: pan-y; }
+.mail-row { position: relative; display: flex; gap: 11px; padding: 12px 14px; cursor: pointer; background: var(--card); transition: background 0.1s; touch-action: pan-y; }
 .mail-row:hover { background: var(--subtle); }
 .mail-row[aria-current="true"] { background: var(--accent-soft); }
 .mail-row.handled .mail-who, .mail-row.handled .mail-what { color: var(--ink-3); font-weight: 500; }

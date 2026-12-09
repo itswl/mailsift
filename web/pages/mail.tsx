@@ -126,7 +126,7 @@ function Answer(props: { question: string }): JSX.Element {
 export function JudgedStream(): JSX.Element {
   return (
     <section class="section" id="mail" style="scroll-margin-top:calc(var(--bar) + 8px)">
-      <div class="section-head"><h2 class="t-label">{t('place.mail')}</h2></div>
+      <div class="section-head"><h2 class="t-h2">{t('place.mail')}</h2></div>
       <Judged />
     </section>
   );
