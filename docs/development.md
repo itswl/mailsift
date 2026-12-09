@@ -37,7 +37,7 @@ Every setting the page offers is listed once, in `src/settings-catalog.ts`: its 
 
 ## Working on the page
 
-The page is a Preact application in `web/`: `web/main.tsx` is the shell and its five places, `web/pages/` the places themselves, the reader and the composer, `web/ui/` what they share (a message as a list shows it, a proposal's card, the timeline's words), and `web/lib/` the state, the API client and the cleaning of a message's markup. `scripts/build-web.mjs` bundles it with esbuild into `dist/web`, which the server reads once and serves under names that carry a digest of the content (`npm run build:web`; `npm test` runs it first). It has its own `web/tsconfig.json`, and `npm run typecheck` checks it beside the server's.
+The page is a Preact application in `web/`: `web/main.tsx` is the shell and its four places, `web/pages/` the places themselves, the reader and the composer, `web/ui/` what they share (a message as a list shows it, a proposal's card, the timeline's words), and `web/lib/` the state, the API client and the cleaning of a message's markup. `scripts/build-web.mjs` bundles it with esbuild into `dist/web`, which the server reads once and serves under names that carry a digest of the content (`npm run build:web`; `npm test` runs it first). It has its own `web/tsconfig.json`, and `npm run typecheck` checks it beside the server's.
 
 Every word the page shows lives in `web/lib/strings.ts`, in English and Chinese side by side; the Chinese table is typed against the English one, so a key missing from either fails the typecheck. Mail markup is never inserted into the page: it is rebuilt from an allowlist into a sandboxed frame (`web/lib/clean.ts`), served with a policy of its own (`src/web-worker.ts`).
 

@@ -1,13 +1,13 @@
 /**
- * The page: one shell, five places, and whoever is at it.
+ * The page: one shell, four places, and whoever is at it.
  *
- * The inbox is the root: what needs the owner, said first, in a sentence.
- * Mail is everything that was judged, and on a phone it follows the inbox
- * on the same page; Activity is what the agents and mailsift did; Agents is
- * who works the mailbox and how far each may go; Settings is the rest. A
- * phone has no bar of tabs: the other places are in the menu, and what
- * waits for the owner is said in the bar of every place but the inbox. A
- * wide window has a rail.
+ * The inbox is the root: what needs the owner, said first, in a sentence,
+ * and then everything that was judged, as the next stretch of the same page
+ * on every screen. Activity is what the agents and mailsift did; Agents is
+ * who works the mailbox and how far each may go; Settings is the rest; the
+ * folders of each mailbox live under the mail's old address. A phone has no
+ * rail: the places are in the menu, and what waits for the owner is said in
+ * the bar of every place but the inbox. A wide window has a rail.
  */
 import './app.css';
 import { render, type JSX } from 'preact';
@@ -26,14 +26,15 @@ import { Activity } from './pages/activity.tsx';
 import { Agents } from './pages/agents.tsx';
 import { Compose } from './pages/compose.tsx';
 import { Inbox } from './pages/inbox.tsx';
-import { JudgedStream, MailPlace } from './pages/mail.tsx';
+import { Folders, JudgedStream } from './pages/mail.tsx';
 import { Reader } from './pages/reader.tsx';
 import { Settings } from './pages/settings.tsx';
 import { Icon, type IconName } from './ui/icons.tsx';
 import { Menu, Notice, Sheet, Toasts, useWide } from './ui/kit.tsx';
 
 const PLACE_ICON: Record<Place, IconName> = { inbox: 'inbox', mail: 'mail', activity: 'activity', agents: 'agents', settings: 'settings' };
-const PLACE_ORDER: Place[] = ['inbox', 'mail', 'activity', 'agents', 'settings'];
+/** The places the rail and the menu list: everything judged is the inbox's own, and the folders are reached from it. */
+const PLACE_ORDER: Place[] = ['inbox', 'activity', 'agents', 'settings'];
 
 function Brand(): JSX.Element {
   return <a class="brand" href="#/"><img src="/icon-192.png?v=3" alt="" width="26" height="26" />mailsift</a>;
@@ -102,7 +103,7 @@ function Rail(props: { onKeys: () => void }): JSX.Element {
   );
 }
 
-/** The phone's menu: the five places, and what belongs to the whole page. */
+/** The phone's menu: the places, and what belongs to the whole page. */
 function MenuSheet(props: { open: boolean; onClose: () => void }): JSX.Element | null {
   const now = overview.value;
   const needs = (now?.needsYou ?? 0) + (now?.proposals ?? 0);
@@ -154,13 +155,14 @@ function Palette(props: { open: boolean; onClose: () => void }): JSX.Element | n
   const text = q.trim();
   const items: Array<{ label: string; icon: IconName; run: () => void }> = [
     ...PLACE_ORDER.map((entry) => ({ label: t(`place.${entry}` as Key), icon: PLACE_ICON[entry], run: () => go(hashOf({ place: entry })) })),
+    { label: t('place.mail'), icon: PLACE_ICON.mail, run: () => toMail() },
     { label: t('shell.write'), icon: 'pencil' as IconName, run: () => startCompose({ mode: 'new' }) },
     { label: t('mail.folders'), icon: 'folder' as IconName, run: () => go('#/mail/folders') },
     { label: t('settings.mailboxes'), icon: 'mail' as IconName, run: () => go('#/settings/mailboxes') },
     { label: t('agents.add'), icon: 'plus' as IconName, run: () => go('#/agents') },
   ].filter((item) => !text || item.label.toLowerCase().includes(text.toLowerCase()));
   if (text) {
-    items.push({ label: `${t('do.search')}: “${text}”`, icon: 'search', run: () => go(hashOf({ place: 'mail', query: { q: text } })) });
+    items.push({ label: `${t('do.search')}: “${text}”`, icon: 'search', run: () => go(hashOf({ place: 'inbox', query: { q: text } })) });
     items.push({ label: t('mail.searchMailbox'), icon: 'folder', run: () => go(hashOf({ place: 'mail', rest: ['folders'], query: { q: text } })) });
   }
   const pick = (index: number): void => { const item = items[index]; if (!item) return; props.onClose(); item.run(); };
@@ -301,17 +303,26 @@ function Split(props: { list: JSX.Element }): JSX.Element {
 
 function PlaceView(): JSX.Element {
   const now = route.value;
-  const wide = useWide();
   // Until setup is finished there is no mail to show: every place is the setup, and its settings.
   if (overview.value && !overview.value.setupFinished) return <Settings setup />;
   switch (now.place) {
-    case 'mail': return <Split list={<MailPlace />} />;
+    case 'mail': return <Split list={<Folders />} />;
     case 'activity': return now.message ? <Reader id={now.message} key={now.message} /> : <Activity />;
     case 'agents': return now.message ? <Reader id={now.message} key={now.message} /> : <Agents />;
     case 'settings': return <Settings />;
-    // On a phone everything judged is the next stretch of the inbox: one page, nothing to switch to.
-    default: return <Split list={<Inbox>{wide ? null : <JudgedStream />}</Inbox>} />;
+    // Everything judged is the next stretch of the inbox: one page on every screen, nothing to switch to.
+    default: return <Split list={<Inbox><JudgedStream /></Inbox>} />;
   }
+}
+
+/** To everything judged: the inbox's own stretch of page, scrolled to under the bar. */
+function toMail(): void {
+  const now = route.value;
+  const scroll = (): void => document.getElementById('mail')?.scrollIntoView({ block: 'start' });
+  if (now.place === 'inbox' && !now.message && now.rest.length === 0) { scroll(); return; }
+  go(now.place === 'inbox' ? hashOf({ place: 'inbox', query: now.query }) : '#/');
+  // The move is drawn by the time this runs.
+  window.setTimeout(scroll, 50);
 }
 
 function useKeys(openKeys: () => void, openPalette: () => void): void {
@@ -327,7 +338,7 @@ function useKeys(openKeys: () => void, openPalette: () => void): void {
       if (leader && Date.now() - leader < 1200) {
         leader = 0;
         if (key === 'i') go('#/');
-        else if (key === 'm') go('#/mail');
+        else if (key === 'm') toMail();
         else if (key === 'a') go('#/activity');
         return;
       }

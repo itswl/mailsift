@@ -7,7 +7,7 @@ It is where you supervise the agents that work your mailbox, and a mail client o
 Compose publishes the port on the server's loopback address only, and mailsift takes a password or a token only from a localhost address or over HTTPS: on the server itself, through an SSH tunnel, or behind an HTTPS reverse proxy (see [Reaching it from another computer](deployment.md#reaching-it-from-another-computer)). Notifications, the installed app and offline opening need HTTPS or a localhost address.
 
 - [Signing in](#signing-in)
-- [The five places](#the-five-places)
+- [The four places](#the-four-places)
 - [What needs you](#what-needs-you)
 - [Verification codes](#verification-codes)
 - [What agents ask for](#what-agents-ask-for)
@@ -42,19 +42,18 @@ On a server nobody has claimed, the page asks for the one-time setup code from t
 
 **Sign out** (in the rail, or the menu on a phone) ends this browser's session, and removes what this device kept of your mail: the copy of the inbox the page keeps for opening offline, the page's kept shell (see [Installing, and opening offline](#installing-and-opening-offline)), your drafts, and the senders whose images always load. The appearance and the language stay.
 
-## The five places
+## The four places
 
-The page has five places: **Inbox**, **Mail**, **Activity**, **Agents** and **Settings**.
+The page has four places: **Inbox**, **Activity**, **Agents** and **Settings**. Everything judged is the inbox's own: the next stretch of its page, under the heading **Mail**.
 
-- **Inbox** is what needs you, and is where the page opens.
-- **Mail** is everything that was judged, by day, with the search, the folders of each mailbox read live, and the way to act on several messages at once.
+- **Inbox** is what needs you, and is where the page opens. Under it, everything that was judged, by day, with the search, the folders of each mailbox read live, and the way to act on several messages at once.
 - **Activity** is the ledger: what the agents, you and mailsift did, as a timeline.
 - **Agents** is who works the mailbox and how far each may go: the leash.
 - **Settings** is the rest: the mailboxes, this device's notifications, every section of settings, the password and the sessions, and how the system stands.
 
-A window 1024 pixels wide or more has a rail on the left with the five places, **Write**, the appearance, the language, the list of keys and **Sign out**; the inbox's line in it counts what needs you. A narrower window and a phone have no rail: the menu at the top right holds the five places, the appearance and the language. On a phone, everything judged (**Mail**) follows the inbox on the same page under its own heading, so there is no row to switch; the folders are reached from Mail's folder button. In every other place the bar at the top says how many things need you ("3 need you"), which goes back to the inbox. In the inbox and in Mail, from 900 pixels a message opens beside the list it was opened from; on a phone it takes the screen, and closing it returns to the list where it was left.
+A window 1024 pixels wide or more has a rail on the left with the four places, **Write**, the appearance, the language, the list of keys and **Sign out**; the inbox's line in it counts what needs you. A narrower window and a phone have no rail: the menu at the top right holds the four places, the appearance and the language. Everything judged (**Mail**) follows what needs you on the same page under its own heading, on every screen; `g m` scrolls to it, and the folders are reached from its folder button. In every other place the bar at the top says how many things need you ("3 need you"), which goes back to the inbox. From 900 pixels a message opens beside the list it was opened from; on a phone it takes the screen, and closing it returns to the list where it was left.
 
-Each place keeps its own address after the `#` (`#/mail`, `#/agents/hermes`, `#/settings/device`), a message open over it adds `/m/` and its key, and the filters of Mail are in the address too, so a reload, a link or the back gesture comes back to what was on show. An old address that is not the page (`/settings`, `/signin`) goes to the page.
+Each place keeps its own address after the `#` (`#/agents/hermes`, `#/settings/device`), a message open over it adds `/m/` and its key, and the window and filters of the mail are in the inbox's address too (`#/?hours=72`), so a reload, a link or the back gesture comes back to what was on show. An address that led to the mail's page of its own (`#/mail`, `#/mail?hours=72`, `#/mail/m/<key>`) opens the inbox with what it asked for; the folders keep theirs (`#/mail/folders`). An old address that is not the page (`/settings`, `/signin`) goes to the page.
 
 ## What needs you
 

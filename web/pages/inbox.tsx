@@ -6,8 +6,8 @@
  * with it on the spot: a fresh code to copy, a letter an agent wants to
  * send, a message an agent handed over with its reason, mail that was judged
  * to matter. What agents have in hand is listed apart, and asks nothing.
- * On a phone everything that was judged follows as the next stretch of the
- * page: the shell hands it over as the page's children.
+ * Everything that was judged follows as the next stretch of the page on
+ * every screen: the shell hands it over as the page's children.
  */
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';

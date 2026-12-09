@@ -4,9 +4,10 @@
  * The list is what mailsift stored: each message with how it was judged and
  * who settled it. A search looks through that first, and then offers the
  * mailbox's own search for what was never stored. Folders are read live from
- * the mailbox, any of them, as far back as it goes. Where the window and the
- * filters are is in the address, so a view can be kept or sent. On a phone
- * all of it follows the inbox on the same page, as JudgedStream.
+ * the mailbox, any of them, as far back as it goes, and are a place of their
+ * own under the mail's address. The list itself is the inbox's own stretch
+ * of page on every screen (JudgedStream), and its window and filters are in
+ * the inbox's address, so a view can be kept or sent.
  */
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -33,12 +34,12 @@ function readFilters(query: URLSearchParams): Filters {
   };
 }
 
-function writeFilters(next: Filters, rest: string[] = []): void {
+function writeFilters(next: Filters): void {
   const query = new URLSearchParams();
   if (next.hours !== 24) query.set('hours', String(next.hours));
   for (const key of ['importance', 'category', 'account', 'q'] as const) if (next[key]) query.set(key, next[key]);
   for (const key of ['spam', 'pushed', 'codes'] as const) if (next[key]) query.set(key, '1');
-  go(hashOf({ place: 'mail', rest, query }), true);
+  go(hashOf({ place: 'inbox', query }), true);
 }
 
 const activeCount = (filters: Filters): number =>
@@ -118,24 +119,13 @@ function Answer(props: { question: string }): JSX.Element {
   );
 }
 
-export function MailPlace(): JSX.Element {
-  const now = route.value;
-  if (now.rest[0] === 'folders') return <Folders />;
-  return (
-    <div class="page">
-      <h1 class="t-h1" style="padding:10px 2px 12px">{t('place.mail')}</h1>
-      <Judged />
-    </div>
-  );
-}
-
 /**
- * Everything that was judged where it follows the inbox on a phone: the next
- * stretch of the same page under its own heading, so nothing is switched to.
+ * Everything that was judged: the next stretch of the inbox page, under its
+ * own heading, on every screen, so nothing is switched to. `g m` comes here.
  */
 export function JudgedStream(): JSX.Element {
   return (
-    <section class="section">
+    <section class="section" id="mail" style="scroll-margin-top:calc(var(--bar) + 8px)">
       <div class="section-head"><h2 class="t-label">{t('place.mail')}</h2></div>
       <Judged />
     </section>
@@ -350,7 +340,7 @@ function LiveRow(props: { item: LiveItem; current: boolean }): JSX.Element {
   );
 }
 
-function Folders(): JSX.Element {
+export function Folders(): JSX.Element {
   const now = route.value;
   const accounts = overview.value?.accounts ?? [];
   const account = now.rest[1] ?? (accounts.length === 1 ? accounts[0]!.address : '');
