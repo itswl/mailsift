@@ -704,7 +704,7 @@ const building = await esbuild.context({
   entryPoints: { app: join(root, 'web', 'main.tsx') },
   outdir: join(root, 'dist', 'web'),
   bundle: true, format: 'esm', target: ['es2022', 'safari16', 'chrome110', 'firefox115'],
-  jsx: 'automatic', jsxImportSource: 'preact', legalComments: 'none', logLevel: 'warning', loader: { '.css': 'css' },
+  jsx: 'automatic', jsxImportSource: 'preact', legalComments: 'none', logLevel: 'warning', loader: { '.css': 'css', '.woff2': 'dataurl' },
   // The server reads the built files once; told here to read them again.
   plugins: [{ name: 'reread', setup: (build) => { build.onEnd(() => forgetBundle()); } }],
 });

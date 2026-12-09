@@ -9,8 +9,12 @@
  * Colour means something or it is absent: one accent for what can be pressed
  * and what is selected, one hue per state. Depth is steps of ground and a
  * hairline, never a shadow, except for what floats (sheets, menus, toasts).
- * The type is the system's own.
+ * The type is the system's own, except for the one sentence the page opens
+ * on, which has a serif of its own (web/fonts/README.md).
  */
+
+@font-face { font-family: "Sentence"; src: url("./fonts/hero-latin.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; unicode-range: U+0000-00FF; }
+@font-face { font-family: "Sentence"; src: url("./fonts/hero-cjk.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; unicode-range: U+3000-303F, U+4E00-9FFF, U+FF00-FFEF; }
 
 :root {
   color-scheme: light;
@@ -139,6 +143,9 @@ svg { display: block; flex: none; }
 /* ---- Type: a short scale, one job each ---- */
 .t-display { font-size: 32px; line-height: 1.12; font-weight: 600; letter-spacing: -0.015em; }
 @media (max-width: 699px) { .t-display { font-size: 28px; } }
+/* The sentence itself: its serif (web/fonts) reads smaller than the sans, so it is set larger. */
+.t-display.hero { font-family: "Sentence", var(--font); font-size: 38px; font-weight: 400; letter-spacing: 0; line-height: 1.15; }
+@media (max-width: 699px) { .t-display.hero { font-size: 32px; } }
 .t-h1 { font-size: 24px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; }
 .t-h2 { font-size: 16px; line-height: 1.35; font-weight: 600; }
 .t-label { font-size: 12px; line-height: 1.35; font-weight: 600; letter-spacing: 0.02em; color: var(--ink-3); }
@@ -257,7 +264,7 @@ svg { display: block; flex: none; }
 .lede-sub.quiet { margin-top: 2px; color: var(--ink-3); font-size: 13px; }
 .lede-sub button { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 .lede-sub button:hover { color: var(--ink); }
-.hero-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: none; align-self: center; box-shadow: 0 0 0 0 var(--danger); animation: pulse 2.4s ease-out infinite; }
+.hero-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: none; align-self: center; margin-top: -0.12em; box-shadow: 0 0 0 0 var(--danger); animation: pulse 2.4s ease-out infinite; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 45%, transparent); } 70%, 100% { box-shadow: 0 0 0 9px transparent; } }
 
 /* ---- Sections and rows ---- */
