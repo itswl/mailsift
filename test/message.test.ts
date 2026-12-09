@@ -228,6 +228,22 @@ describe('sensitive verification detection', () => {
     expect(extractVerificationCode(subject, body)).toBe('083897');
   });
 
+  it('recognises a confirmation code in Traditional Chinese', () => {
+    // Meta's mail is titled with the account and says 確認碼 three times in the body:
+    // none of the words that named a code were there, so the model read it and wrote
+    // the code into its summary, and no code was kept.
+    const subject = '確認你的新 Meta 帳戶的電郵地址';
+    const body = [
+      '請輸入以下確認碼，為你的新 Meta 帳戶確認電郵地址。',
+      '確認碼 482913',
+      '如果你沒有索取確認碼，可以略過此訊息。',
+      '© Meta. Meta Platforms, Inc., Attention: Community Support, 1 Meta Way, Menlo Park, CA 94025',
+    ].join('\n');
+    expect(sensitiveKindOf(subject, body)).toBe('code');
+    expect(extractVerificationCode(subject, body)).toBe('482913');
+    expect(containsSensitiveVerificationContent('請確認你的電子郵件', '你的確認碼是 482913')).toBe(true);
+  });
+
   it('leaves promo codes and prose without a code alone', () => {
     expect(containsSensitiveVerificationContent('Weekly sale', 'Use code SAVE20 at checkout'))
       .toBe(false);
