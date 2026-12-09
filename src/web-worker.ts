@@ -101,7 +101,7 @@ export const SERVICE_WORKER = [
   "      body: notice.body || '',",
   "      tag: notice.tag || 'mailsift',",
   '      renotify: true,',
-  "      icon: '/icon-192.png?v=3',",
+  "      icon: '/icon-192.png?v=4',",
   "      data: { url: notice.url || '/', key: notice.key || null, kind: notice.kind || 'mail' },",
   '    });',
   '  })());',

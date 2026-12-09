@@ -13,7 +13,7 @@
 import { deflateSync } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 
-const BG = [0x2f, 0x6f, 0xd0] as const;
+const BG = [0x43, 0x38, 0xca] as const;
 const GLYPH = [0xff, 0xff, 0xff] as const;
 const ACCENT = [0xf5, 0xa5, 0x24] as const;
 const SAMPLES = 4;

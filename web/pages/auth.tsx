@@ -15,7 +15,7 @@ function Frame(props: { title: string; intro: string; children: JSX.Element | JS
   return (
     <div class="auth">
       <div class="auth-card">
-        <div class="brand"><img src="/icon-192.png?v=3" alt="" width="34" height="34" />mailsift</div>
+        <div class="brand"><img src="/icon-192.png?v=4" alt="" width="34" height="34" />mailsift</div>
         <h1 class="t-h1">{props.title}</h1>
         <p class="ink-2" style="margin:8px 0 20px">{props.intro}</p>
         {props.children}

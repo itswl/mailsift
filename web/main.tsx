@@ -37,7 +37,7 @@ const PLACE_ICON: Record<Place, IconName> = { inbox: 'inbox', mail: 'mail', acti
 const PLACE_ORDER: Place[] = ['inbox', 'activity', 'agents', 'settings'];
 
 function Brand(): JSX.Element {
-  return <a class="brand" href="#/"><img src="/icon-192.png?v=3" alt="" width="26" height="26" />mailsift</a>;
+  return <a class="brand" href="#/"><img src="/icon-192.png?v=4" alt="" width="26" height="26" />mailsift</a>;
 }
 
 /** What waits for the owner, in the bar of every place but the inbox, and only while something does. */
@@ -268,7 +268,7 @@ function Bar(props: { onMenu: () => void }): JSX.Element {
   );
 }
 
-/** A list beside what is open in it. On a phone the message takes the screen, and the list is as it was left behind it. */
+/** A list beside what is open in it, from 900 pixels; with nothing open the list has the window to itself. On a phone the message takes the screen, and the list is as it was left behind it. */
 function Split(props: { list: JSX.Element }): JSX.Element {
   const wide = useWide();
   const message = route.value.message;
@@ -285,7 +285,7 @@ function Split(props: { list: JSX.Element }): JSX.Element {
     }
     was.current = message;
   }, [message, wide]);
-  if (wide) {
+  if (wide && message) {
     return (
       <div class="split">
         <div class="split-list">{props.list}</div>
@@ -428,7 +428,7 @@ function App(): JSX.Element {
     case 'offline':
       return (
         <div class="auth"><div class="auth-card">
-          <div class="brand"><img src="/icon-192.png?v=3" alt="" />mailsift</div>
+          <div class="brand"><img src="/icon-192.png?v=4" alt="" />mailsift</div>
           <p class="ink-2">{t('error.OFFLINE')}</p>
           <button class="btn primary block" style="margin-top:16px" onClick={() => { boot.value = 'loading'; void start(); }}>{t('shell.retry')}</button>
         </div></div>

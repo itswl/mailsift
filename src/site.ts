@@ -238,14 +238,14 @@ function manifest(lang: Language): string {
     background_color: LIGHT_BAR,
     theme_color: LIGHT_BAR,
     icons: [
-      { src: '/icon-192.png?v=3', sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: '/icon-512.png?v=3', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: '/icon-maskable.png?v=3', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      { src: '/icon-192.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icon-512.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icon-maskable.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
     // A long press on the home-screen icon: the two things worth a shortcut. The page reads these on boot.
     shortcuts: [
-      { name: words.code, url: '/?focus=code', icons: [{ src: '/icon-192.png?v=3', sizes: '192x192', type: 'image/png' }] },
-      { name: words.needs, url: '/', icons: [{ src: '/icon-192.png?v=3', sizes: '192x192', type: 'image/png' }] },
+      { name: words.code, url: '/?focus=code', icons: [{ src: '/icon-192.png?v=4', sizes: '192x192', type: 'image/png' }] },
+      { name: words.needs, url: '/', icons: [{ src: '/icon-192.png?v=4', sizes: '192x192', type: 'image/png' }] },
     ],
   });
 }
