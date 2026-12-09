@@ -172,6 +172,8 @@ function appPolicy(): string {
     "default-src 'none'",
     `script-src 'self' 'sha256-${BOOT_DIGEST}'`,
     "style-src 'self' 'unsafe-inline'",
+    // The sentence's serif is inlined into the stylesheet as data (web/fonts/README.md).
+    "font-src 'self' data:",
     "img-src 'self' data: blob:",
     "connect-src 'self'",
     "frame-src 'self'",

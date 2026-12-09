@@ -136,7 +136,7 @@ export function Inbox(props: { children?: ComponentChildren }): JSX.Element {
   return (
     <div class="page">
       <header class="lede">
-        <h1 class="t-display">
+        <h1 class="t-display hero">
           {total > 0 && <span class="hero-dot" aria-hidden="true" />}
           {total > 0 ? count('inbox.needs', total) : t('inbox.clear')}
         </h1>
@@ -213,9 +213,10 @@ export function Inbox(props: { children?: ComponentChildren }): JSX.Element {
         </section>
       )}
 
+      {/* Everything judged (the shell's children), and after it the quiet lists that are of mail too: what was put off, and what was settled lately. */}
+      {props.children}
       <Aside which="later" n={now.snoozed} />
       <Aside which="done" n={now.doneRecently} />
-      {props.children}
 
       <LaterSheet row={later} onClose={() => setLater(null)} />
     </div>

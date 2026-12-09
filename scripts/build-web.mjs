@@ -28,7 +28,7 @@ const options = {
   jsxImportSource: 'preact',
   legalComments: 'none',
   logLevel: 'info',
-  loader: { '.css': 'css' },
+  loader: { '.css': 'css', '.woff2': 'dataurl' },
 };
 
 if (process.argv.includes('--watch')) {
