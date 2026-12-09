@@ -376,6 +376,7 @@ These are all the operations there are, whichever door they are reached by. Effe
 | `subscribe_push` | Tell this browser of mail from now on. | owner only | write |
 | `unsubscribe_push` | Stop telling this browser of mail. | owner only | write |
 | `test_push` | Send this browser one test notification. | owner only | write |
+| `test_recognition` | Judge a message's subject and body as triage would, and say why: the kind, the code or link found, and the rules the recogniser went by. The page's test box. | owner only | read |
 | `ask_mail` | Ask the configured model a question across the stored mail. | owner only | read |
 | `draft_reply` | Have the configured model write a first draft. | owner only | read |
 

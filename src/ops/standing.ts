@@ -163,6 +163,7 @@ export const STANDING: Record<string, Standing> = {
   subscribe_push: ownerWrite,
   unsubscribe_push: ownerWrite,
   test_push: ownerWrite,
+  test_recognition: ownerRead,
   ask_mail: ownerRead,
   draft_reply: ownerRead,
 };

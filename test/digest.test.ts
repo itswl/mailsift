@@ -23,6 +23,17 @@ function items(spam: number, inbox: number): DigestItem[] {
 }
 
 describe('rendering', () => {
+  it('counts the verification codes and does not list them: a day later they are worth nothing', () => {
+    const code = toDigestItem(makeMessage({ messageId: '<c@x>', subject: '您的验证码', body: '您的验证码是 482913，5 分钟内有效。' }), makeResult({ importance: 'warning', category: 'Security' }));
+    expect(code.code).toBe(true);
+    const bill = toDigestItem(makeMessage({ messageId: '<b@x>', subject: '电费账单' }), makeResult({ category: '账单缴费', summary: '账单 1' }));
+    const digest = renderDigest([code, bill]);
+    expect(digest).toContain('Verification codes received: 1');
+    expect(digest).toContain('账单 1');
+    expect(digest).not.toContain('收到验证码邮件');
+    expect(renderDigest([code])).toContain('1 verification code received in the past day');
+  });
+
   it('puts spam first because it is a primary reason for the digest', () => {
     const body = renderDigest(items(1, 1));
     expect(body.indexOf('⚠️ Spam')).toBeLessThan(body.indexOf('**通知 ('));

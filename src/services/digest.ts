@@ -131,6 +131,8 @@ export interface DigestItem {
   summary: string;
   deadline: string;
   actionRequired: boolean;
+  /** A verification code: pushed as it arrived, and worth nothing a day later, so the digest counts it and does not list it. */
+  code?: boolean;
   threadKey?: string;
   threadCount: number;
   date: string;
@@ -152,6 +154,7 @@ export function toDigestItem(message: MailMessage, result: TriageResult): Digest
     summary: sensitiveVerification ? words.summary : headline(result),
     deadline: sensitiveVerification ? '' : result.deadline,
     actionRequired: sensitiveVerification ? !result.sensitiveUnasked : result.actionRequired,
+    ...(kind === 'code' ? { code: true } : {}),
     ...(message.threadKey ? { threadKey: message.threadKey } : {}),
     threadCount: 1,
     date: message.date,
@@ -264,8 +267,12 @@ function urgency(item: DigestItem): number {
 
 export function renderDigest(items: DigestItem[], maxChars = DIGEST_MAX_CHARS): string {
   if (items.length === 0) return 'No messages require review from the past day.';
+  if (!items.some((item) => !item.code)) return `${items.length} verification code${items.length === 1 ? '' : 's'} received in the past day, each pushed as it arrived; nothing else requires review.`;
 
-  const visibleItems = collapseRepeats(collapseThreads(items));
+  // A verification code was pushed as it arrived and is worth nothing a day later: counted, not listed.
+  const codes = items.filter((i) => i.code);
+  const listed = items.filter((i) => !i.code);
+  const visibleItems = collapseRepeats(collapseThreads(listed));
 
   const spam = visibleItems.filter((i) => i.inSpam);
   const inbox = visibleItems.filter((i) => !i.inSpam);
@@ -283,6 +290,7 @@ export function renderDigest(items: DigestItem[], maxChars = DIGEST_MAX_CHARS): 
     `**${items.length} messages**  ${visibleItems.length} entries · inbox ${inbox.length} · spam ${spam.length}`,
     ordered.slice(0, 8).map(([name, n]) => `${markdownText(name)} ${n}`).join('  '),
   ];
+  if (codes.length) lines.push(`Verification codes received: ${codes.length}, each pushed as it arrived and not listed here.`);
 
   const budget = Math.max(maxChars, MIN_DIGEST_CHARS);
   let used = lines.reduce((n, l) => n + l.length + 1, 0);
