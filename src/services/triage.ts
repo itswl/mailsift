@@ -11,8 +11,8 @@ import { IMPORTANCE, IMPORTANCE_RANK, type Importance, type Rules } from '../con
 import { aiGatewayHeaders, deciderConfigured, decideMessages, type DeciderDecision } from './decider.js';
 import { forMatching } from '../imap/lexicon/index.js';
 import {
-  codeOfOtpToken,
   extractVerificationCode,
+  recognise,
   SENSITIVE_WORDS,
   sensitiveKindOf,
   snippet,
@@ -430,13 +430,9 @@ export function applyRules(message: MailMessage, rules: Rules): TriageResult | u
 
 /** Safe fallback when the LLM is unavailable. */
 export function keywordFallback(message: MailMessage, rules: Rules): TriageResult {
-  const token = codeOfOtpToken(message.otpToken);
-  const kind: SensitiveKind | undefined = token ? 'code' : sensitiveKindOf(message.subject, message.body);
-  if (kind) {
-    return sensitiveVerificationResult(
-      token ?? (kind === 'code' ? extractVerificationCode(message.subject, message.body) : undefined), undefined, false, kind,
-    );
-  }
+  // By the sender's OTP-Token header, by the words of the lexicons, or by how the HTML sets its code apart: with why.
+  const found = recognise(message.subject, message.body, message);
+  if (found.kind) return sensitiveVerificationResult(found.code, undefined, false, found.kind);
 
   // Read in the matching text, so Traditional Chinese and accented words meet their keyword.
   const haystack = forMatching(`${message.subject}\n${snippet(message)}`);
@@ -856,10 +852,10 @@ export async function triage(
   const pending: Array<[number, MailMessage]> = [];
 
   messages.forEach((message, index) => {
-    // A code the sender put in the OTP-Token header is the code by its own word, whatever the body says.
-    const token = codeOfOtpToken(message.otpToken);
-    const kind: SensitiveKind | undefined = token ? 'code' : sensitiveKindOf(message.subject, message.body);
-    const verificationCode = token ?? (kind === 'code' ? extractVerificationCode(message.subject, message.body) : undefined);
+    // By the sender's OTP-Token header, by the words of the lexicons, or by how the HTML sets its code apart.
+    const found = recognise(message.subject, message.body, message);
+    const kind = found.kind;
+    const verificationCode = found.code;
     const ruled = applyRules(message, rules);
     const unasked = unaskedLink(message, kind);
     if (ruled && kind) {

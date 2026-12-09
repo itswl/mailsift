@@ -13,7 +13,7 @@ import { connect, connectInteractive, imapErrorText, withSession } from './conne
 import { resolveFolders, toFolder, type Folder } from './folders.js';
 import {
   extractAttachmentManifest, extractBody, fallbackMessageId, findBodyParts, findTextBodyPart, htmlToText, normalizeDate,
-  type AttachmentInfo, type AttachmentManifest, type MailMessage,
+  type AttachmentInfo, type AttachmentManifest, type MailMessage, type MessageStructure,
 } from './message.js';
 import {
   authservTrust, mailboxAuthHeaders, MAX_HTML_BYTES, parseAuthenticationResults, parseReadable, slimSource,
@@ -713,14 +713,15 @@ async function toMailMessage(
   raw: FetchMessageObject,
   account: Account,
   folder: Folder,
-  parsedBody?: { body: string; hasAttachments: boolean },
+  parsedBody?: { body: string; hasAttachments: boolean; structure?: MessageStructure },
   uidValidity?: string,
 ): Promise<MailMessage> {
   const envelope = raw.envelope;
   const from = firstAddress(envelope?.from);
   const headers = raw.headers?.toString('utf8') ?? '';
   const otpToken = otpTokenHeader(headers);
-  const { body, hasAttachments } = parsedBody ?? await extractBody(raw.source);
+  const read = parsedBody ?? await extractBody(raw.source);
+  const { body, hasAttachments } = read;
   const attachmentManifest = extractAttachmentManifest(raw.bodyStructure);
 
   const messageId =
@@ -751,6 +752,7 @@ async function toMailMessage(
     body,
     threadKey: threadKeyOf(account.username, headers, envelope?.inReplyTo, messageId),
     ...(otpToken ? { otpToken } : {}),
+    ...(read.structure ? { structure: read.structure } : {}),
     hasAttachments: hasAttachments || attachmentManifest.items.length > 0 || attachmentManifest.truncated,
     attachmentManifest,
     listUnsubscribe: /^list-unsubscribe:/im.test(headers),

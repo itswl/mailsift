@@ -19,6 +19,7 @@ import { mailboxStatuses } from '../services/health.js';
 import { restartState, serverMode } from '../services/runtime-control.js';
 import { readSettings } from '../services/settings-store.js';
 import { HEARTBEAT_KEY } from '../services/watcher.js';
+import { htmlToText, recognise, structureOf } from '../imap/message.js';
 import { attachmentLimitBytes, MAX_ATTACHMENTS } from '../smtp.js';
 import { APP_VERSION } from '../version.js';
 import { configuredAccounts, SIGNATURE_MAX_CHARS, signatureOf, webPushEnabled } from '../web-actions.js';
@@ -170,6 +171,25 @@ export function definePage(b: Builder): void {
       inputSchema: { endpoint: z.string().min(1).max(2100) },
     },
     async (args) => callAction('/api/push/test', args),
+  );
+
+  // ---- What the recogniser makes of a mail, for the owner's test box ----
+
+  define(
+    'test_recognition',
+    {
+      description:
+        'Judge a message as triage would, by its subject and body, and say why: whether it carries a verification code, ' +
+        'a sign-in link or a credential, the code or the link found, and the rules the recogniser went by, in order. ' +
+        'The body may be text or the HTML source of a mail. For a mail the owner thought was misjudged.',
+      inputSchema: { subject: z.string().max(500).default(''), body: z.string().max(200_000) },
+    },
+    async (args) => {
+      const html = /<[a-z][^>]*>/i.test(args.body) ? args.body : undefined;
+      const body = html ? `${htmlToText(html)}\n${html}` : args.body;
+      const found = recognise(args.subject, body, { structure: html ? structureOf(html) : {} });
+      return { kind: found.kind ?? null, code: found.code ?? null, link: found.link ?? null, evidence: found.evidence };
+    },
   );
 
   // ---- The page's own assistant ----

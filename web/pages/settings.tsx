@@ -201,7 +201,72 @@ function SectionPage(props: { section: string; state: State; reload: () => void 
         {dirty && <span class="t-meta">{t('settings.unsaved')}</span>}
       </div>
       {props.section === 'notifications' && <DeliveryLog />}
+      {props.section === 'privacy' && <RecognitionTest />}
     </div>
+  );
+}
+
+interface Recognition {
+  kind: 'code' | 'link' | 'secret' | null;
+  code: string | null;
+  link: string | null;
+  evidence: Array<{ rule: string; points?: number; detail?: string }>;
+}
+
+/**
+ * The owner's test box: a mail pasted in, the recogniser's judgement out, with
+ * the rules it went by. For a mail thought misjudged, so the missing word can
+ * be found without reading the code.
+ */
+function RecognitionTest(): JSX.Element {
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState('');
+  const [found, setFound] = useState<Recognition | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <section class="section">
+      <div class="section-head"><h2 class="t-label">{t('recog.title')}</h2></div>
+      <div class="card card-pad">
+        <p class="t-meta" style="margin-bottom:12px">{t('recog.help')}</p>
+        <input class="input" value={subject} placeholder={t('recog.subject')} onInput={(event) => setSubject((event.target as HTMLInputElement).value)} />
+        <textarea class="textarea" style="margin-top:8px" rows={5} value={body} placeholder={t('recog.body')} onInput={(event) => setBody((event.target as HTMLTextAreaElement).value)} />
+        <div class="row" style="margin-top:14px">
+          <button
+            class="btn primary" disabled={busy || !body.trim()}
+            onClick={async () => {
+              setBusy(true);
+              try { setFound(await call<Recognition>('test_recognition', { subject, body })); } catch (error) { sayFailed(error); } finally { setBusy(false); }
+            }}
+          >{busy ? <span class="spin" /> : t('recog.run')}</button>
+          {body && <button class="btn quiet" onClick={() => { setSubject(''); setBody(''); setFound(null); }}>{t('recog.clear')}</button>}
+        </div>
+        {found && (
+          <div style="margin-top:16px">
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <span class="t-label">{t('recog.result')}</span>
+              <span class={`chip ${found.kind === 'code' ? 'ok' : found.kind === 'link' ? 'warn' : found.kind === 'secret' ? 'danger' : ''}`}>
+                {t(found.kind ? `recog.kind.${found.kind}` as Key : 'recog.kind.ordinary')}
+              </span>
+              {found.code && <span class="chip accent">{t('recog.code')}: <span style="font-family:var(--mono)">{found.code}</span></span>}
+              {found.link && <span class="chip accent clip" style="max-width:100%">{t('recog.link')}</span>}
+            </div>
+            <div class="list" style="margin-top:10px;box-shadow:none">
+              {found.evidence.map((entry, at) => (
+                <div class="setrow" key={at} style={{ padding: '8px 12px', minHeight: 0 }}>
+                  <span class="grow t-meta">
+                    {t(`recog.rule.${entry.rule}` as Key)}
+                    {entry.detail && <span class="ink-3"> · {entry.detail}</span>}
+                  </span>
+                  {entry.points !== undefined && (
+                    <span class={`t-micro tab ${entry.points < 0 ? 'danger' : entry.points > 0 ? 'ok' : 'ink-3'}`}>{entry.points > 0 ? '+' : ''}{entry.points}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 

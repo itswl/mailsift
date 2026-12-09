@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { MessageStructureObject } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { cleanBody, normalizeWhitespace } from './body.js';
-import { ANNOUNCEMENT, CODE_WORDS, EXPIRY, NOT_A_CODE, STRONG_LABELS, SUBJECT_CODE, SUBJECT_LINK, SUBJECT_NOT_LINK, SUBJECT_WITH_CODE, WEAK_LABELS, forMatching } from './lexicon/index.js';
+import { ANNOUNCEMENT, CODE_WORDS, EXPIRY, LEXICONS, NOT_A_CODE, STRONG_LABELS, SUBJECT_CODE, SUBJECT_LINK, SUBJECT_NOT_LINK, SUBJECT_WITH_CODE, WEAK_LABELS, forMatching } from './lexicon/index.js';
 
 export const SNIPPET_CHARS = 400;
 export const MAX_ATTACHMENT_MANIFEST_ITEMS = 100;
@@ -58,6 +58,8 @@ export interface MailMessage {
   fromName: string;
   /** The code in the OTP-Token header (draft-goto-otp-token), when the sender set it: a code by its own word, whatever the body says. */
   otpToken?: string;
+  /** How the HTML body sets its code or its button apart, when it does (structureOf): the fallback when the words were lacking. */
+  structure?: MessageStructure;
   toAddrs: string[];
   date: string;
   body: string;
@@ -332,14 +334,25 @@ const JWT = new RegExp(JWT_SOURCE, 'g');
  * "token" or "bearer" to count.
  */
 export function containsCredentialMaterial(subject: string, body: string): boolean {
+  return credentialEvidence(subject, body).length > 0;
+}
+
+/** What in a message is a credential: the shape it has, never its value. */
+export function credentialEvidence(subject: string, body: string): Evidence[] {
   // The shapes are case-sensitive (AKIA…, eyJ…), so they are read in the text as written; only the words beside a JWT are read in the matching text.
   const text = withoutLinks(`${subject}\n${body}`);
-  if (PRIVATE_KEY.test(text) || KEY_PREFIX.test(text)) return true;
+  const evidence: Evidence[] = [];
+  if (PRIVATE_KEY.test(text)) evidence.push({ rule: 'privateKey' });
+  const prefix = KEY_PREFIX.exec(text);
+  if (prefix) evidence.push({ rule: 'keyPrefix', detail: `${prefix[0].slice(0, 4)}…` });
   for (const match of text.matchAll(JWT)) {
     const around = forMatching(text.slice(Math.max(0, match.index - 60), match.index + match[0].length + 60));
-    if (JWT_CONTEXT.test(around)) return true;
+    if (JWT_CONTEXT.test(around)) {
+      evidence.push({ rule: 'jwt' });
+      break;
+    }
   }
-  return false;
+  return evidence;
 }
 
 /** What stands in for a sensitive message's subject, summary and body wherever it is shown or sent. */
@@ -438,34 +451,6 @@ function tokenInPath(segments: string[]): boolean {
   });
 }
 
-/**
- * Whether a link carries a sign-in or reset token where such tokens are put:
- * a token parameter, the path segment after a sign-in word, or the same inside
- * the fragment of a single-page app. A link wrapped by a scanner or a click
- * tracker (Safe Links, SES) is unwrapped, twice at most.
- */
-function hasSignInToken(raw: string, depth = 0): boolean {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return false;
-  }
-  if (NOT_A_SIGN_IN_URL.test(url.pathname) || NOT_A_SIGN_IN_URL.test(url.hostname)) return false;
-  const fragment = fragmentParts(url.hash);
-  const segments = [...url.pathname.split('/'), ...fragment.path.split('/')].filter(Boolean).map(decodeSegment);
-  const signInPath = segments.some((segment) => TOKEN_PATH.test(segment));
-  const params = [...url.searchParams, ...new URLSearchParams(fragment.query)];
-  for (const [name, value] of params) {
-    if ((TOKEN_PARAM.test(name) || (signInPath && SIGNATURE_PARAM.test(name))) && looksLikeToken(value)) return true;
-  }
-  if (tokenInPath(segments)) return true;
-  if (depth >= 2) return false;
-  // A wrapped destination: a parameter value or a path segment that is itself a link.
-  const inner = [...params.map(([, value]) => value), ...segments].filter((value) => /^https?:\/\//i.test(value));
-  return inner.some((link) => hasSignInToken(link, depth + 1));
-}
-
 function decodeSegment(segment: string): string {
   try {
     return decodeURIComponent(segment);
@@ -474,13 +459,68 @@ function decodeSegment(segment: string): string {
   }
 }
 
-export function containsSignInLink(subject: string, body: string): boolean {
-  const plain = forMatching(subject).replace(SUBJECT_PREFIX, '');
-  if (SUBJECT_NOT_LINK.test(plain) || !SUBJECT_LINK.test(plain)) return false;
-  for (const link of body.slice(0, LINK_SCAN_CHARS).matchAll(LINK)) {
-    if (hasSignInToken(link[0])) return true;
+/**
+ * Where a link carries a sign-in or reset token where such tokens are put:
+ * a token parameter, the path segment after a sign-in word, or the same inside
+ * the fragment of a single-page app. A link wrapped by a scanner or a click
+ * tracker (Safe Links, SES) is unwrapped, twice at most. The evidence names
+ * the parameter or the path word, never the token.
+ */
+function signInTokenOf(raw: string, depth = 0): Evidence | undefined {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
   }
-  return false;
+  if (NOT_A_SIGN_IN_URL.test(url.pathname) || NOT_A_SIGN_IN_URL.test(url.hostname)) return undefined;
+  const fragment = fragmentParts(url.hash);
+  const segments = url.pathname.split('/').filter(Boolean).map(decodeSegment);
+  const fragmentSegments = fragment.path.split('/').filter(Boolean).map(decodeSegment);
+  const signInPath = [...segments, ...fragmentSegments].some((segment) => TOKEN_PATH.test(segment));
+  for (const [name, value] of url.searchParams) {
+    if ((TOKEN_PARAM.test(name) || (signInPath && SIGNATURE_PARAM.test(name))) && looksLikeToken(value)) return { rule: 'tokenParam', detail: `${name}=` };
+  }
+  if (tokenInPath(segments)) return { rule: 'tokenPath', detail: `/${segments.find((segment) => TOKEN_PATH.test(segment))}/` };
+  for (const [name, value] of new URLSearchParams(fragment.query)) {
+    if ((TOKEN_PARAM.test(name) || (signInPath && SIGNATURE_PARAM.test(name))) && looksLikeToken(value)) return { rule: 'tokenFragment', detail: `#${name}=` };
+  }
+  if (tokenInPath(fragmentSegments)) return { rule: 'tokenFragment', detail: `#${fragmentSegments.find((segment) => TOKEN_PATH.test(segment))}/` };
+  if (depth >= 2) return undefined;
+  // A wrapped destination: a parameter value or a path segment that is itself a link.
+  const inner = [...[...url.searchParams].map(([, value]) => value), ...segments].filter((value) => /^https?:\/\//i.test(value));
+  for (const link of inner) {
+    const found = signInTokenOf(link, depth + 1);
+    if (found) return { ...found, rule: 'tokenWrapped' };
+  }
+  return undefined;
+}
+
+/**
+ * What makes a message a link mail, or what keeps it from being one: the
+ * subject's words first (a reply, a repository thread, a confirmation that a
+ * password was changed are named as such), then where a link in the body
+ * carries its token. Empty when the subject says nothing of a link.
+ */
+export function linkEvidence(subject: string, body: string): Evidence[] {
+  const plain = forMatching(subject).replace(SUBJECT_PREFIX, '');
+  const notLink = SUBJECT_NOT_LINK.exec(plain);
+  if (notLink) return [{ rule: 'notLinkSubject', detail: notLink[0].trim() }];
+  const lexicon = LEXICONS.find((entry) => entry.subjectLink.test(plain));
+  if (!lexicon) return [];
+  const evidence: Evidence[] = [{ rule: 'linkSubject', detail: lexicon.subjectLink.exec(plain)![0]!.trim() }];
+  for (const link of body.slice(0, LINK_SCAN_CHARS).matchAll(LINK)) {
+    const token = signInTokenOf(link[0]);
+    if (token) {
+      evidence.push(token);
+      break;
+    }
+  }
+  return evidence;
+}
+
+export function containsSignInLink(subject: string, body: string): boolean {
+  return linkEvidence(subject, body).some((entry) => entry.rule === 'tokenParam' || entry.rule === 'tokenPath' || entry.rule === 'tokenFragment' || entry.rule === 'tokenWrapped');
 }
 
 /**
@@ -576,6 +616,47 @@ export function codeOfOtpToken(raw: string | undefined): string | undefined {
   return /^[A-Za-z0-9]{4,12}$/.test(value) ? value : undefined;
 }
 
+export interface Recognition {
+  kind: SensitiveKind | undefined;
+  /** The code, when one was found. */
+  code?: string;
+  /** The link the mail asks the reader to open, when it was found by how it looks and not by its token. */
+  link?: string;
+  evidence: Evidence[];
+}
+
+const NOTHING: Evidence = { rule: 'nothing' };
+
+/**
+ * What the recogniser makes of a message, and why: for triage, for the owner's
+ * test box and for the tests. A code the sender put in the OTP-Token header
+ * needs nothing else; then the words of the lexicons, by the gate and by the
+ * score; then, on mail already known to carry a code or a link whose words
+ * were lacking, how the HTML sets it apart.
+ */
+export function recognise(subject: string, body: string, extra: { otpToken?: string; structure?: MessageStructure } = {}): Recognition {
+  const token = codeOfOtpToken(extra.otpToken);
+  if (token) return { kind: 'code', code: token, evidence: [{ rule: 'otpToken', detail: token }] };
+  const gate = gateEvidence(subject, body);
+  if (gate.length) {
+    const found = extractVerificationCodeExplained(subject, body);
+    const evidence = [...gate, ...found.evidence];
+    if (found.code) return { kind: 'code', code: found.code, evidence };
+    const apart = extra.structure?.emphasizedCode;
+    if (apart) return { kind: 'code', code: apart, evidence: [...evidence, { rule: 'structure', detail: apart }] };
+    return { kind: 'code', evidence };
+  }
+  const link = linkEvidence(subject, body);
+  if (link.some((entry) => entry.rule.startsWith('token'))) return { kind: 'link', evidence: link };
+  const button = extra.structure?.primaryButton;
+  if (button && link.some((entry) => entry.rule === 'linkSubject')) {
+    return { kind: 'link', link: button, evidence: [...link, { rule: 'structure', detail: 'button' }] };
+  }
+  const credentials = secretMailEnabled() ? credentialEvidence(subject, body) : [];
+  if (credentials.length) return { kind: 'secret', evidence: credentials };
+  return { kind: undefined, evidence: link.length ? link : [NOTHING] };
+}
+
 export function sensitiveKindOf(subject: string, body: string): SensitiveKind | undefined {
   if (containsSensitiveVerificationContent(subject, body)) return 'code';
   if (containsSignInLink(subject, body)) return 'link';
@@ -617,21 +698,33 @@ function withoutLinks(text: string): string {
     .replace(/<[^<>\s]+@[^<>\s]+>/g, ' ');
 }
 
-export function containsSensitiveVerificationContent(subject: string, body: string): boolean {
+/** What makes a message a code mail: a word of the lexicon, a subject that shows the code and says it is one, or a delivery phrase that announces it. Empty for ordinary mail. */
+export function gateEvidence(subject: string, body: string): Evidence[] {
   const text = forMatching(`${subject}\n${body}`);
-  const haystack = text;
-  if (SENSITIVE_LOCAL_KEYWORDS.some((keyword) => containsKeyword(haystack, keyword))) return true;
+  const evidence: Evidence[] = [];
+  const word = CODE_WORDS.find((keyword) => containsKeyword(text, keyword));
+  if (word) evidence.push({ rule: 'codeWord', detail: word });
   // "482913 is your Instagram code": the subject shows the code and says it is one, without the words above.
-  if (SUBJECT_WITH_CODE.test(forMatching(withoutLinks(subject)))) return true;
+  const shown = SUBJECT_WITH_CODE.exec(forMatching(withoutLinks(subject)));
+  if (shown) evidence.push({ rule: 'subjectWithCode', detail: shown[0].trim() });
   // Some senders never write "verification code"; they announce the code with a
   // delivery phrase instead ("Use the code below to complete your registration:
   // 083897"). That is still a one-time code, so it must stay out of the model
   // and always be pushed.
   const visible = withoutLinks(text);
-  return ANNOUNCED_CODE_PATTERNS.some((pattern) => {
-    const candidate = pattern.exec(visible)?.[1];
-    return Boolean(candidate && /\d/.test(candidate));
-  });
+  for (const pattern of ANNOUNCED_CODE_PATTERNS) {
+    const found = pattern.exec(visible);
+    const candidate = found?.[1];
+    if (candidate && /\d/.test(candidate)) {
+      evidence.push({ rule: 'announced', detail: found[0].trim().slice(0, 80) });
+      break;
+    }
+  }
+  return evidence;
+}
+
+export function containsSensitiveVerificationContent(subject: string, body: string): boolean {
+  return gateEvidence(subject, body).length > 0;
 }
 
 /**
@@ -644,28 +737,42 @@ export function containsSensitiveVerificationContent(subject: string, body: stri
 const DATE_UNIT = /^\s*(?:年|月|日|[-\/])/;
 const CURRENCY_NEAR = /[¥$€£]|元/;
 
+/** A rule the recogniser went by, with what it saw: for the owner's test box and the tests, so a judgement can be explained rather than believed. */
+export type RecognitionRule =
+  | 'otpToken' | 'codeWord' | 'subjectWithCode' | 'announced' | 'inSubject' | 'label' | 'weakLabel' | 'announcement'
+  | 'standalone' | 'expiry' | 'repeated' | 'split' | 'discount' | 'belowThreshold' | 'structure'
+  | 'linkSubject' | 'notLinkSubject' | 'tokenParam' | 'tokenPath' | 'tokenFragment' | 'tokenWrapped'
+  | 'privateKey' | 'keyPrefix' | 'jwt' | 'nothing';
+export interface Evidence { rule: RecognitionRule; points?: number; detail?: string }
+
 /** How strongly the surrounding words say "this is the code". */
-function labelBonus(lower: string, start: number, end: number, floor: number): number {
+function labelBonus(lower: string, start: number, end: number, floor: number): { score: number; evidence: Evidence[] } {
   // Look back only inside the region the candidate belongs to: the subject's
   // label must not bless a number at the top of the body.
   const before = lower.slice(Math.max(floor, start - 48), start);
   const after = lower.slice(end, end + 32);
   let best = 0;
-  for (const label of STRONG_LABELS) {
-    if (before.includes(label)) best = Math.max(best, 70);
-  }
-  if (best === 0) {
-    for (const label of WEAK_LABELS) {
-      if (before.includes(label)) { best = 25; break; }
+  let evidence: Evidence[] = [];
+  const strong = STRONG_LABELS.find((label) => before.includes(label));
+  if (strong) {
+    best = 70;
+    evidence = [{ rule: 'label', detail: strong, points: 70 }];
+  } else {
+    const weak = WEAK_LABELS.find((label) => before.includes(label));
+    if (weak) {
+      best = 25;
+      evidence = [{ rule: 'weakLabel', detail: weak, points: 25 }];
     }
   }
   // "322435 是你的 Zoom 验证码": the label follows, joined by a copula.
-  if (best < 50 && /^\s*(?:是|为|is\b)/i.test(after)) {
-    for (const label of STRONG_LABELS) {
-      if (after.includes(label)) best = Math.max(best, 50);
+  if (best < 50 && /^\s*(?:是|is\b)/i.test(after)) {
+    const followed = STRONG_LABELS.find((label) => after.includes(label));
+    if (followed) {
+      best = 50;
+      evidence = [{ rule: 'label', detail: followed, points: 50 }];
     }
   }
-  return best;
+  return { score: best, evidence };
 }
 
 /** True when the code sits on a line of its own (only punctuation around it). */
@@ -680,12 +787,16 @@ function isStandalone(text: string, start: number, end: number, raw: string): bo
 export interface CodeCandidate {
   value: string;
   score: number;
+  /** What the score was made of, when asked for (explain). */
+  evidence?: Evidence[];
 }
 
 /** A candidate must clear this to be shown; below it the extractor fails closed. */
 const CODE_SCORE_THRESHOLD = 60;
 /** Two equal groups ("613 254", "4210-9987") are a code shape of their own. */
 const SPLIT_CODE_BONUS = 25;
+/** A value that turns up more than once in a mail is more likely its code. */
+const REPEATED: Evidence = { rule: 'repeated', points: 20 };
 
 function scoreCandidate(
   text: string,
@@ -696,23 +807,31 @@ function scoreCandidate(
   value: string,
   raw: string,
   bonus = 0,
-): number {
-  let score = bonus;
+): { score: number; evidence: Evidence[] } {
+  let score = 0;
+  const evidence: Evidence[] = [];
+  const note = (rule: RecognitionRule, points: number, detail?: string): void => {
+    score += points;
+    evidence.push({ rule, points, ...(detail ? { detail } : {}) });
+  };
+  if (bonus) note('split', bonus);
   const inSubject = start < subjectLength;
-  if (inSubject) score += 90;
+  if (inSubject) note('inSubject', 90);
   const label = labelBonus(lower, start, end, inSubject ? 0 : subjectLength + 1);
-  score += label;
+  score += label.score;
+  evidence.push(...label.evidence);
   // The announcement can sit a sentence away from the code it introduces.
-  if (ANNOUNCEMENT.test(lower.slice(Math.max(0, start - 160), start))) score += 55;
-  if (isStandalone(text, start, end, raw)) score += 40;
+  const announced = ANNOUNCEMENT.exec(lower.slice(Math.max(0, start - 160), start));
+  if (announced) note('announcement', 55, announced[0].trim());
+  if (isStandalone(text, start, end, raw)) note('standalone', 40);
   const context = text.slice(Math.max(0, start - 100), Math.min(text.length, end + 100));
-  if (EXPIRY.test(context)) score += 20;
-  if (DATE_UNIT.test(text.slice(end))) score -= 90;
-  if (/^(?:19|20)\d{2}$/.test(value) && label === 0) score -= 70;
+  if (EXPIRY.test(context)) note('expiry', 20);
+  if (DATE_UNIT.test(text.slice(end))) note('discount', -90, 'date');
+  if (/^(?:19|20)\d{2}$/.test(value) && label.score === 0) note('discount', -70, 'year');
   if (CURRENCY_NEAR.test(text.slice(Math.max(0, start - 2), start))
-    || CURRENCY_NEAR.test(text.slice(end, end + 2))) score -= 40;
-  if (text.slice(end, end + 1) === '%') score -= 30;
-  return score;
+    || CURRENCY_NEAR.test(text.slice(end, end + 2))) note('discount', -40, 'amount');
+  if (text.slice(end, end + 1) === '%') note('discount', -30, 'percent');
+  return { score, evidence };
 }
 
 /**
@@ -726,25 +845,25 @@ function scoreCandidate(
  * tokenise-and-score approach mail clients use; adding a sender wording means
  * nothing here.
  */
-export function extractVerificationCodeCandidates(
-  subject: string,
-  body: string,
-): CodeCandidate[] {
+export function extractVerificationCodeCandidates(subject: string, body: string, explain = false): CodeCandidate[] {
   if (!containsSensitiveVerificationContent(subject, body)) return [];
   // Everything is read in the matching text, whose length may differ from the mail's: positions are taken here, and nowhere else.
   const subjectText = forMatching(withoutLinks(subject));
   const text = `${subjectText}\n${forMatching(withoutLinks(body))}`;
   const lower = text; // forMatching made it lower case
 
-  const scored = new Map<string, { score: number; count: number }>();
-  const record = (value: string, score: number): void => {
+  const scored = new Map<string, { score: number; count: number; evidence: Evidence[] }>();
+  const record = (value: string, found: { score: number; evidence: Evidence[] }): void => {
     const previous = scored.get(value);
     if (previous) {
       previous.count += 1;
-      if (score > previous.score) previous.score = score;
+      if (found.score > previous.score) {
+        previous.score = found.score;
+        previous.evidence = found.evidence;
+      }
       return;
     }
-    scored.set(value, { score, count: 1 });
+    scored.set(value, { score: found.score, count: 1, evidence: found.evidence });
   };
 
   const candidateRe = /(?<![A-Za-z0-9])([A-Za-z0-9]{4,8})(?![A-Za-z0-9])/g;
@@ -773,19 +892,29 @@ export function extractVerificationCodeCandidates(
   }
 
   return [...scored.entries()]
-    .map(([value, entry]) => ({ value, score: entry.score + (entry.count > 1 ? 20 : 0) }))
+    .map(([value, entry]) => ({
+      value,
+      score: entry.score + (entry.count > 1 ? 20 : 0),
+      ...(explain ? { evidence: entry.count > 1 ? [...entry.evidence, REPEATED] : entry.evidence } : {}),
+    }))
     .sort((a, b) => b.score - a.score);
+}
+
+/** The single best code with what made it one, or nothing when no candidate looks enough like one. */
+export function extractVerificationCodeExplained(subject: string, body: string): { code?: string; evidence: Evidence[] } {
+  const candidates = extractVerificationCodeCandidates(subject, body, true);
+  const best = candidates[0];
+  if (!best) return { evidence: [] };
+  // A mail already known to be a code mail that contains exactly one code-shaped
+  // value does not need a label next to it: the value is the only answer it has.
+  const floor = candidates.length === 1 ? 25 : CODE_SCORE_THRESHOLD;
+  if (best.score < floor) return { evidence: [...(best.evidence ?? []), { rule: 'belowThreshold', points: best.score, detail: String(floor) }] };
+  return { code: best.value, evidence: best.evidence ?? [] };
 }
 
 /** The single best code, or nothing when no candidate looks enough like one. */
 export function extractVerificationCode(subject: string, body: string): string | undefined {
-  const candidates = extractVerificationCodeCandidates(subject, body);
-  const best = candidates[0];
-  if (!best) return undefined;
-  // A mail already known to be a code mail that contains exactly one code-shaped
-  // value does not need a label next to it: the value is the only answer it has.
-  const floor = candidates.length === 1 ? 25 : CODE_SCORE_THRESHOLD;
-  return best.score >= floor ? best.value : undefined;
+  return extractVerificationCodeExplained(subject, body).code;
 }
 
 export function isSensitiveVerificationMessage(message: Pick<MailMessage, 'subject' | 'body'>): boolean {
@@ -836,6 +965,92 @@ export function decodeEntities(text: string): string {
  * HTML body to plain text, keeping the line structure quote detection needs.
  * Callers that want a single line collapse the result themselves.
  */
+export interface MessageStructure {
+  /** The one code an HTML body sets apart: alone in its block, large, bold, letter-spaced or monospaced. */
+  emphasizedCode?: string;
+  /** The one link an HTML body draws as a button. */
+  primaryButton?: string;
+}
+
+const ANCHOR_SPAN = /<a\b[^>]*>[\s\S]*?<\/a>/gi;
+const ANCHOR_ELEMENT = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+/** An element whose whole content is text: a leaf. */
+const LEAF_ELEMENT = /<(td|th|div|span|p|b|strong|em|h[1-6]|font|code|pre|label)\b([^>]*)>([^<]+)<\/\1>/gi;
+
+/** The value of an attribute among a tag's, whatever its quotes; undefined when it is not there. */
+function attrValue(attrs: string, name: string): string | undefined {
+  const match = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
+  return match ? (match[1] ?? match[2] ?? match[3] ?? '').trim() : undefined;
+}
+
+/** A number as a style gives it ("32px", "1.5"), or undefined. */
+function cssNumber(style: string | undefined, property: string): number | undefined {
+  const match = style ? new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([\\d.]+)`, 'i').exec(style) : undefined;
+  return match ? Number(match[1]) : undefined;
+}
+
+/** A code as a block of its own may write it: four to ten digits, or letters and digits, groups joined. */
+function codeShaped(text: string): string | undefined {
+  const value = text.normalize('NFKC').replace(/[\s-]/g, '');
+  return /^(?:\d{4,10}|[A-Za-z0-9]{4,10})$/.test(value) && /\d/.test(value) ? value : undefined;
+}
+
+/** Set apart from the text around it: large, bold, letter-spaced, monospaced, in a tinted box of its own, or in a <b>. */
+function emphasized(tag: string, style: string | undefined, cls: string | undefined): boolean {
+  if (/^(?:b|strong)$/.test(tag)) return true;
+  if (cls && /(?:^|\s)(?:otp|pin|code)(?:[-_\s]|$)/i.test(cls)) return true;
+  if (!style) return false;
+  const size = cssNumber(style, 'font-size');
+  const weight = cssNumber(style, 'font-weight');
+  const bold = (weight !== undefined && weight >= 600) || /\bbold\b/i.test(style);
+  const spacing = cssNumber(style, 'letter-spacing');
+  const padding = cssNumber(style, 'padding');
+  if (size !== undefined && (size >= 22 || (size >= 18 && bold))) return true;
+  if (bold && size !== undefined && size >= 14) return true;
+  if (spacing !== undefined && spacing >= 2 && size !== undefined && size >= 14) return true;
+  if (/monospace|courier|menlo|consolas/i.test(style)) return true;
+  return /background(?:-color)?\s*:\s*(?!none|transparent)[^;]+/i.test(style) && ((padding !== undefined && padding >= 10) || /border-radius\s*:/i.test(style));
+}
+
+/** Drawn as a button: a background of its own with rounded corners, padding or an inline block, or named so by its class. */
+function buttonLike(attrs: string): boolean {
+  const style = attrValue(attrs, 'style') ?? '';
+  const cls = attrValue(attrs, 'class') ?? '';
+  if (/(?:^|\s)(?:btn|button)(?:[-_\s]|$)/i.test(cls)) return true;
+  return /background(?:-color)?\s*:\s*(?!none|transparent)[^;]+/i.test(style)
+    && (/border-radius\s*:/i.test(style) || /padding\s*:/i.test(style) || /display\s*:\s*inline-block/i.test(style));
+}
+
+/**
+ * How an HTML mail sets something apart, read without parsing it: the one code
+ * that stands in a block of its own, large, bold, letter-spaced or monospaced,
+ * and the one link drawn as a button. Much other mail looks like that too (an
+ * order number in bold, a "Shop now" button), so this is used only on mail
+ * already known to carry a code or a link whose words the lexicon lacked, and
+ * only when there is exactly one of a kind: two are left alone.
+ */
+export function structureOf(html: string): MessageStructure {
+  if (!html || !/<[a-z]/i.test(html)) return {};
+  const anchors = [...html.matchAll(ANCHOR_SPAN)].map((match) => [match.index!, match.index! + match[0].length] as const);
+  const inAnchor = (at: number): boolean => anchors.some(([from, to]) => at >= from && at < to);
+  const codes = new Set<string>();
+  for (const match of html.matchAll(LEAF_ELEMENT)) {
+    if (inAnchor(match.index!)) continue; // a code is copied, not followed
+    const code = codeShaped(decodeEntities(match[3]!));
+    if (code && emphasized(match[1]!, attrValue(match[2]!, 'style'), attrValue(match[2]!, 'class'))) codes.add(code);
+  }
+  const buttons = new Set<string>();
+  for (const match of html.matchAll(ANCHOR_ELEMENT)) {
+    const href = attrValue(match[1]!, 'href');
+    if (!href || !/^https?:\/\//i.test(href) || NOT_A_SIGN_IN_URL.test(href)) continue;
+    if (buttonLike(match[1]!)) buttons.add(href);
+  }
+  return {
+    ...(codes.size === 1 ? { emphasizedCode: [...codes][0] } : {}),
+    ...(buttons.size === 1 ? { primaryButton: [...buttons][0] } : {}),
+  };
+}
+
 export function htmlToText(html: string): string {
   const withBreaks = html.replace(STYLE_BLOCK, ' ').replace(HTML_BLOCK, '\n').replace(HTML_TAG, ' ');
   return normalizeWhitespace(decodeEntities(withBreaks));
@@ -883,16 +1098,18 @@ export function normalizeDate(value: Date | string | undefined): string {
  *
  * mailparser and ImapFlow share the nodemailer ecosystem and handle these details.
  */
-export async function extractBody(source: Buffer | undefined): Promise<{ body: string; hasAttachments: boolean }> {
+export async function extractBody(source: Buffer | undefined): Promise<{ body: string; hasAttachments: boolean; structure?: MessageStructure }> {
   if (!source) return { body: '', hasAttachments: false };
   try {
     const parsed = await simpleParser(source, { skipImageLinks: true });
     // Prefer plain text and fall back to HTML.
     const text = parsed.text?.trim() || (parsed.html ? htmlToText(parsed.html) : '');
     // Clean while the line structure is still there, then store as one line as before.
+    const structure = parsed.html ? structureOf(parsed.html) : undefined;
     return {
       body: cleanBody(text).replace(/\s+/g, ' ').trim(),
       hasAttachments: (parsed.attachments?.length ?? 0) > 0,
+      ...(structure && Object.keys(structure).length ? { structure } : {}),
     };
   } catch {
     // One malformed message must not stop the entire folder.

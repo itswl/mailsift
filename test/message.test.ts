@@ -7,8 +7,7 @@ import {
   extractVerificationCode,
   extractVerificationCodeCandidates,
   htmlToText,
-  isSensitiveVerificationMessage,
-} from '../src/imap/message.js';
+  isSensitiveVerificationMessage, recognise, structureOf } from '../src/imap/message.js';
 import { containsSignInLink, sensitiveKindOf, snippet as messageSnippet } from '../src/imap/message.js';
 import { makeMessage } from './helpers.js';
 
@@ -429,3 +428,79 @@ describe('sign-in and reset links', () => {
     expect(messageSnippet(makeMessage({ subject: 'Sign in to Medium', body: `Click: ${token}` }))).toBe('登录链接邮件（正文已隐藏）');
   });
 });
+
+describe('how the HTML sets a code or a button apart', () => {
+  const block = (style: string, code: string) => `<table><tr><td style="${style}">${code}</td></tr></table>`;
+
+  it('finds the one code set large, spaced, bold or monospaced in a block of its own', () => {
+    expect(structureOf(block('font-size:32px;letter-spacing:8px;font-weight:bold', '482913'))).toEqual({ emphasizedCode: '482913' });
+    expect(structureOf(block("font-family:'Courier New',monospace", 'KQ48MZ'))).toEqual({ emphasizedCode: 'KQ48MZ' });
+    expect(structureOf(block('background:#f3f3f5;border-radius:8px;padding:12px', '482 913'))).toEqual({ emphasizedCode: '482913' });
+    expect(structureOf('<p>Your code: <b>482913</b></p>')).toEqual({ emphasizedCode: '482913' });
+  });
+
+  it('leaves alone a code the HTML does not set apart, one inside a link, and two that are', () => {
+    expect(structureOf(block('', '482913'))).toEqual({});
+    expect(structureOf('<a href="https://example.com" style="font-size:32px"><span>482913</span></a>')).toEqual({});
+    expect(structureOf(`${block('font-size:32px', '482913')}${block('font-size:32px', '083897')}`)).toEqual({});
+    // An order number in bold is not enough on its own: nothing else marks it as a code.
+    expect(structureOf('<p>Order <b>#482913</b></p>')).toEqual({});
+  });
+
+  it('finds the one link drawn as a button, and refuses two', () => {
+    const button = '<a href="https://example.com/verify/abc" style="background:#4338ca;border-radius:8px;padding:12px 24px;display:inline-block">Confirm email</a>';
+    expect(structureOf(`<p>Hi</p>${button}`)).toEqual({ primaryButton: 'https://example.com/verify/abc' });
+    expect(structureOf(`${button}<a class="btn" href="https://example.com/2">Second</a>`)).toEqual({});
+    expect(structureOf('<a href="https://example.com/unsubscribe?x=1" style="background:#eee;border-radius:4px">Unsubscribe</a>')).toEqual({});
+  });
+});
+
+describe('recognise, with why', () => {
+  it('names the word that opened the gate and the label that scored the code', () => {
+    const found = recognise('Your GitHub code', 'Your verification code is 482913. It expires in 10 minutes.');
+    expect(found.kind).toBe('code');
+    expect(found.code).toBe('482913');
+    expect(found.evidence.map((entry) => entry.rule)).toEqual(expect.arrayContaining(['codeWord', 'label', 'expiry']));
+    expect(found.evidence.find((entry) => entry.rule === 'label')?.detail).toBe('verification code');
+  });
+
+  it('says when the best candidate was under the threshold, and says nothing when there is nothing', () => {
+    const under = recognise('Your verification code', 'We could not show it; see 2026 for details, $482913 was charged.');
+    expect(under.kind).toBe('code');
+    expect(under.code).toBeUndefined();
+    expect(under.evidence.some((entry) => entry.rule === 'belowThreshold')).toBe(true);
+    expect(recognise('Lunch tomorrow?', 'See you at noon.').evidence).toEqual([{ rule: 'nothing' }]);
+  });
+
+  it('takes the code from the OTP-Token header above all', () => {
+    expect(recognise('Hello', 'Nothing here', { otpToken: ' 482913 ' })).toMatchObject({ kind: 'code', code: '482913', evidence: [{ rule: 'otpToken' }] });
+  });
+
+  it('falls back on how the HTML sets the code apart, once the words have made it a code mail', () => {
+    const structure = structureOf('<td style="font-size:32px;letter-spacing:6px">482913</td>');
+    const found = recognise('Your verification code', 'Enter it in the app to finish.', { structure });
+    expect(found.kind).toBe('code');
+    expect(found.code).toBe('482913');
+    expect(found.evidence.at(-1)).toEqual({ rule: 'structure', detail: '482913' });
+    // Not a code mail by its words, and the HTML alone does not make it one.
+    expect(recognise('Your order', 'Thanks.', { structure }).kind).toBeUndefined();
+  });
+
+  it('falls back on the one button, once the subject has offered a link', () => {
+    const structure = structureOf('<a href="https://example.com/reset/abc" style="background:#4338ca;border-radius:8px;padding:12px">Reset password</a>');
+    // The link carries no token a shape would know: only the subject's offer and the one button say what it is.
+    const found = recognise('Reset your password', 'Open the button to set a new one.', { structure });
+    expect(found.kind).toBe('link');
+    expect(found.link).toBe('https://example.com/reset/abc');
+    expect(found.evidence.map((entry) => entry.rule)).toEqual(['linkSubject', 'structure']);
+    // A reply's subject is read past, and nothing is offered.
+    expect(recognise('Re: Reset your password', 'Open the button.', { structure }).kind).toBeUndefined();
+  });
+
+  it('names where a link carries its token', () => {
+    const found = recognise('Sign in to Medium', 'https://medium.com/m/callback/a1b2c3d4e5f60718293a4b5c6d7e8f90');
+    expect(found.kind).toBe('link');
+    expect(found.evidence.map((entry) => entry.rule)).toEqual(['linkSubject', 'tokenPath']);
+  });
+});
+
