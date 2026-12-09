@@ -362,6 +362,8 @@ svg { display: block; flex: none; }
 /* ---- Fields ---- */
 .field { display: block; }
 .field + .field { margin-top: 16px; }
+/* A button after a field stands apart from it: on a phone an input leaves no room below it. */
+.field + .btn, .field + .row { margin-top: 18px; }
 .field-label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
 .field-help { display: block; margin-top: 6px; font-size: 13px; color: var(--ink-3); line-height: 1.45; }
 .field-error { display: block; margin-top: 6px; font-size: 13px; color: var(--danger); }

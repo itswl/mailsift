@@ -658,7 +658,7 @@ function PasswordPage(): JSX.Element {
               setProblem(failure.status === 401 ? t('pw.wrong') : failure.code === 'too_short' ? t('pw.short', { n: 10 }) : failure.message);
             }
           }}
-        ><span style="margin-top:0">{t('pw.change')}</span></Do>
+        ><span>{t('pw.change')}</span></Do>
       </div>
       <section class="section">
         <Do class="btn line" onDo={async () => { const answer = await auth<{ ended: number }>('/sessions/end-others'); toast(t('pw.ended', { n: answer.ended ?? 0 })); }}>{t('pw.endOthers')}</Do>
