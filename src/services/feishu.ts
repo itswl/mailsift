@@ -12,8 +12,7 @@ import {
   SENSITIVE_WORDS,
   sensitiveKindOf,
   snippet,
-  type MailMessage,
-} from '../imap/message.js';
+  type MailMessage, senderMismatch } from '../imap/message.js';
 import { effectiveRank, headline, hidesContent, type TriageResult } from './triage.js';
 import { deliverWithRetry, isRetryableStatus, type RetryState } from './delivery.js';
 import { getLogger } from '../logger.js';
@@ -109,6 +108,9 @@ export function buildCard(message: MailMessage, result: TriageResult): Record<st
   } else {
     lines.push(esc(headline(result)));
   }
+  // A code that names one service and comes from another is the commonest phished code.
+  const mismatch = isSensitiveVerification ? senderMismatch(message.subject, message.fromAddr) : undefined;
+  if (mismatch) lines.push(`⚠️ 主题提到 ${esc(mismatch)}，但发件域名是 ${esc(message.fromAddr.split('@')[1] ?? message.fromAddr)}，使用前请核对。`);
   if (result.deadline) lines.push(`\n⏰ **Deadline** ${esc(result.deadline)}`);
   if (lines.length > 0) lines.push('');
   lines.push(

@@ -215,6 +215,10 @@ describe('what each device is told', () => {
     expect(wants(device({ codes: false }), code, now)).toBe(false);
     // Filed more than fifteen minutes ago: too late to type in, whenever it was sent.
     expect(wants(device(), row({ verificationCode: '482913', createdAt: ago(16) }), now)).toBe(false);
+    // A code its mail said was good for five minutes, fetched ten minutes after it was sent: already worth nothing.
+    expect(wants(device(), row({ verificationCode: '482913', mailDate: ago(10), createdAt: ago(1), codeExpiresAt: ago(5) }), now)).toBe(false);
+    // Good for an hour, fetched ten minutes after: still worth typing in.
+    expect(wants(device(), row({ verificationCode: '482913', mailDate: ago(10), createdAt: ago(1), codeExpiresAt: ago(-50) }), now)).toBe(true);
     // A sender whose clock runs twenty minutes slow, or fast, still gets its code through.
     expect(wants(device(), row({ verificationCode: '482913', mailDate: ago(20) }), now)).toBe(true);
     expect(wants(device(), row({ verificationCode: '482913', mailDate: ago(-20) }), now)).toBe(true);
@@ -762,6 +766,9 @@ describe('the words of a notification', () => {
     const code = row({ verificationCode: '482913', senderName: 'GitHub', summary: '收到验证码邮件。' });
     expect(noticeFor(code, 'en')).toMatchObject({ kind: 'code', title: '482 913', body: 'GitHub · verification code' });
     expect(noticeFor(code, 'zh-CN')).toMatchObject({ title: '482 913', body: 'GitHub · 验证码' });
+    // A code that names one service and comes from another says so under the code.
+    expect(noticeFor(row({ ...code, sender: 'no-reply@github-login.example', senderMismatch: 'GitHub' }), 'en').body).toContain('does not match');
+    expect(noticeFor(row({ ...code, sender: 'no-reply@github-login.example', senderMismatch: 'GitHub' }), 'zh-CN').body).toContain('发件域名');
     expect(noticeFor(row({ verificationCode: 'AB12-CD', senderName: '' , sender: 'no-reply@x.com' }), 'en'))
       .toMatchObject({ title: 'AB12-CD', body: 'no-reply@x.com · verification code' });
     // The code is in the mail but was not read out of it: say so, and lead to it.

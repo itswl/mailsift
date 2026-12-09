@@ -43,9 +43,10 @@ export const NOT_A_CODE = union(LEXICONS.flatMap((lexicon) => (lexicon.subjectNo
 /** Words that make a number beside them the code; words that only lean that way. */
 export const STRONG_LABELS: readonly string[] = LEXICONS.flatMap((lexicon) => lexicon.strongLabels.map(forMatching));
 export const WEAK_LABELS: readonly string[] = LEXICONS.flatMap((lexicon) => lexicon.weakLabels.map(forMatching));
-/** A verb that announces the value that follows; how long a code is good for. */
+/** A verb that announces the value that follows; how long a code is good for, as words and as an amount. */
 export const ANNOUNCEMENT = union(LEXICONS.map((lexicon) => lexicon.announcement));
 export const EXPIRY = union(LEXICONS.map((lexicon) => lexicon.expiry));
+export const LIFETIMES: ReadonlyArray<{ pattern: RegExp; units: Record<string, number> }> = LEXICONS.map((lexicon) => lexicon.lifetime);
 /** A subject announcing a sign-in or reset link; a subject that talks of one without carrying it. */
 export const SUBJECT_LINK = union(LEXICONS.map((lexicon) => lexicon.subjectLink));
 export const SUBJECT_NOT_LINK = union(LEXICONS.map((lexicon) => lexicon.subjectNotLink));

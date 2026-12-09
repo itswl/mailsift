@@ -529,6 +529,13 @@ describe('mail that stays on this machine', () => {
     expect(result!.verificationCode).toBeUndefined();
   });
 
+  it('keeps when the mail said its code stops being good, counted from when it was sent', async () => {
+    const [[, result]] = await triage([makeMessage({ subject: '您的验证码', body: '您的验证码是 482913，5 分钟内有效。', date: '2026-12-09T10:00:00.000Z' })], RULES);
+    expect(result).toMatchObject({ verificationCode: '482913', codeExpiresAt: '2026-12-09T10:05:00.000Z' });
+    const [[, plain]] = await triage([makeMessage({ subject: 'Your code', body: 'Your verification code is 482913.' })], RULES);
+    expect(plain!.codeExpiresAt).toBeUndefined();
+  });
+
   it('lets a code through from a sender muted by feedback', async () => {
     const rules = { ...RULES, feedbackNeverImportant: ['noreply@bank.example'] };
     const [[, code]] = await triage([makeMessage({ fromAddr: 'noreply@bank.example', subject: '您的验证码是 482913' })], rules);
