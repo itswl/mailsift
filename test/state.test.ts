@@ -694,6 +694,26 @@ describe('putting a message off until later', () => {
     expect(upgraded.attentionCount()).toBe(0);
     upgraded.close();
   });
+
+  it('adds expires_at to a database that already has last_work_at (the 0.5.16 nesting bug)', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const path = await tempDb('mailsift-expires-');
+    const first = new StateStore(path);
+    first.close();
+    const raw = new DatabaseSync(path);
+    // The production shape at the 0.5.16 upgrade: last_work_at present,
+    // expires_at absent. The migration for it was nested inside the
+    // last_work_at check, so it never ran and every agents read failed.
+    raw.exec('ALTER TABLE agents DROP COLUMN expires_at');
+    raw.close();
+
+    const upgraded = new StateStore(path);
+    const columns = (upgraded.testSql.prepare('PRAGMA table_info(agents)').all() as Array<Record<string, unknown>>)
+      .map((column) => String(column['name']));
+    expect(columns).toContain('expires_at');
+    expect(() => upgraded.agents.agentRows()).not.toThrow();
+    upgraded.close();
+  });
 });
 
 describe('finding a stored message by its key or its Message-ID', () => {

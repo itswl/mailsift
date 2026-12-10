@@ -272,13 +272,13 @@ export function initializeSchema(db: DatabaseSync, meta: MetaStore, hooks: { bac
         } catch (error) {
           if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
         }
+      }
       if (!agentColumns.some((column) => column['name'] === 'expires_at')) {
         try {
           db.exec('ALTER TABLE agents ADD COLUMN expires_at TEXT');
         } catch (error) {
           if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
         }
-      }
       }
       // Before 0.1.98, code mail mailsift handled itself was labelled
       // 'fallback', which reads as a failed model and made it a candidate for
