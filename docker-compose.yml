@@ -11,7 +11,7 @@ services:
     # here, then `docker compose pull` — with a pinned tag Compose will not
     # re-pull on its own. See docker-compose.build.yml to build from this
     # checkout instead.
-    image: ghcr.io/itswl/mailsift:0.5.16
+    image: ghcr.io/itswl/mailsift:0.5.17
     container_name: mailsift
     restart: unless-stopped
     init: true
