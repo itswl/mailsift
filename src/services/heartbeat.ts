@@ -7,6 +7,7 @@
  * service, notices the silence instead. The ping carries nothing about mail.
  */
 import { getLogger } from '../logger.js';
+import { envTextOpt } from '../env.js';
 
 const log = getLogger('heartbeat');
 const TIMEOUT_MS = 5_000;
@@ -18,7 +19,7 @@ const TIMEOUT_MS = 5_000;
  * away here instead of failing, and leaking, after every poll.
  */
 export function heartbeatProblem(): string | undefined {
-  const raw = process.env.HEARTBEAT_PING_URL?.trim();
+  const raw = envTextOpt('HEARTBEAT_PING_URL');
   if (!raw) return undefined;
   let url: URL;
   try {
@@ -35,7 +36,7 @@ export function heartbeatProblem(): string | undefined {
 
 /** The configured monitor URL, or undefined when unset or unusable (see heartbeatProblem). */
 export function heartbeatUrl(): URL | undefined {
-  const raw = process.env.HEARTBEAT_PING_URL?.trim();
+  const raw = envTextOpt('HEARTBEAT_PING_URL');
   return raw && !heartbeatProblem() ? new URL(raw) : undefined;
 }
 

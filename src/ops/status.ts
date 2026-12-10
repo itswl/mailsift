@@ -7,21 +7,22 @@
  * counters — no message is touched, which is why this family was the safe
  * first of the remaining ones to move.
  */
-import { z } from 'zod';
-import type { Builder } from './catalogue.js';
-import type { NotificationOutboxRow, StateStore } from '../services/state.js';
-import { loadConfig } from '../config.js';
-import {
+import {  z  } from 'zod';
+import {  envRaw, envTextOpt  } from '../env.js';
+import type {  Builder  } from './catalogue.js';
+import type {  NotificationOutboxRow, StateStore  } from '../services/state.js';
+import {  loadConfig  } from '../config.js';
+import { 
   ACCOUNT_LAST_ERROR_KEY, ACCOUNT_LAST_FAILURE_KEY, ACCOUNT_LAST_SUCCESS_KEY,
   accountAlertThreshold, DECIDER_FAIL_COUNT_KEY, FAIL_COUNT_KEY, LLM_FAIL_COUNT_KEY,
-} from '../services/health.js';
-import { deciderConfigured } from '../services/decider.js';
-import { pushThreshold, resolveLlmBaseUrl, spamBonus, spamBonusWarning, suppressSelfForwards } from '../services/triage.js';
-import { retryAttempts } from '../services/delivery.js';
-import { HEARTBEAT_KEY, IDLE_WAKE_KEY } from '../services/watcher.js';
-import { idleEnabled, idleFolderTokens } from '../imap/idle.js';
-import { ledgerChainStatus } from '../agents/ledger.js';
-import { intEnv } from '../env.js';
+ } from '../services/health.js';
+import {  deciderConfigured  } from '../services/decider.js';
+import {  pushThreshold, resolveLlmBaseUrl, spamBonus, spamBonusWarning, suppressSelfForwards  } from '../services/triage.js';
+import {  retryAttempts  } from '../services/delivery.js';
+import {  HEARTBEAT_KEY, IDLE_WAKE_KEY  } from '../services/watcher.js';
+import {  idleEnabled, idleFolderTokens  } from '../imap/idle.js';
+import {  ledgerChainStatus  } from '../agents/ledger.js';
+import {  intEnv  } from '../env.js';
 
 /** One queued notification as the status operations show it. */
 function outboxSummary(row: NotificationOutboxRow, store: StateStore): Record<string, unknown> {
@@ -161,7 +162,7 @@ export function defineStatus(b: Builder): void {
         ledgerChain: (() => { const s = ledgerChainStatus(store); return { ok: s.ok, sealedRows: s.sealed, ...(s.brokenId ? { brokenAtRow: s.brokenId } : {}) }; })(),
           failingAccounts: failing,
         llm: {
-          model: process.env.LLM_MODEL ?? null,
+          model: envTextOpt('LLM_MODEL') ?? null,
           endpoint: (() => {
             try {
               return resolveLlmBaseUrl();
@@ -179,13 +180,13 @@ export function defineStatus(b: Builder): void {
         // The thresholds that decide whether a message is notified. Without
         // them "why was I not told about this" cannot be answered from here.
         delivery: {
-          pushMinImportance: process.env.PUSH_MIN_IMPORTANCE ?? 'warning',
+          pushMinImportance: envRaw('PUSH_MIN_IMPORTANCE', 'warning'),
           pushMinRank: pushThreshold(),
           spamRankBonus: spamBonus(),
           spamBonusWarning: spamBonusWarning() ?? null,
-          digestMinImportance: process.env.DIGEST_MIN_IMPORTANCE ?? 'info',
-          feishuMinImportanceOverride: process.env.FEISHU_MIN_IMPORTANCE?.trim() || null,
-          webhookMinImportanceOverride: process.env.WEBHOOK_MIN_IMPORTANCE?.trim() || null,
+          digestMinImportance: envRaw('DIGEST_MIN_IMPORTANCE', 'info'),
+          feishuMinImportanceOverride: envTextOpt('FEISHU_MIN_IMPORTANCE') ?? null,
+          webhookMinImportanceOverride: envTextOpt('WEBHOOK_MIN_IMPORTANCE') ?? null,
           suppressSelfForwards: suppressSelfForwards(),
           sinkRetryAttempts: retryAttempts(),
         },

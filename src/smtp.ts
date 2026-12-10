@@ -28,6 +28,8 @@
  * type. How many and how large is bounded here as well as by every caller.
  */
 import { createTransport } from 'nodemailer';
+import { pinHost } from './host-pin.js';
+import { envFlag, envIsTrue, envTextOpt } from './env.js';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import type { SMTPTransportOptions } from 'nodemailer/lib/smtp-transport';
 import { PROVIDER_PRESETS, type Account, type AuthKind } from './config.js';
@@ -178,8 +180,8 @@ export function socketTimeoutMs(bytes = 0): number {
  * same, because a dry run that mailed people would not be one.
  */
 function sendingEnabled(): boolean {
-  if (['false', '0', 'no', 'off'].includes((process.env.SMTP_ENABLED ?? '').trim().toLowerCase())) return false;
-  return (process.env.DRY_RUN ?? '').trim().toLowerCase() !== 'true';
+  if (!envFlag('SMTP_ENABLED', true)) return false;
+  return !envIsTrue('DRY_RUN');
 }
 
 /**
@@ -203,7 +205,7 @@ export function isSendableAddress(value: unknown): value is string {
  */
 export function attachmentLimitBytes(): number {
   // An empty setting is "not set", not zero.
-  const raw = process.env.SMTP_ATTACHMENT_MAX_BYTES?.trim();
+  const raw = envTextOpt('SMTP_ATTACHMENT_MAX_BYTES');
   const value = raw ? Number(raw) : DEFAULT_ATTACHMENT_BYTES;
   return Number.isFinite(value) && value >= 1 ? Math.min(Math.floor(value), CEILING_ATTACHMENT_BYTES) : DEFAULT_ATTACHMENT_BYTES;
 }
@@ -686,8 +688,15 @@ export async function sendMail(
           throw new SendError('auth', 'this mailbox has no usable authorization to send with');
         }
       }
+      const options = smtpTransportOptions(account, accessToken, raw.length);
+      // Pinned like IMAP: resolve the submission server once and connect to
+      // that address, TLS by name (see host-pin.ts).
+      const pinned = options.host ? await pinHost(options.host) : null;
       transport = createTransport({
-        ...smtpTransportOptions(account, accessToken, raw.length), logger: watch.logger,
+        ...options,
+        host: pinned?.host ?? options.host,
+        ...(pinned?.servername ? { tls: { ...options.tls, servername: pinned.servername } } : {}),
+        logger: watch.logger,
       } as SMTPTransportOptions) as unknown as MailTransport;
     }
     const info = await transport.sendMail({ envelope, raw });

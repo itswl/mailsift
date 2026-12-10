@@ -128,7 +128,7 @@ async function attachment(params: URLSearchParams, env: Env): Promise<WebRespons
         : new McpToolError('MAILBOX_UNAVAILABLE', 'the message could not be read just now'));
   }
   try {
-    const found = await within(fetchAttachmentByMessageId(account, messageId, partId, hint), ATTACHMENT_TIMEOUT_MS);
+    const found = await within(fetchAttachmentByMessageId(account, messageId, partId, hint), ATTACHMENT_TIMEOUT_MS, 'attachment');
     if (timedOut(found)) {
       catalogue.audited('attachment', false, target);
       return failed(new McpToolError('MAILBOX_UNAVAILABLE', 'the mailbox did not return this attachment in time'));

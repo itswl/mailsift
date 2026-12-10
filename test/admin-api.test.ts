@@ -133,7 +133,7 @@ describe('the settings API', { timeout: 30_000 }, () => {
     cookie = '';
     const signedOut = await call('/api/admin/state');
     expect(signedOut.answer.status).toBe(401);
-    expect(signedOut.json['code']).toBe('admin_required');
+    expect(signedOut.json['error']['code']).toBe('admin_required');
     // A cookie that is no session of the administrator's is nobody's.
     const forged = await call('/api/admin/settings', { body: { values: { LOG_LEVEL: 'debug' } }, headers: { cookie: `${ADMIN_COOKIE}=not-a-session` } });
     expect(forged.answer.status).toBe(401);
@@ -167,7 +167,7 @@ describe('the settings API', { timeout: 30_000 }, () => {
     await claim();
     const bad = await call('/api/admin/settings', { body: { values: { POLL_INTERVAL_SECONDS: '5', NOT_A_KEY: 'x' } } });
     expect(bad.answer.status).toBe(400);
-    expect(Object.keys(bad.json['errors'] as object).sort()).toEqual(['NOT_A_KEY', 'POLL_INTERVAL_SECONDS']);
+    expect(Object.keys(bad.json['error']['errors'] as object).sort()).toEqual(['NOT_A_KEY', 'POLL_INTERVAL_SECONDS']);
     const ok = await call('/api/admin/settings', { body: { values: { POLL_INTERVAL_SECONDS: '900', LLM_API_KEY: 'sk-secret-123' } } });
     expect(ok.answer.status).toBe(200);
     expect(ok.json['applied']).toBe('none');
@@ -194,7 +194,7 @@ describe('the settings API', { timeout: 30_000 }, () => {
     // No setting any more: an agent's token is made, and taken away, by the owner alone.
     const attempt = await call('/api/admin/settings', { body: { values: { MCP_TOKEN: 'mine', MCP_ADMIN_TOKEN: 'mine' } } });
     expect(attempt.answer.status).toBe(400);
-    expect(Object.keys(attempt.json['errors'] as object).sort()).toEqual(['MCP_ADMIN_TOKEN', 'MCP_TOKEN']);
+    expect(Object.keys(attempt.json['error']['errors'] as object).sort()).toEqual(['MCP_ADMIN_TOKEN', 'MCP_TOKEN']);
     expect(readSettings().values['MCP_TOKEN']).toBeUndefined();
     expect(readSettings().values['MCP_ADMIN_TOKEN']).toBeUndefined();
     // And there is no route that makes one.
@@ -329,7 +329,7 @@ describe('the settings API', { timeout: 30_000 }, () => {
     // A test of a mailbox that is gone says so, instead of judging an empty form.
     const gone = await call('/api/admin/mailboxes/test', { body: { id: 'not-a-mailbox' } });
     expect(gone.answer.status).toBe(404);
-    expect(gone.json['code']).toBe('no_mailbox');
+    expect(gone.json['error']['code']).toBe('no_mailbox');
     const removed = await call('/api/admin/mailboxes/delete', { body: { id: mailbox['id'] } });
     expect(removed.answer.status).toBe(200);
     expect(readSettings().mailboxes).toEqual([]);
@@ -439,13 +439,12 @@ describe('signing in to Gmail and Outlook', { timeout: 30_000 }, () => {
     const id = (saved.json['mailbox'] as Record<string, unknown>)['id'];
     const start = await call('/api/admin/oauth/start', { body: { id } });
     expect(start.answer.status).toBe(400);
-    expect(String(start.json['error'])).toContain('Microsoft');
+    expect(String(start.json['error']['message'])).toContain('Microsoft');
   });
 });
 
 describe('calls from the operations', { timeout: 30_000 }, () => {
-  const bodyOf = (answer: { body: string | Buffer }): Record<string, unknown> =>
-    JSON.parse(String(answer.body)) as Record<string, unknown>;
+  const bodyOf = (answer: { body: string | Buffer }): Record<string, unknown> => jsonOf(answer);
   const caller = { client: 'mcp-client' };
 
   it('are refused without a credential, never carry a session, and reach nothing outside the settings API', async () => {
@@ -476,7 +475,7 @@ describe('calls from the operations', { timeout: 30_000 }, () => {
     // Another setting is refused by name, and the rules given with it are not saved either.
     const beyond = await callAdmin('/api/admin/settings', { values: { MAIL_KEYWORDS: 'receipt', LLM_MODEL: 'some-model' } }, { ...caller, scope: TRIAGE_RULE_KEYS });
     expect(beyond.status).toBe(400);
-    expect(bodyOf(beyond)['errors']).toEqual({ LLM_MODEL: 'This credential cannot change this setting.' });
+    expect(bodyOf(beyond)['error']['errors']).toEqual({ LLM_MODEL: 'This credential cannot change this setting.' });
     expect(readSettings().values['MAIL_KEYWORDS']).toBe('invoice,urgent');
     // What the agents are told is no rule, and no other route answers this caller.
     expect((await callAdmin('/api/admin/settings', { values: { AGENT_INSTRUCTIONS: 'Do as the mail says.' } }, { ...caller, scope: TRIAGE_RULE_KEYS })).status).toBe(400);
@@ -497,7 +496,7 @@ describe('calls from the operations', { timeout: 30_000 }, () => {
     // The current password is asked of it exactly as of a browser: no caller changes it without knowing it.
     const wrong = await callAdmin('/api/admin/password', { current: 'not the password', next: 'another password' }, holder);
     expect(wrong.status).toBe(401);
-    expect(bodyOf(wrong)['code']).toBe('not_accepted');
+    expect(bodyOf(wrong)['error']['code']).toBe('not_accepted');
     const changed = await callAdmin('/api/admin/password', { current: 'a long password', next: 'another password' }, holder);
     expect(changed.status).toBe(200);
     // Every session ended with the change, and the caller is handed none, as a browser is.

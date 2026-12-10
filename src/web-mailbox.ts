@@ -122,7 +122,7 @@ function accountNamed(address: string): Account | undefined {
   return configuredAccounts().find((candidate) => candidate.username === address);
 }
 
-const unconfigured = (): WebResponse => json(409, { error: 'this mailbox is not configured', code: 'unconfigured' });
+const unconfigured = (): WebResponse => json(409, { ok: false, error: { code: 'unconfigured', message: 'this mailbox is not configured' } });
 
 /**
  * Whether a folder path of a mailbox is its bin or its spam folder, or a
@@ -136,7 +136,7 @@ export async function binsOrSpams(address: string, destination: string, backend:
   if (!account) return false;
   try {
     // What each folder is for is all that is asked: not how many messages each holds.
-    const folders = await within(backend.folders(account, { counts: false }), BROWSE_TIMEOUT_MS);
+    const folders = await within(backend.folders(account, { counts: false }), BROWSE_TIMEOUT_MS, 'folders');
     if (timedOut(folders)) return true;
     const path = destination.trim().toLowerCase();
     return folders.some((folder) => {
@@ -157,10 +157,10 @@ function limitOf(value: unknown): number | undefined {
 /** A failure of a live listing in the words the page has for it. */
 function listingFailure(error: unknown, what: string): WebResponse {
   if (error instanceof LiveMailError && error.code === 'folder') {
-    return json(404, { error: 'there is no such folder in this mailbox', code: 'noFolder' });
+    return json(404, { ok: false, error: { code: 'noFolder', message: 'there is no such folder in this mailbox' } });
   }
   if (error instanceof LiveMailError) {
-    return json(409, { error: 'the folder changed since it was listed; list it again from the top', code: 'liveCursor' });
+    return json(409, { ok: false, error: { code: 'liveCursor', message: 'the folder changed since it was listed; list it again from the top' } });
   }
   return mailboxFailure(error, 'liveFailed', what);
 }
@@ -170,9 +170,9 @@ export async function folderList(asked: { account: string }, store: StateStore, 
   const account = accountNamed(asked.account);
   if (!account) return unconfigured();
   try {
-    const folders = await within(ctx.backend.folders(account), BROWSE_TIMEOUT_MS);
+    const folders = await within(ctx.backend.folders(account), BROWSE_TIMEOUT_MS, 'folders');
     // Said as what was slow: the folders, not a message (the page words each code).
-    if (timedOut(folders)) return json(504, { error: 'the mailbox did not list its folders in time', code: 'foldersTimeout' });
+    if (timedOut(folders)) return json(504, { ok: false, error: { code: 'foldersTimeout', message: 'the mailbox did not list its folders in time' } });
     if (ctx.origin !== 'mcp') store.recordMcpAudit('web:folders', ctx.client, true, account.username);
     return json(200, { account: account.username, name: account.name, folders });
   } catch (error) {
@@ -187,14 +187,14 @@ export async function folderPage(
 ): Promise<WebResponse> {
   const account = accountNamed(asked.account);
   if (!account) return unconfigured();
-  if (!asked.folder) return json(400, { error: 'folder is required', code: 'badRequest' });
+  if (!asked.folder) return json(400, { ok: false, error: { code: 'badRequest', message: 'folder is required' } });
   useHandleKey(store);
   const limit = limitOf(asked.limit);
   try {
     const page = await within(ctx.backend.browse(account, asked.folder, {
       ...(asked.before ? { before: asked.before } : {}), ...(limit ? { limit } : {}), firstOf: firstOfFor(store, account.username),
-    }), BROWSE_TIMEOUT_MS);
-    if (timedOut(page)) return json(504, { error: 'the mailbox did not list this folder in time', code: 'folderTimeout' });
+    }), BROWSE_TIMEOUT_MS, 'browse_folder');
+    if (timedOut(page)) return json(504, { ok: false, error: { code: 'folderTimeout', message: 'the mailbox did not list this folder in time' } });
     if (ctx.origin !== 'mcp') store.recordMcpAudit('web:folder', ctx.client, true, `${account.username}|${asked.folder}`.slice(0, 500));
     return json(200, {
       account: account.username, folder: page.folder, total: page.total, next: page.next,
@@ -224,9 +224,9 @@ export async function mailboxSearch(
   const account = accountNamed(asked.account);
   if (!account) return unconfigured();
   const query = asked.q.trim();
-  if (!query) return json(400, { error: 'q is required', code: 'badRequest' });
+  if (!query) return json(400, { ok: false, error: { code: 'badRequest', message: 'q is required' } });
   useHandleKey(store);
-  if (query.length > QUERY_MAX_CHARS) return json(400, { error: `a search is at most ${QUERY_MAX_CHARS} characters`, code: 'badRequest' });
+  if (query.length > QUERY_MAX_CHARS) return json(400, { ok: false, error: { code: 'badRequest', message: `a search is at most ${QUERY_MAX_CHARS} characters` } });
   const limit = limitOf(asked.limit);
   const controller = new AbortController();
   // The browser gave up on the request: the search stops, and its connection with it.
@@ -255,11 +255,11 @@ export async function mailboxSearch(
       query, signal: controller.signal, firstOf: firstOfFor(store, account.username),
       ...(asked.folder ? { folder: asked.folder } : {}), ...(asked.before ? { before: asked.before } : {}), ...(limit ? { limit } : {}),
       ...(withoutCodes ? { subjectsOnly: true } : {}),
-    }), SEARCH_TIMEOUT_MS);
+    }), SEARCH_TIMEOUT_MS, 'search');
     if (timedOut(page)) {
       controller.abort();
       audit(false);
-      return json(504, { error: 'the mailbox did not answer the search in time', code: 'searchTimeout' });
+      return json(504, { ok: false, error: { code: 'searchTimeout', message: 'the mailbox did not answer the search in time' } });
     }
     audit(true);
     const items = withoutCodes ? page.items.filter((item) => !subjectCarriesSecret(item.subject)) : page.items;
@@ -270,10 +270,10 @@ export async function mailboxSearch(
       items: withStored(items, store, ctx, account.username, page.firstUids),
     });
   } catch (error) {
-    if (error instanceof SearchCancelled) return json(409, { error: 'a newer search took the place of this one', code: 'superseded' });
+    if (error instanceof SearchCancelled) return json(409, { ok: false, error: { code: 'superseded', message: 'a newer search took the place of this one' } });
     audit(false);
     // Reached, and slow: not a provider that is down, and said with the way to make it quicker.
-    if (error instanceof SearchTimedOut) return json(504, { error: 'the mailbox did not answer the search in time', code: 'searchTimeout' });
+    if (error instanceof SearchTimedOut) return json(504, { ok: false, error: { code: 'searchTimeout', message: 'the mailbox did not answer the search in time' } });
     return listingFailure(error, 'the search failed');
   } finally {
     if (slot && searches.get(slot) === controller) searches.delete(slot);
@@ -330,8 +330,14 @@ const bulkWait = (count: number): number => bulkWaitFor ?? 30_000 + count * 1_50
 /** A refusal of one message's name, as its result. */
 function refusedResult(key: string, answer: WebResponse): BulkResult {
   let said: Record<string, unknown> = {};
-  try { said = JSON.parse(String(answer.body)) as Record<string, unknown>; } catch { /* not JSON */ }
-  return { key, status: 'failed', code: String(said['code'] ?? 'failed'), error: String(said['error'] ?? 'refused') };
+  if (answer.value && typeof answer.value === 'object') said = answer.value as Record<string, unknown>;
+  else { try { said = JSON.parse(String(answer.body)) as Record<string, unknown>; } catch { /* not JSON */ } }
+  const errObj = said['error'] && typeof said['error'] === 'object' ? said['error'] as Record<string, unknown> : {};
+  return {
+    key, status: 'failed',
+    code: String(errObj['code'] ?? said['code'] ?? 'failed'),
+    error: String(errObj['message'] ?? (typeof said['error'] === 'string' ? said['error'] : 'refused')),
+  };
 }
 
 /** A mailbox's refusal of one message of a batch: skipped when the action does not apply to it, failed otherwise. */
@@ -362,26 +368,26 @@ export async function bulkAct(
   body: Record<string, unknown> | undefined, store: StateStore, ctx: ActionContext, life: Life,
 ): Promise<WebResponse> {
   const action = text(body?.['action'], 40);
-  if (!BULK_ACTIONS.has(action)) return json(400, { error: 'a supported action is required', code: 'badRequest' });
+  if (!BULK_ACTIONS.has(action)) return json(400, { ok: false, error: { code: 'badRequest', message: 'a supported action is required' } });
   const queue = QUEUE_ACTIONS.has(action);
   if (queue ? !ctx.mayMark : ctx.session !== 'write') return readOnly();
   const given = body?.['items'];
-  if (!Array.isArray(given) || !given.length) return json(400, { error: 'items are required', code: 'badRequest' });
+  if (!Array.isArray(given) || !given.length) return json(400, { ok: false, error: { code: 'badRequest', message: 'items are required' } });
   if (given.length > BULK_MAX) {
-    return json(400, { error: `at most ${BULK_MAX} messages at once`, code: 'bulk_too_many', max: BULK_MAX });
+    return json(400, { ok: false, error: { code: 'bulk_too_many', message: `at most ${BULK_MAX} messages at once`, max: BULK_MAX } });
   }
   const keys = [...new Set(given.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 5000)).filter(Boolean))];
-  if (!keys.length) return json(400, { error: 'items are required', code: 'badRequest' });
+  if (!keys.length) return json(400, { ok: false, error: { code: 'badRequest', message: 'items are required' } });
   const destination = action === 'move' ? text(body?.['destination'], 500) : '';
-  if (action === 'move' && !destination) return json(400, { error: 'a move needs a destination folder', code: 'badRequest' });
+  if (action === 'move' && !destination) return json(400, { ok: false, error: { code: 'badRequest', message: 'a move needs a destination folder' } });
   let until: string | null | undefined;
   if (action === 'snooze') {
-    if (!body || !('until' in body)) return json(400, { error: 'until is required', code: 'badRequest' });
+    if (!body || !('until' in body)) return json(400, { ok: false, error: { code: 'badRequest', message: 'until is required' } });
     const asked = body['until'];
     if (asked === 'now' || asked === null) until = asked;
     else {
       const parsed = snoozeTime(asked);
-      if ('refused' in parsed) return json(400, { error: parsed.refused, code: parsed.code });
+      if ('refused' in parsed) return json(400, { ok: false, error: { code: parsed.code, message: parsed.refused } });
       until = parsed.at;
     }
   }
@@ -391,9 +397,9 @@ export async function bulkAct(
     for (const [known, job] of bulkJobs) if (Date.now() - job.at > BULK_MEMORY_MS || bulkJobs.size > 200) bulkJobs.delete(known);
     const earlier = bulkJobs.get(id);
     if (earlier) {
-      const answer = await within(earlier.outcome, bulkWait(keys.length));
+      const answer = await within(earlier.outcome, bulkWait(keys.length), 'bulk');
       if (!timedOut(answer)) return { ...answer };
-      return json(504, { error: 'the same batch is still under way', code: 'actionTimeout' });
+      return json(504, { ok: false, error: { code: 'actionTimeout', message: 'the same batch is still under way' } });
     }
   }
 
@@ -429,7 +435,7 @@ export async function bulkAct(
   const done = await within(work.catch((error: unknown) => {
     log.warn(`A batch failed: ${String(error).slice(0, 160)}`);
     return answer();
-  }), bulkWait(keys.length));
+  }), bulkWait(keys.length), 'bulk');
   // What is not known yet is said as that; it is recorded when the mailbox answers.
   return timedOut(done) ? answer() : done;
 }

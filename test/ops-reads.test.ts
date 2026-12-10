@@ -329,7 +329,7 @@ describe('a check of the mailboxes asked for by hand', () => {
     // A check reads mail and changes nothing: any caller that reads may ask for one, and none is in the ledger.
     expect(await asAgent(store, { name: 'clicker-ok', grants: {} }, 'refresh', {}, { onRefresh })).toMatchObject({ fresh: 2 });
     expect(store.listMcpAudit(10)).toContainEqual(expect.objectContaining({ action: 'refresh', client: 'agent:clicker-ok', success: true }));
-    expect(store.sql.prepare('SELECT COUNT(*) AS n FROM ledger').get()).toEqual({ n: 0 });
+    expect(store.testSql.prepare('SELECT COUNT(*) AS n FROM ledger').get()).toEqual({ n: 0 });
   });
 
   it('does not let one caller hammer the mailboxes, and leaves another its own budget', async () => {

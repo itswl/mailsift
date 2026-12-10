@@ -8,20 +8,20 @@
  * agent by moving a grant down a rung or taking its token away, and an agent
  * that could undo that would not have been corrected.
  */
-import { z } from 'zod';
-import { McpToolError } from '../mcp-errors.js';
-import { GRANTS, MODES, ROLE_NAMES, ROLES, everyGrant, type Grant, type Mode } from '../agents/grants.js';
-import { record, tally } from '../agents/ledger.js';
-import { pendingCount } from '../agents/proposals.js';
-import { actorOfAgent, SERVICE_ACTOR } from '../agents/principal.js';
-import {
+import {  z  } from 'zod';
+import {  McpToolError  } from '../mcp-errors.js';
+import {  GRANTS, MODES, ROLE_NAMES, ROLES, everyGrant, type Grant, type Mode  } from '../agents/grants.js';
+import {  record, tally  } from '../agents/ledger.js';
+import {  pendingCount  } from '../agents/proposals.js';
+import {  actorOfAgent, SERVICE_ACTOR  } from '../agents/principal.js';
+import { 
   AgentError, forgetAgent, getAgent, listAgents, makeAgent, revokeAgent, setGrants, updateAgent, type Agent,
-} from '../agents/registry.js';
-import { requestWake, sendWakes } from '../agents/wake.js';
-import { holdSeconds, listeningAgents, takenMinutes } from '../agents/work.js';
-import type { MailRow } from '../services/state.js';
-import type { Builder } from './catalogue.js';
-import { ownerInstructions } from './work.js';
+ } from '../agents/registry.js';
+import {  requestWake, sendWakes  } from '../agents/wake.js';
+import {  holdSeconds, listeningAgents, takenMinutes  } from '../agents/work.js';
+import type {  MailRow  } from '../services/state.js';
+import type {  Builder  } from './catalogue.js';
+import {  ownerInstructions  } from './work.js';
 
 const NAME = z.string().min(1).max(32);
 

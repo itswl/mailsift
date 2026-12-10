@@ -28,7 +28,7 @@ import { insecureChannelResponse, requestChannel } from './web-access.js';
 import { requestTimeoutMs, webPushEnabled, type WebBackend } from './web-actions.js';
 import { bearerToken } from './web-http.js';
 import { warmSession } from './imap/connection.js';
-import { intEnv } from './env.js';
+import { envRaw, envTextOpt, intEnv } from './env.js';
 import { allowHealthRequest, clientAddress, clientFingerprint, healthReport, overBudget } from './http-support.js';
 export {
   allowMcpRequest, allowWebRequest, clientAddress, forgetBudgets, healthReport, overBudget,
@@ -98,7 +98,7 @@ export interface ListenOptions {
  */
 function carryOverTokens(): void {
   const tokens = {
-    read: process.env.MCP_TOKEN, write: process.env.MCP_WRITE_TOKEN, admin: process.env.MCP_ADMIN_TOKEN,
+    read: envTextOpt('MCP_TOKEN'), write: envTextOpt('MCP_WRITE_TOKEN'), admin: envTextOpt('MCP_ADMIN_TOKEN'),
   };
   if (!tokens.read?.trim() && !tokens.write?.trim() && !tokens.admin?.trim()) return;
   const store = new StateStore();
@@ -121,7 +121,7 @@ function carryOverTokens(): void {
  */
 export async function startHttp(options: ListenOptions = {}): Promise<Server> {
   const port = options.port ?? intEnv('MCP_PORT', 8410, 0, 65_535);
-  const host = options.host ?? process.env.MCP_BIND ?? '127.0.0.1';
+  const host = options.host ?? envRaw('MCP_BIND', '127.0.0.1');
   const site: SiteOptions = {
     owner: options.adminAuth ? 'password' : 'open',
     setupMode: options.setupMode,

@@ -11,7 +11,7 @@ import type { TriageResult } from './triage.js';
 import type { Sink } from './sink.js';
 import { StateStore } from './state.js';
 import { getLogger } from '../logger.js';
-import { intEnv } from '../env.js';
+import { intEnv, envRaw, envTextOpt } from '../env.js';
 
 const log = getLogger('health');
 
@@ -294,8 +294,8 @@ export async function recordLlmFailure(state: StateStore, sink: Sink, error: unk
   const body = [
     `**LLM unavailable; triage downgraded to keyword fallback** (${failures} consecutive failures)`,
     '',
-    `**Model**: ${process.env.LLM_MODEL ?? '(not set)'}`,
-    `**Endpoint**: ${process.env.LLM_BASE_URL?.trim() || '(the default, DeepSeek)'}`,
+    `**Model**: ${envRaw('LLM_MODEL', '(not set)')}`,
+    `**Endpoint**: ${envTextOpt('LLM_BASE_URL') || '(the default, DeepSeek)'}`,
     `**Error**: ${String(error).slice(0, 300)}`,
     '',
     '---',
@@ -307,7 +307,7 @@ export async function recordLlmFailure(state: StateStore, sink: Sink, error: unk
 
   const sent = await deliver(sink,
     healthMessage('⚠️ LLM unavailable: triage downgraded', body, 'llm', hourStamp()),
-    critical(`${process.env.LLM_MODEL ?? 'LLM'} failed ${failures} consecutive times; triage uses keyword fallback`),
+    critical(`${envRaw('LLM_MODEL', 'LLM')} failed ${failures} consecutive times; triage uses keyword fallback`),
   );
   if (sent) state.setMeta(LLM_ALERTED_AT_KEY, new Date().toISOString());
   log.error(`LLM outage alert sent=${sent}: ${error}`);
@@ -367,7 +367,7 @@ export async function recordDeciderFailure(state: StateStore, sink: Sink, error:
   const body = [
     `**Two-stage triage is off** since ${since} (${failures} consecutive failures)`,
     '',
-    `**Decision model**: ${process.env.DECIDER_MODEL ?? 'clef-flash'}`,
+    `**Decision model**: ${envRaw('DECIDER_MODEL', 'clef-flash')}`,
     `**Error**: ${String(error).slice(0, 300)}`,
     '',
     '---',
@@ -377,7 +377,7 @@ export async function recordDeciderFailure(state: StateStore, sink: Sink, error:
 
   const sent = await deliver(sink,
     healthMessage('⚠️ Two-stage triage off: the decision model is failing', body, 'decider', hourStamp()),
-    warning(`${process.env.DECIDER_MODEL ?? 'Decision model'} failed ${failures} consecutive times; triage runs in one stage`),
+    warning(`${envRaw('DECIDER_MODEL', 'Decision model')} failed ${failures} consecutive times; triage runs in one stage`),
   );
   if (sent) state.setMeta(DECIDER_ALERTED_AT_KEY, new Date().toISOString());
   log.error(`Decider outage alert sent=${sent}: ${error}`);

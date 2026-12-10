@@ -8,6 +8,7 @@
  * Initial authorization is handled by the server settings page.
  */
 import { readFileSync, statSync } from 'node:fs';
+import { envText, envTextOpt } from '../env.js';
 import { chmod, mkdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -81,7 +82,7 @@ function parseTokenStore(value: unknown): Record<string, TokenRecord> {
  * TOKEN_STORE_PATH names a JSON file (tests and one-off tools use that).
  */
 export function tokenStorePath(): string | undefined {
-  return process.env.TOKEN_STORE_PATH?.trim() || undefined;
+  return envTextOpt('TOKEN_STORE_PATH');
 }
 
 /** The records in the settings database, read synchronously; an unreadable store holds none. */
@@ -231,7 +232,7 @@ export class TokenStore {
   }
 
   async save(username: string, record: TokenRecord): Promise<void> {
-    const queueKey = this.path ?? `sqlite:${process.env.STATE_DB_PATH?.trim() || 'data/mailsift.db'}`;
+    const queueKey = this.path ?? `sqlite:${envText('STATE_DB_PATH', 'data/mailsift.db')}`;
     const previous = TokenStore.saveQueues.get(queueKey) ?? Promise.resolve();
     const current: Promise<void> = previous.catch(() => undefined).then(async () => {
       if (!this.path) {

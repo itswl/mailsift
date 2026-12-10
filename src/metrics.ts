@@ -3,17 +3,17 @@ import {
   metrics as otelMetrics, type Counter, type Histogram, type Meter, type ObservableGauge,
 } from '@opentelemetry/api';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
+import { envTextOpt, intEnv } from './env.js';
 import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 
 function enabled(): boolean {
-  const configured = process.env.OTEL_METRICS_EXPORTER?.trim().toLowerCase();
+  const configured = envTextOpt('OTEL_METRICS_EXPORTER')?.toLowerCase();
   if (configured === 'none') return false;
-  return Boolean(configured || process.env.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT);
+  return Boolean(configured || envTextOpt('OTEL_EXPORTER_OTLP_ENDPOINT') || envTextOpt('OTEL_EXPORTER_OTLP_METRICS_ENDPOINT'));
 }
 
 function positiveEnv(name: string, fallback: number): number {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
+  return intEnv(name, fallback, 1);
 }
 
 class Metrics {
@@ -29,10 +29,9 @@ class Metrics {
       this.meter = otelMetrics.getMeter('mailsift');
       return;
     }
-    const endpoint = process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT ??
-      (process.env.OTEL_EXPORTER_OTLP_ENDPOINT
-        ? `${process.env.OTEL_EXPORTER_OTLP_ENDPOINT.replace(/\/$/, '')}/v1/metrics`
-        : undefined);
+    const otlpEndpoint = envTextOpt('OTEL_EXPORTER_OTLP_ENDPOINT');
+    const endpoint = envTextOpt('OTEL_EXPORTER_OTLP_METRICS_ENDPOINT') ??
+      (otlpEndpoint ? `${otlpEndpoint.replace(/\/$/, '')}/v1/metrics` : undefined);
     const exporter = new OTLPMetricExporter(endpoint ? { url: endpoint } : undefined);
     const reader = new PeriodicExportingMetricReader({
       exporter,

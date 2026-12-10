@@ -5,6 +5,7 @@
  * instead of a subject. Subjects often omit the useful context.
  */
 import { sensitiveKindOf, type MailMessage } from '../imap/message.js';
+import { envFlag, envTextOpt } from '../env.js';
 import { headline, sensitiveWords, type TriageResult } from './triage.js';
 import type { Sink } from './sink.js';
 import type { StateStore } from './state.js';
@@ -78,7 +79,7 @@ const DEFAULT_DIGEST_HOUR = 9;
  * not use.
  */
 export function digestHour(): { hour: number; invalid?: string } {
-  const raw = process.env.DIGEST_HOUR?.trim();
+  const raw = envTextOpt('DIGEST_HOUR');
   if (!raw) return { hour: DEFAULT_DIGEST_HOUR };
   const value = Number(raw);
   return Number.isInteger(value) && value >= 0 && value <= 23
@@ -87,7 +88,7 @@ export function digestHour(): { hour: number; invalid?: string } {
 }
 
 function digestEnabled(): boolean {
-  return (process.env.DIGEST_ENABLED ?? 'true').toLowerCase() !== 'false';
+  return envFlag('DIGEST_ENABLED', true);
 }
 
 const MAX_SPAM_LINES = 15;

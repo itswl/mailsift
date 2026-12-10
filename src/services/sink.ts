@@ -8,6 +8,7 @@ import {
   snippet, subjectWithoutSecrets, type MailMessage,
 } from '../imap/message.js';
 import { buildCard, FeishuSink, sign, type PushOutcome, type Sink } from './feishu.js';
+import { envIsTrue, envTextOpt } from '../env.js';
 import { IMPORTANCE_RANK, type Importance } from '../config.js';
 import { effectiveRank, hidesContent, sensitiveWords, type TriageResult } from './triage.js';
 import { buildMailSignalEvent } from './signal.js';
@@ -40,22 +41,22 @@ const MAX_DIGEST_BODY = 8000;
  * not silently change shape on upgrade.
  */
 export function webhookEndpoint(): string {
-  const direct = process.env.WEBHOOK_URL?.trim();
+  const direct = envTextOpt('WEBHOOK_URL');
   if (direct) return direct.replace(/\/$/, '');
-  const legacy = process.env.WEBHOOKWISE_URL?.trim();
+  const legacy = envTextOpt('WEBHOOKWISE_URL');
   if (!legacy) return '';
-  const source = process.env.WEBHOOKWISE_SOURCE?.trim() || 'mailsift';
+  const source = envTextOpt('WEBHOOKWISE_SOURCE') || 'mailsift';
   return `${legacy.replace(/\/$/, '')}/api/v1/webhook/${source}`;
 }
 
 /** The token header, under either the current or the legacy name. */
 export function webhookToken(): string {
-  return process.env.WEBHOOK_TOKEN?.trim() || process.env.WEBHOOKWISE_TOKEN?.trim() || '';
+  return envTextOpt('WEBHOOK_TOKEN') || envTextOpt('WEBHOOKWISE_TOKEN') || '';
 }
 
 /** True when the deployment still uses the superseded variable names. */
 export function usesLegacyWebhookNames(): boolean {
-  return !process.env.WEBHOOK_URL?.trim() && Boolean(process.env.WEBHOOKWISE_URL?.trim());
+  return !envTextOpt('WEBHOOK_URL') && Boolean(envTextOpt('WEBHOOKWISE_URL'));
 }
 
 /**
@@ -119,7 +120,7 @@ export class WebhookSink implements Sink {
 
   /** The webhook may be stricter than the global threshold; digests are exempt. */
   private get threshold(): number {
-    const level = (process.env.WEBHOOK_MIN_IMPORTANCE || process.env.PUSH_MIN_IMPORTANCE || 'warning') as Importance;
+    const level = (envTextOpt('WEBHOOK_MIN_IMPORTANCE') || envTextOpt('PUSH_MIN_IMPORTANCE') || 'warning') as Importance;
     return IMPORTANCE_RANK[level] ?? 1;
   }
 
@@ -129,7 +130,7 @@ export class WebhookSink implements Sink {
     // cannot make the two disagree about one message.
     if (!isDigest && effectiveRank(message, result) < this.threshold) return 'declined';
 
-    if ((process.env.DRY_RUN ?? '').toLowerCase() === 'true') {
+    if (envIsTrue('DRY_RUN')) {
       log.info(`[dry-run] Would send to generic webhook | ${result.importance} | ${subjectForLog(message.subject)}`);
       return 'delivered';
     }
@@ -189,7 +190,7 @@ export class CompositeSink implements Sink {
 
 export function buildSink(): Sink {
   const sinks: Sink[] = [];
-  if (process.env.FEISHU_WEBHOOK_URL?.trim()) sinks.push(new FeishuSink());
+  if (envTextOpt('FEISHU_WEBHOOK_URL')) sinks.push(new FeishuSink());
   if (webhookEndpoint()) sinks.push(new WebhookSink());
   return sinks.length === 1 ? sinks[0]! : new CompositeSink(sinks);
 }

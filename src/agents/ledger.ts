@@ -13,6 +13,10 @@
  * - `asked`: the agent may not do it alone; it waits as a proposal.
  * - `refused`: the agent is not granted it.
  * - `failed`: it was tried and did not work.
+ * - `intent`: the gate's proof, written before a write runs, that the call
+ *   was recordable. If this row cannot be written, the write does not run
+ *   (fail-closed); the outcome row follows it. Intent rows are internal —
+ *   activity and story views filter them out.
  *
  * A row names the message it is about by its key, and carries a few plain
  * fields of what was done (`detail`): which action, to which folder, until
@@ -36,7 +40,7 @@ import { getLogger } from '../logger.js';
 
 const log = getLogger('ledger');
 
-export type Outcome = 'done' | 'asked' | 'refused' | 'failed';
+export type Outcome = 'done' | 'asked' | 'refused' | 'failed' | 'intent';
 
 export interface LedgerInput {
   actor: string;
@@ -101,18 +105,9 @@ export function record(store: StateStore, entry: LedgerInput): number | undefine
     // two writers in this process (and, via BEGIN IMMEDIATE, across them)
     // cannot both seal onto the same predecessor and fork the chain.
     const id = store.transaction(() => {
-      const last = store.sql.prepare('SELECT hash FROM ledger WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1').get() as
-        | Record<string, unknown> | undefined;
-      const prev = typeof last?.['hash'] === 'string' ? last['hash'] : null;
+      const prev = store.agents.ledgerLastSeal();
       const hash = ledgerHash(prev, fields);
-      const result = store.sql.prepare(
-        `INSERT INTO ledger (at, actor, op, outcome, dedup_key, account, target, detail, reason, proposal_id, via, prev_hash, hash)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        fields.at, fields.actor, fields.op, fields.outcome, fields.key, fields.account, fields.target,
-        fields.detail, fields.reason, fields.proposalId, fields.via, prev, hash,
-      );
-      return Number(result.lastInsertRowid);
+      return store.agents.insertLedgerRow({ ...fields, prevHash: prev, hash });
     });
     store.touch();
     return id;
@@ -129,10 +124,7 @@ export function record(store: StateStore, entry: LedgerInput): number | undefine
  * does not verify: rewritten, or with a predecessor rewritten or removed.
  */
 export function ledgerChainStatus(store: StateStore): { ok: boolean; rows: number; sealed: number; brokenId?: number } {
-  const rows = store.sql.prepare(
-    `SELECT id, at, actor, op, outcome, dedup_key, account, target, detail, reason, proposal_id, via, prev_hash, hash
-     FROM ledger ORDER BY id ASC`,
-  ).all() as Array<Record<string, unknown>>;
+  const rows = store.agents.ledgerAllRows();
   let expected: string | null = store.getMeta(LEDGER_ANCHOR_KEY) ?? null;
   let sealed = 0;
   for (const raw of rows) {
@@ -191,10 +183,6 @@ function toEntry(raw: Record<string, unknown>): LedgerEntry {
   return entry;
 }
 
-const JOINED =
-  `l.id, l.at, l.actor, l.op, l.outcome, l.dedup_key, l.account, l.target, l.detail, l.reason, l.proposal_id, l.via,
-   (s.dedup_key IS NOT NULL) AS m_known, s.subject AS m_subject, s.sender AS m_sender, s.sender_name AS m_sender_name,
-   s.importance AS m_importance`;
 
 export interface ActivityQuery {
   /** Rows before this id, for the next page. */
@@ -209,45 +197,24 @@ export interface ActivityQuery {
 
 /** What was done, newest first. */
 export function activity(store: StateStore, query: ActivityQuery = {}): LedgerEntry[] {
-  const where: string[] = [];
-  const params: Array<string | number> = [];
-  if (query.before !== undefined) { where.push('l.id < ?'); params.push(query.before); }
-  if (query.actor === 'agents') where.push(`l.actor LIKE 'agent:%'`);
-  else if (query.actor) { where.push('l.actor = ?'); params.push(query.actor); }
-  if (query.key) { where.push('l.dedup_key = ?'); params.push(query.key); }
-  if (query.outcome) { where.push('l.outcome = ?'); params.push(query.outcome); }
   const limit = Math.max(1, Math.min(Math.floor(query.limit ?? 50), 200));
-  return (
-    store.sql.prepare(
-      `SELECT ${JOINED} FROM ledger l LEFT JOIN seen s ON s.dedup_key = l.dedup_key
-       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY l.id DESC LIMIT ?`,
-    ).all(...params, limit) as Array<Record<string, unknown>>
+  return store.agents.ledgerActivityRows(
+    { before: query.before, actor: query.actor, key: query.key, outcome: query.outcome }, limit,
   ).map(toEntry);
 }
 
 /** What happened to one message, oldest first: the story under it in the reader. */
 export function storyOf(store: StateStore, key: string, limit = 60): LedgerEntry[] {
-  return (
-    store.sql.prepare(
-      `SELECT ${JOINED} FROM ledger l LEFT JOIN seen s ON s.dedup_key = l.dedup_key
-       WHERE l.dedup_key = ? ORDER BY l.id ASC LIMIT ?`,
-    ).all(key, Math.max(1, Math.min(limit, 200))) as Array<Record<string, unknown>>
-  ).map(toEntry);
+  return store.agents.ledgerStoryRows(key, Math.max(1, Math.min(limit, 200))).map(toEntry);
 }
 
 /** What one actor did since a time, by outcome: the line beside an agent in the page. */
-export function tally(store: StateStore, actor: string, since: string): Record<Outcome, number> & { handed: number } {
+export function tally(store: StateStore, actor: string, since: string): Record<Exclude<Outcome, 'intent'>, number> & { handed: number } {
   const out = { done: 0, asked: 0, refused: 0, failed: 0, handed: 0 };
-  const rows = store.sql.prepare(
-    'SELECT outcome, COUNT(*) AS n FROM ledger WHERE actor = ? AND at >= ? GROUP BY outcome',
-  ).all(actor, since) as Array<Record<string, unknown>>;
-  for (const row of rows) {
-    const outcome = String(row['outcome']) as Outcome;
-    if (outcome in out) out[outcome] = Number(row['n']);
+  const { counts, handed } = store.agents.ledgerTally(actor, since);
+  for (const [outcome, n] of Object.entries(counts)) {
+    if (outcome in out) out[outcome as Exclude<Outcome, 'intent'>] = n;
   }
-  const handed = store.sql.prepare(
-    `SELECT COUNT(*) AS n FROM ledger WHERE actor = ? AND at >= ? AND op = 'hand_to_owner' AND outcome = 'done'`,
-  ).get(actor, since) as Record<string, unknown> | undefined;
-  out.handed = Number(handed?.['n'] ?? 0);
+  out.handed = handed;
   return out;
 }

@@ -7,6 +7,7 @@
  * changes something makes first: who is asking, and from where.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { envRaw } from './env.js';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import { metrics } from './metrics.js';
@@ -108,7 +109,7 @@ export function credentialMark(token: string): string {
  * in Host, so answering only to loopback names shuts it out. A proxy on the
  * same machine that forwards its public name is listed in MCP_ALLOWED_HOSTS.
  */
-export function localHost(header: string | undefined, allowed = process.env.MCP_ALLOWED_HOSTS ?? ''): boolean {
+export function localHost(header: string | undefined, allowed = envRaw('MCP_ALLOWED_HOSTS', '')): boolean {
   // HTTP/1.1 requires Host and every browser sends it; without one this is not a browser.
   if (!header) return true;
   const raw = header.trim().toLowerCase();
@@ -267,14 +268,15 @@ export type TimedOut = typeof TIMED_OUT;
 export const timedOut = (value: unknown): value is TimedOut => value === TIMED_OUT;
 
 /** Settle with the work or with a marker, whichever comes first; the work is not cancelled. */
-export function within<T>(work: Promise<T>, ms: number): Promise<T | TimedOut> {
+export function within<T>(work: Promise<T>, ms: number, op = 'unknown'): Promise<T | TimedOut> {
   // Counted when the timeout wins: the work still runs to its end behind the
-  // answer (it is not cancelled), and how often that happens is exactly what
-  // an operator needs to know before raising budgets.
+  // answer (it is not cancelled), and how often that happens — per operation,
+  // named by the caller — is exactly what an operator needs to know before
+  // raising budgets.
   return Promise.race([
     work,
     new Promise<TimedOut>((resolve) => setTimeout(() => {
-      metrics.addCounter('mailsift.within.timeouts');
+      metrics.addCounter('mailsift.within.timeouts', 1, { op });
       resolve(TIMED_OUT);
     }, ms).unref()),
   ]);

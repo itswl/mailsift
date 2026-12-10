@@ -17,7 +17,7 @@ import { composing, startCompose } from './lib/compose.ts';
 import { count, lang, setLang, t } from './lib/i18n.ts';
 import type { Key } from './lib/strings.ts';
 import {
-  boot, clearPrivateCache, closeLive, closeMessage, go, hashOf, look, newerBuild, offline, openLive, overview, overviewAt, refreshOverview, route, sayFailed, session,
+  boot, clearPrivateCache, closeLive, closeMessage, go, hashOf, look, newerBuild, offline, openLive, overview, overviewAt, overviewError, refreshOverview, route, sayFailed, session,
   setLook, start, type Look, type Place,
 } from './lib/state.ts';
 import { ago, isApple, isStandalone } from './lib/util.ts';
@@ -396,13 +396,19 @@ function Shell(): JSX.Element {
       <Rail onKeys={() => setKeys(true)} />
       <div class="main">
         <Bar onMenu={() => setMenu(true)} />
-        {(newerBuild.value || offline.value || restarting || now?.restart.manual) && (
+        {(newerBuild.value || offline.value || overviewError.value || restarting || now?.restart.manual) && (
           <div class="page" style="padding-bottom:0;padding-top:6px">
             <div class="stack">
               {newerBuild.value && <Notice icon="refresh">{t('shell.update')} <button class="linkbtn" onClick={() => location.reload()}>{t('shell.updateDo')}</button></Notice>}
               {offline.value && (
                 <Notice tone="warn">
                   {t('shell.offline', { when: overviewAt.value ? ago(new Date(overviewAt.value).toISOString()) : ago(now?.now) })}{' '}
+                  <button class="linkbtn" onClick={() => { void refreshOverview(); }}>{t('shell.retry')}</button>
+                </Notice>
+              )}
+              {!offline.value && overviewError.value && (
+                <Notice tone="warn">
+                  {t('shell.stale', { message: overviewError.value })}{' '}
                   <button class="linkbtn" onClick={() => { void refreshOverview(); }}>{t('shell.retry')}</button>
                 </Notice>
               )}

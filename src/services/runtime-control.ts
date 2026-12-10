@@ -12,6 +12,7 @@
  * changing or removing one touches only that mailbox's connections.
  */
 import { randomBytes } from 'node:crypto';
+import { envRaw } from '../env.js';
 import type { Account } from '../config.js';
 import { getLogger } from '../logger.js';
 
@@ -56,7 +57,7 @@ export function setServerMode(next: ServerMode): void {
 
 /** Whether a supervisor will start the process again after it exits for a restart. */
 export function supervised(): boolean {
-  return process.env.MAILSIFT_SUPERVISED === '1';
+  return envRaw('MAILSIFT_SUPERVISED', '') === '1';
 }
 
 /** How the running service stops for a restart; set by main once it is serving. */

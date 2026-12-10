@@ -5,6 +5,7 @@
  * Show the summary first, then metadata, then an optional link button.
  */
 import { createHmac } from 'node:crypto';
+import { envIsTrue, envRaw, envTextOpt } from '../env.js';
 import { IMPORTANCE_RANK, type Importance } from '../config.js';
 import { buildLink } from '../links.js';
 import {
@@ -181,8 +182,8 @@ export class FeishuSink implements Sink {
   private readonly retry: RetryState = { exhausted: false };
 
   constructor(
-    private readonly url = process.env.FEISHU_WEBHOOK_URL ?? '',
-    private readonly secret = process.env.FEISHU_WEBHOOK_SECRET ?? '',
+    private readonly url = envRaw('FEISHU_WEBHOOK_URL', ''),
+    private readonly secret = envRaw('FEISHU_WEBHOOK_SECRET', ''),
   ) {}
 
   get configured(): boolean {
@@ -191,8 +192,8 @@ export class FeishuSink implements Sink {
 
   /** Feishu may be stricter than the global threshold; digests are exempt. */
   private get threshold(): number {
-    const level = (process.env.FEISHU_MIN_IMPORTANCE ||
-      process.env.PUSH_MIN_IMPORTANCE ||
+    const level = (envTextOpt('FEISHU_MIN_IMPORTANCE') ||
+      envTextOpt('PUSH_MIN_IMPORTANCE') ||
       'warning') as Importance;
     return IMPORTANCE_RANK[level] ?? 1;
   }
@@ -204,7 +205,7 @@ export class FeishuSink implements Sink {
     // cannot make the two disagree about one message.
     if (!isDigest && effectiveRank(message, result) < this.threshold) return 'declined';
 
-    if ((process.env.DRY_RUN ?? '').toLowerCase() === 'true') {
+    if (envIsTrue('DRY_RUN')) {
       log.info(`[dry-run] Would send to Feishu | ${result.importance} | ${message.subject}`);
       return 'delivered';
     }

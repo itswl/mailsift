@@ -28,6 +28,7 @@
  * Nothing here logs a sender, a subject, a summary or a code.
  */
 import { createHash } from 'node:crypto';
+import { envIsTrue, envTextOpt } from '../env.js';
 import { getLogger } from '../logger.js';
 import { VERIFICATION_SUMMARY_PREFIX } from '../imap/message.js';
 import {
@@ -176,7 +177,7 @@ function isPublicHostname(hostname: string): boolean {
  * well formed.
  */
 export function pushSubject(origin?: string | null): string {
-  const configured = process.env.WEB_PUSH_SUBJECT?.trim();
+  const configured = envTextOpt('WEB_PUSH_SUBJECT');
   if (configured) {
     if (/^mailto:[^\s@]+@[^\s@]+$/i.test(configured) || /^https:\/\/\S+$/i.test(configured)) return configured;
     if (/^[^\s@:]+@[^\s@]+$/.test(configured)) return `mailto:${configured}`;
@@ -469,7 +470,7 @@ export class PushDispatcher {
       // With notifications off nobody is told anything. Nor in a dry run, but
       // there the rows and the reminders are claimed, so that the run after
       // it does not announce them.
-      if (!notify || (process.env.DRY_RUN ?? '').trim().toLowerCase() === 'true') return 0;
+      if (!notify || envIsTrue('DRY_RUN')) return 0;
       // What came due is told like any other row: a device hears of it if it asked for mail of its level.
       const known = new Set(rows.map((row) => row.dedupKey));
       for (const row of due) if (!known.has(row.dedupKey)) rows.push(row);

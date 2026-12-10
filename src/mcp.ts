@@ -30,9 +30,8 @@ import type { PollStats } from './services/watcher.js';
 import { APP_VERSION } from './version.js';
 import type { WebBackend } from './web-actions.js';
 
-export {
-  forgetUnconfirmedSends, MCP_MAX_REQUEST_BODY_BYTES, MCP_SEND_ATTACHMENT_MAX_BYTES, type InFlight,
-} from './ops/catalogue.js';
+export { MCP_MAX_REQUEST_BODY_BYTES, MCP_SEND_ATTACHMENT_MAX_BYTES, type InFlight } from './ops/catalogue.js';
+export { forgetUnconfirmedSends } from './ops/actions.js';
 // The budgets and the health probe live in http-support.ts, not listen.ts:
 // this door must not import the server that imports it (that was a cycle).
 // Starting the server is listen.ts's, imported from there by main.ts.

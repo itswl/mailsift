@@ -167,7 +167,7 @@ describe('what a session may do', () => {
     ] as const) {
       const { answer, json } = await post(store, path, body, { as: 'read' }, fake);
       expect(answer.status, path).toBe(403);
-      expect(json['code'], path).toBe('readOnly');
+      expect(json['error']['code'], path).toBe('readOnly');
     }
     expect(fake.calls.act).toHaveLength(0);
     expect(fake.calls.sent).toHaveLength(0);
@@ -245,7 +245,12 @@ describe('what needs the reader', () => {
     const store = seeded();
     const refused = await post(store, '/api/handled', { key: 'k1' }, { as: 'read' });
     expect(refused.answer.status).toBe(403);
-    expect(refused.json['code']).toBe('readOnly');
+    expect(refused.json['error']['code']).toBe('readOnly');
+    // On the wire the failure is the one unified shape every door answers in.
+    expect(JSON.parse(String(refused.answer.body))).toMatchObject({
+      ok: false,
+      error: { code: 'readOnly', message: expect.stringContaining('read-only') },
+    });
     expect(store.getMail('k1')?.handledAt).toBeNull();
   });
 
@@ -292,7 +297,7 @@ describe('what needs the reader', () => {
     const refused = async (body: unknown): Promise<unknown> => {
       const { answer, json } = await post(store, '/api/snooze', body);
       expect(answer.status, JSON.stringify(body)).toBeGreaterThanOrEqual(400);
-      return json['code'];
+      return json['error']['code'];
     };
     expect(await refused({ key: 'k1', until: new Date(Date.now() - 60_000).toISOString() })).toBe('snoozePast');
     expect(await refused({ key: 'k1', until: new Date(Date.now() + 400 * 86_400_000).toISOString() })).toBe('snoozeFar');
@@ -309,7 +314,7 @@ describe('what needs the reader', () => {
     const until = new Date(Date.now() + 3_600_000).toISOString();
     const refused = await post(store, '/api/snooze', { key: 'k1', until }, { as: 'read' });
     expect(refused.answer.status).toBe(403);
-    expect(refused.json['code']).toBe('readOnly');
+    expect(refused.json['error']['code']).toBe('readOnly');
     expect(store.getMail('k1')?.snoozedUntil).toBeNull();
     // A read session that may mark keeps the queue's books, this included.
     const single = await post(store, '/api/snooze', { key: 'k1', until }, { as: 'read', mayMark: true });
@@ -333,7 +338,7 @@ describe('what needs the reader', () => {
     expect(store.listMcpAudit(10).map((event) => event.action)).toEqual(expect.arrayContaining(['web:snooze', 'web:wake']));
     // Taking the reminder away is still there for the message that never had one: k2 is then only in the list.
     expect((await post(store, '/api/snooze', { key: 'k2', until: null }, {}, fake)).json).toMatchObject({ inQueue: false });
-    expect((await post(store, '/api/snooze', { key: 'k2', until: 'later' }, {}, fake)).json['code']).toBe('badRequest');
+    expect((await post(store, '/api/snooze', { key: 'k2', until: 'later' }, {}, fake)).json['error']['code']).toBe('badRequest');
   });
 
   it('undoes putting off again a reminder that had come, leaving the message in the queue', async () => {
@@ -523,7 +528,7 @@ describe('acting on a mailbox', () => {
       await vi.advanceTimersByTimeAsync(31_000);
       const first = await waiting;
       expect(first.answer.status).toBe(504);
-      expect(first.json['code']).toBe('actionTimeout');
+      expect(first.json['error']['code']).toBe('actionTimeout');
       expect(store.getMail('k1')).toMatchObject({ folder: 'INBOX', handledAt: null });
 
       // The mailbox gets there in the end. The row must not be left pointing at a folder the message has left.
@@ -559,10 +564,10 @@ describe('acting on a mailbox', () => {
     const refusing = backend({ act: async () => { throw new MailActionError('invalid_destination', 'this mailbox has no archive folder'); } });
     const refused = await post(store, '/api/action', { key: 'k1', action: 'archive' }, {}, refusing);
     expect(refused.answer.status).toBe(409);
-    expect(refused.json['code']).toBe('action_invalid_destination');
+    expect(refused.json['error']['code']).toBe('action_invalid_destination');
     const missing = await post(store, '/api/action', { key: 'k1', action: 'star' }, {}, backend({ act: async () => undefined }));
     expect(missing.answer.status).toBe(404);
-    expect(missing.json['code']).toBe('actionNotFound');
+    expect(missing.json['error']['code']).toBe('actionNotFound');
     const broken = await post(store, '/api/action', { key: 'k1', action: 'star' }, {}, backend({ act: async () => { throw new Error('socket closed'); } }));
     expect(broken.answer.status).toBe(502);
     expect(store.getMail('k1')).toMatchObject({ folder: 'INBOX' });
@@ -610,7 +615,7 @@ describe('reading a message as it was written', () => {
     // The action layer's own words, where the composer reads a message it is about to answer.
     const reply = await call(store, '/api/reply?key=k1', {}, down);
     expect(reply.answer.status).toBe(503);
-    expect(reply.json).toEqual({ error: 'the mail provider is not answering right now', code: 'mailboxUnreachable' });
+    expect(reply.json).toMatchObject({ error: { code: 'mailboxUnreachable', message: 'the mail provider is not answering right now' } });
     expect(reply.answer.headers?.['retry-after']).toBe('15');
     // Nothing about sockets or timeouts reaches the reader.
     expect(JSON.stringify(reply.json)).not.toMatch(/ETIMEDOUT|sign-in/);
@@ -622,7 +627,7 @@ describe('reading a message as it was written', () => {
     const broken = backend({ read: async () => { throw new Error('Mailbox is locked'); } });
     const other = await call(store, '/api/reply?key=k1', {}, broken);
     expect(other.answer.status).toBe(502);
-    expect(other.json).toMatchObject({ code: 'readFailed', detail: expect.stringContaining('Mailbox is locked') });
+    expect(other.json).toMatchObject({ error: { code: 'readFailed', detail: expect.stringContaining('Mailbox is locked')  }});
   });
 
   it('says a provider is not answering in the same words when an action or a batch could not reach it', async () => {
@@ -635,7 +640,7 @@ describe('reading a message as it was written', () => {
     });
     const acted = await post(store, '/api/action', { key: 'k1', action: 'archive' }, { as: 'write' }, down);
     expect(acted.answer.status).toBe(503);
-    expect(acted.json).toMatchObject({ code: 'mailboxUnreachable' });
+    expect(acted.json).toMatchObject({ error: { code: 'mailboxUnreachable'  }});
     expect(JSON.stringify(acted.json)).not.toMatch(/ECONNREFUSED|MailboxUnreachableError/);
     const batch = await post(store, '/api/bulk', { items: ['k1', 'k2'], action: 'star' }, { as: 'write' }, down);
     const results = batch.json['results'] as Array<{ code: string; error: string }>;
@@ -734,7 +739,7 @@ describe('writing', () => {
       const first = await waiting;
       // The page is told the truth: not confirmed, look before trying again.
       expect(first.answer.status).toBe(504);
-      expect(first.json['code']).toBe('send_timeout');
+      expect(first.json['error']['code']).toBe('send_timeout');
       expect(store.getMail('k1')?.handledAt).toBeNull();
 
       // Then the mail server takes it after all.
@@ -785,7 +790,7 @@ describe('writing', () => {
     const unsure = { ...letter, id: 'letter-0004' };
     const first = await post(store, '/api/send', unsure, {}, dropped);
     expect(first.answer.status).toBe(504);
-    expect(first.json['code']).toBe('send_timeout');
+    expect(first.json['error']['code']).toBe('send_timeout');
     expect(store.listMailActions(1)[0]).toMatchObject({ action: 'send', success: false, error: 'unknown' });
     // Having looked, sending again is the reader's decision, and it is a real send.
     await post(store, '/api/send', unsure, {}, dropped);
@@ -833,12 +838,12 @@ describe('writing', () => {
     const unknown = await post(store, '/api/send', { ...body, account: 'nobody@x.org' });
     expect(unknown.answer.status).toBe(409);
     const unavailable = await post(store, '/api/send', body, {}, backend({ sending: () => ({ available: false, reason: 'oauth_scope' }) }));
-    expect(unavailable.json).toMatchObject({ code: 'send_not_configured', reason: 'oauth_scope' });
+    expect(unavailable.json).toMatchObject({ error: { code: 'send_not_configured', reason: 'oauth_scope'  }});
     const rejected = await post(store, '/api/send', body, {}, backend({
       send: async () => { throw new SendError('rejected', 'refused', { detail: '550 no such user' }); },
     }));
     expect(rejected.answer.status).toBe(422);
-    expect(rejected.json).toMatchObject({ code: 'send_rejected', detail: '550 no such user' });
+    expect(rejected.json).toMatchObject({ error: { code: 'send_rejected', detail: '550 no such user'  }});
     const invalid = await post(store, '/api/send', body, {}, backend({ send: async () => { throw new SendError('invalid', 'bad address'); } }));
     expect(invalid.answer.status).toBe(400);
     expect(store.listMailActions(10).filter((entry) => entry.action === 'send').every((entry) => !entry.success)).toBe(true);
@@ -865,7 +870,7 @@ describe('writing', () => {
     expect(off.answer.status).toBe(503);
     const refused = await post(store, '/api/draft', { key: 'k1' }, {}, backend({ draft: async () => { throw new AssistantError('refused', 'no'); } }));
     expect(refused.answer.status).toBe(422);
-    expect(refused.json['code']).toBe('assistant_refused');
+    expect(refused.json['error']['code']).toBe('assistant_refused');
     // A new message has nothing to answer, so it needs to be told what to say.
     expect((await post(store, '/api/draft', {}, {}, fake)).answer.status).toBe(400);
   });
@@ -902,13 +907,13 @@ describe('signatures', () => {
     const store = seeded();
     const refused = await post(store, '/api/signature', { account: 'me@qq.com', text: 'x' }, { as: 'read' });
     expect(refused.answer.status).toBe(403);
-    expect(refused.json['code']).toBe('readOnly');
-    expect((await post(store, '/api/signature', { account: 'nobody@x.org', text: 'x' })).json['code']).toBe('unconfigured');
+    expect(refused.json['error']['code']).toBe('readOnly');
+    expect((await post(store, '/api/signature', { account: 'nobody@x.org', text: 'x' })).json['error']['code']).toBe('unconfigured');
     expect((await post(store, '/api/signature', { text: 'x' })).answer.status).toBe(400);
     expect((await post(store, '/api/signature', { account: 'me@qq.com', text: 42 })).answer.status).toBe(400);
     const long = await post(store, '/api/signature', { account: 'me@qq.com', text: 'x'.repeat(2001) });
     expect(long.answer.status).toBe(400);
-    expect(long.json).toMatchObject({ code: 'signature_too_long', maxChars: 2000 });
+    expect(long.json).toMatchObject({ error: { code: 'signature_too_long', maxChars: 2000  }});
     expect(store.getMeta('signature:me@qq.com')).toBeUndefined();
     // Characters as a person counts them: two thousand that each take two code units fit.
     const wide = '\u{1F600}'.repeat(2000);
@@ -950,7 +955,7 @@ describe('carrying files', () => {
     for (const data of ['abc', 'ab$=', 'YQ', 'YR==', 'YWJj\nZGVm', 'Y Q==']) {
       const { answer, json } = await post(store, '/api/send', { ...letter, attachments: [{ name: 'n.txt', type: 'text/plain', data }] }, {}, fake);
       expect(answer.status, data).toBe(400);
-      expect(json, data).toMatchObject({ code: 'send_attachment_invalid', file: 'n.txt' });
+      expect(json, data).toMatchObject({ error: { code: 'send_attachment_invalid', file: 'n.txt'  }});
     }
     for (const attachments of ['one', [{ name: 'n.txt' }], ['YQ=='], [null]]) {
       expect((await post(store, '/api/send', { ...letter, attachments }, {}, fake)).answer.status, JSON.stringify(attachments)).toBe(400);
@@ -965,13 +970,13 @@ describe('carrying files', () => {
     const file = (bytes: number) => ({ name: 'f.bin', type: 'application/octet-stream', data: Buffer.alloc(bytes).toString('base64') });
     const big = await post(store, '/api/send', { ...letter, attachments: [file(6), file(5)] }, {}, fake);
     expect(big.answer.status).toBe(413);
-    expect(big.json).toMatchObject({ code: 'send_too_large', maxBytes: 10, maxFiles: 20 });
-    expect(String(big.json['error'])).toContain('10 bytes');
+    expect(big.json).toMatchObject({ error: { code: 'send_too_large', maxBytes: 10, maxFiles: 20  }});
+    expect(String(big.json['error']['message'])).toContain('10 bytes');
     delete process.env.SMTP_ATTACHMENT_MAX_BYTES;
     const many = await post(store, '/api/send', { ...letter, attachments: Array.from({ length: 21 }, () => file(1)) }, {}, fake);
     expect(many.answer.status).toBe(413);
-    expect(many.json).toMatchObject({ code: 'send_too_large', maxFiles: 20 });
-    expect(String(many.json['error'])).toContain('at most 20 files');
+    expect(many.json).toMatchObject({ error: { code: 'send_too_large', maxFiles: 20  }});
+    expect(String(many.json['error']['message'])).toContain('at most 20 files');
     expect(fake.calls.sent).toEqual([]);
     process.env.SMTP_ATTACHMENT_MAX_BYTES = '10';
     expect((await post(store, '/api/send', { ...letter, attachments: [file(5), file(5)] }, {}, fake)).answer.status).toBe(200);
@@ -1099,7 +1104,7 @@ describe('carrying files', () => {
     const huge = JSON.stringify({ ...letter, attachments: [{ name: 'big.bin', data: 'A'.repeat(29 * 1024 * 1024) }] });
     const { answer, json } = await post(store, '/api/send', huge, {}, fake);
     expect(answer.status).toBe(413);
-    expect(json).toMatchObject({ code: 'send_too_large', maxBytes: 20 * 1024 * 1024 });
+    expect(json).toMatchObject({ error: { code: 'send_too_large', maxBytes: 20 * 1024 * 1024 } });
     expect(fake.calls.sent).toEqual([]);
   });
 });
@@ -1138,7 +1143,7 @@ describe('forwarding', () => {
       .toContain('---------- 转发的邮件 ----------');
     const forbidden = await call(store, '/api/forward?key=k1', { as: 'read' }, fake);
     expect(forbidden.answer.status).toBe(403);
-    expect(forbidden.json['code']).toBe('readOnly');
+    expect(forbidden.json['error']['code']).toBe('readOnly');
     expect((await call(store, '/api/forward?key=absent', {}, fake)).answer.status).toBe(404);
   });
 
@@ -1213,8 +1218,8 @@ describe('forwarding', () => {
     });
     const failed = await post(store, '/api/send', forward, {}, broken);
     expect(failed.answer.status).toBe(502);
-    expect(failed.json).toMatchObject({ code: 'forward_attachment_unavailable', file: 'report.pdf' });
-    expect(String(failed.json['error'])).toMatch(/report\.pdf.*nothing was sent/);
+    expect(failed.json).toMatchObject({ error: { code: 'forward_attachment_unavailable', file: 'report.pdf'  }});
+    expect(String(failed.json['error']['message'])).toMatch(/report\.pdf.*nothing was sent/);
     expect(broken.calls.sent).toEqual([]);
     expect(store.getMail('k1')?.handledAt).toBeNull();
     expect(store.listMailActions(1)[0]).toMatchObject({ action: 'send', success: false, error: 'forward_attachment' });
@@ -1222,12 +1227,12 @@ describe('forwarding', () => {
     const gone = await post(store, '/api/send', { ...forward, id: undefined },
       {}, backend({ attachment: async () => undefined }));
     expect(gone.answer.status).toBe(404);
-    expect(gone.json).toMatchObject({ code: 'forward_attachment_unavailable', file: 'photo.png' });
+    expect(gone.json).toMatchObject({ error: { code: 'forward_attachment_unavailable', file: 'photo.png'  }});
     const tooBig = await post(store, '/api/send', { ...forward, id: undefined }, {}, backend({
       attachment: async () => { throw new AttachmentTooLargeError(10); },
     }));
     expect(tooBig.answer.status).toBe(413);
-    expect(tooBig.json).toMatchObject({ code: 'send_too_large', file: 'photo.png' });
+    expect(tooBig.json).toMatchObject({ error: { code: 'send_too_large', file: 'photo.png'  }});
 
     // Nothing left under that name, so the same letter, asked for again, is a real attempt.
     const fine = backend();
@@ -1243,7 +1248,7 @@ describe('forwarding', () => {
         forwardOf: 'k1', forwardAttachments: ['2', '3'], to, subject: 'Fwd', text: 'FYI',
       }, {}, fake, 'typo');
       expect(refused.answer.status, JSON.stringify(to)).toBe(400);
-      expect(refused.json['code']).toBe('send_invalid');
+      expect(refused.json['error']['code']).toBe('send_invalid');
     }
     expect(fake.calls.fetched).toEqual([]);
     expect(fake.calls.sent).toEqual([]);
@@ -1300,17 +1305,17 @@ describe('forwarding', () => {
     // Moved or deleted in its mailbox: found again and forwarded from there, not tried again.
     const moved = await post(store, '/api/send', forward, {}, backend({ attachments: async () => undefined }));
     expect(moved.answer.status).toBe(404);
-    expect(moved.json['code']).toBe('forward_original_gone');
+    expect(moved.json['error']['code']).toBe('forward_original_gone');
     expect(moved.json).not.toHaveProperty('file');
     // A file it no longer has is the same.
     const missing = await post(store, '/api/send', { ...forward, forwardAttachments: ['9'] });
     expect(missing.answer.status).toBe(404);
-    expect(missing.json['code']).toBe('forward_original_gone');
-    expect(String(missing.json['error'])).toContain('no longer has attachment 9');
+    expect(missing.json['error']['code']).toBe('forward_original_gone');
+    expect(String(missing.json['error']['message'])).toContain('no longer has attachment 9');
     // A mailbox that failed to answer is tried again.
     const down = await post(store, '/api/send', forward, {}, backend({ attachments: async () => { throw new Error('down'); } }));
     expect(down.answer.status).toBe(502);
-    expect(down.json['code']).toBe('forward_original_unavailable');
+    expect(down.json['error']['code']).toBe('forward_original_unavailable');
     expect(down.json).not.toHaveProperty('file');
     vi.useFakeTimers();
     try {
@@ -1318,7 +1323,7 @@ describe('forwarding', () => {
       await vi.advanceTimersByTimeAsync(26_000);
       const slow = await waiting;
       expect(slow.answer.status).toBe(504);
-      expect(slow.json['code']).toBe('forward_original_unavailable');
+      expect(slow.json['error']['code']).toBe('forward_original_unavailable');
     } finally {
       vi.useRealTimers();
     }
@@ -1380,7 +1385,7 @@ describe('forwarding', () => {
       forwardOf: 'k1', forwardAttachments: ['3', '2'], to: ['colleague@example.org'], subject: 'Fwd', text: 'FYI',
     }, {}, fake);
     expect(refused.answer.status).toBe(422);
-    expect(refused.json).toMatchObject({ code: 'forward_attachment_container', file: 'Quarterly.pdf' });
+    expect(refused.json).toMatchObject({ error: { code: 'forward_attachment_container', file: 'Quarterly.pdf'  }});
     expect(fake.calls.fetched.map((entry) => entry.partId)).not.toContain('2');
     expect(fake.calls.sent).toEqual([]);
   });
@@ -1435,7 +1440,7 @@ describe('forwarding', () => {
     const crowd = Array.from({ length: 21 }, (_, n) => `${n + 1}`);
     const many = await post(store, '/api/send', { ...base, forwardOf: 'k1', forwardAttachments: crowd }, {}, fake);
     expect(many.answer.status).toBe(413);
-    expect(many.json['code']).toBe('send_too_large');
+    expect(many.json['error']['code']).toBe('send_too_large');
     expect(fake.calls.sent).toEqual([]);
     expect(fake.calls.fetched).toEqual([]);
   });
@@ -1465,8 +1470,8 @@ describe('asking', () => {
     expect((await post(store, '/api/draft', { instruction: 'say hello' }, { as: 'write' }, fake)).answer.status).toBe(200);
     const spent = await post(store, '/api/ask', { question: 'one more' }, { as: 'read' }, fake);
     expect(spent.answer.status).toBe(429);
-    expect(spent.json['code']).toBe('assistant_daily');
-    expect((await post(store, '/api/draft', { instruction: 'again' }, { as: 'write' }, fake)).json['code']).toBe('assistant_daily');
+    expect(spent.json['error']['code']).toBe('assistant_daily');
+    expect((await post(store, '/api/draft', { instruction: 'again' }, { as: 'write' }, fake)).json['error']['code']).toBe('assistant_daily');
     expect(fake.calls.asked).toHaveLength(2);
     // A request that never reaches the model takes nothing from the budget.
     resetAssistantBudget();
@@ -1484,7 +1489,7 @@ describe('what the assistant costs', () => {
     for (let n = 0; n < 3; n += 1) {
       const empty = await post(store, '/api/draft', { instruction: '  ', subject: 'Lunch on Friday' }, { as: 'write' }, fake, 'drafter');
       expect(empty.answer.status).toBe(400);
-      expect(empty.json['code']).toBe('draftNeedsLine');
+      expect(empty.json['error']['code']).toBe('draftNeedsLine');
     }
     // None of that was a model call: the one the day allows is still there.
     expect((await post(store, '/api/draft', { instruction: 'say yes', subject: 'Lunch' }, { as: 'write' }, fake, 'drafter')).answer.status).toBe(200);
@@ -1498,16 +1503,16 @@ describe('what the assistant costs', () => {
     const unreadable = backend({ read: async () => { throw new MailboxUnreachableError('down'); } });
     // More than the twenty a minute one client may ask, and more than the day allows.
     for (let n = 0; n < 12; n += 1) {
-      expect((await post(store, '/api/draft', { key: 'k1', instruction: '' }, { as: 'write' }, refusing, 'refused')).json['code']).toBe('assistant_refused');
+      expect((await post(store, '/api/draft', { key: 'k1', instruction: '' }, { as: 'write' }, refusing, 'refused')).json['error']['code']).toBe('assistant_refused');
       forgetLive();
-      expect((await post(store, '/api/draft', { key: 'k1', instruction: '' }, { as: 'write' }, unreadable, 'refused')).json['code']).toBe('mailboxUnreachable');
+      expect((await post(store, '/api/draft', { key: 'k1', instruction: '' }, { as: 'write' }, unreadable, 'refused')).json['error']['code']).toBe('mailboxUnreachable');
       expect((await post(store, '/api/draft', { key: 'nope', instruction: 'x' }, { as: 'write' }, refusing, 'refused')).answer.status).toBe(404);
     }
     const fake = backend();
     expect((await post(store, '/api/ask', { question: 'what needs me?' }, { as: 'read' }, fake, 'refused')).answer.status).toBe(200);
     expect((await post(store, '/api/draft', { key: 'k1', instruction: '' }, { as: 'write' }, fake, 'refused')).answer.status).toBe(200);
     // The day's two were the two that reached the model.
-    expect((await post(store, '/api/ask', { question: 'one more' }, { as: 'read' }, fake, 'refused')).json['code']).toBe('assistant_daily');
+    expect((await post(store, '/api/ask', { question: 'one more' }, { as: 'read' }, fake, 'refused')).json['error']['code']).toBe('assistant_daily');
   });
 
   it('counts the day on the server\'s clock, which is when "it resets tomorrow" comes', async () => {
@@ -1566,7 +1571,7 @@ describe('notifications to a device', () => {
     const store = seeded();
     const elsewhere = await post(store, '/api/push/subscribe', { endpoint: 'https://internal.example/hook', keys: keys() });
     expect(elsewhere.answer.status).toBe(400);
-    expect(elsewhere.json['code']).toBe('pushEndpoint');
+    expect(elsewhere.json['error']['code']).toBe('pushEndpoint');
     const malformed = await post(store, '/api/push/subscribe', { endpoint, keys: { p256dh: 'AAAA', auth: 'AAAA' } });
     expect(malformed.answer.status).toBe(400);
     expect(store.listPushSubscriptions()).toHaveLength(0);
@@ -1597,7 +1602,7 @@ describe('notifications to a device', () => {
     }
     const over = await post(store, '/api/push/subscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/flood-49', keys: keys() }, { as: 'read' });
     expect(over.answer.status).toBe(409);
-    expect(over.json['code']).toBe('pushFull');
+    expect(over.json['error']['code']).toBe('pushFull');
     expect(store.getPushSubscription(endpoint)).toBeDefined();
     // A device already known can still change what it wants to hear.
     expect((await post(store, '/api/push/subscribe', { endpoint, keys: keys(), level: 'critical' }, { as: 'write' })).answer.status).toBe(200);

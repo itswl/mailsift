@@ -21,6 +21,7 @@
  *     mailsift agent hermes --revoke
  */
 import { parseArgs } from 'node:util';
+import { envRaw, envTextOpt } from './env.js';
 import { DEFAULT_ROLE, everyGrant, isRole, ROLE_NAMES, type Role } from './agents/grants.js';
 import { record } from './agents/ledger.js';
 import { OWNER_ACTOR } from './agents/principal.js';
@@ -98,7 +99,7 @@ function agentCommand(argv: string[]): number {
       : `agent ${name} has a new token; the old one no longer works. Its grants are as they were.`);
     err(`granted: ${grantsLine(everyGrant(made.agent.grants))}`);
     err('Move each grant in the page under Agents: off, ask (it waits for your word) or on.');
-    err(`Connect it:  claude mcp add --transport http mailsift http://127.0.0.1:${process.env.MCP_PORT ?? '8410'}/mcp --header "Authorization: Bearer <token>"`);
+    err(`Connect it:  claude mcp add --transport http mailsift http://127.0.0.1:${envRaw('MCP_PORT', '8410')}/mcp --header "Authorization: Bearer <token>"`);
     return 0;
   } catch (error) {
     if (error instanceof AgentError) {
@@ -148,7 +149,7 @@ export function callArguments(pairs: string[]): Record<string, unknown> | string
 }
 
 function serviceAddress(): string {
-  return (process.env.MAILSIFT_URL?.trim() || `http://127.0.0.1:${process.env.MCP_PORT ?? '8410'}`).replace(/\/+$/, '');
+  return (envTextOpt('MAILSIFT_URL') || `http://127.0.0.1:${envRaw('MCP_PORT', '8410')}`).replace(/\/+$/, '');
 }
 
 async function callCommand(argv: string[]): Promise<number> {
@@ -162,7 +163,7 @@ async function callCommand(argv: string[]): Promise<number> {
     err(`mailsift call: ${args}`);
     return 2;
   }
-  const token = process.env.MAILSIFT_TOKEN?.trim();
+  const token = envTextOpt('MAILSIFT_TOKEN');
   if (!token) {
     err('mailsift call: set MAILSIFT_TOKEN to an agent\'s token (make one with: mailsift agent <name>).');
     return 2;

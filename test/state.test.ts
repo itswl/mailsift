@@ -667,7 +667,7 @@ describe('putting a message off until later', () => {
     const plan = (sql: string, params: unknown[]): string =>
       ((s as unknown as { db: { prepare(sql: string): { all(...a: unknown[]): Array<{ detail: string }> } } }).db
         .prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params)).map((step) => step.detail).join(' | ');
-    const { clause, params } = (s as unknown as { attentionWhere(): { clause: string; params: string[] } }).attentionWhere();
+    const { clause, params } = (s as unknown as { mail: { attentionWhere(): { clause: string; params: string[] } } }).mail.attentionWhere();
     for (const sql of [`SELECT COUNT(*) FROM seen WHERE ${clause}`, `SELECT dedup_key FROM seen WHERE ${clause} ORDER BY COALESCE(snoozed_until, created_at) DESC LIMIT 50`]) {
       const steps = plan(sql, params);
       expect(steps, sql).not.toMatch(/SCAN seen(?! USING)/);

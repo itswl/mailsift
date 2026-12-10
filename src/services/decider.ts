@@ -25,7 +25,7 @@
 import type { Rules } from '../config.js';
 import { SENSITIVE_WORDS, sensitiveKindOf, type MailMessage } from '../imap/message.js';
 import { getLogger } from '../logger.js';
-import { intEnv, timeoutMsEnv } from '../env.js';
+import { intEnv, timeoutMsEnv, envFlag, envRaw, envTextOpt, envText } from '../env.js';
 import { canonicalCategory, type Category } from './category.js';
 import { redactForLlm } from './redact.js';
 import { metrics } from '../metrics.js';
@@ -101,7 +101,7 @@ export interface DeciderDecision {
 
 /** Two-stage triage runs only when the decision stage is fully configured. */
 export function deciderConfigured(): boolean {
-  return Boolean(process.env.DECIDER_API_TOKEN?.trim() && deciderEndpoint());
+  return Boolean(envTextOpt('DECIDER_API_TOKEN') && deciderEndpoint());
 }
 
 /**
@@ -111,13 +111,13 @@ export function deciderConfigured(): boolean {
  * endpoints are not Cloudflare, since the header is meaningless elsewhere.
  */
 export function aiGatewayHeaders(): Record<string, string> {
-  const gateway = process.env.AI_GATEWAY_ID?.trim();
+  const gateway = envTextOpt('AI_GATEWAY_ID');
   return gateway ? { 'cf-aig-gateway-id': gateway } : {};
 }
 
 /** The address the decision request is posted to, as it was set: trailing slashes off, nothing appended. */
 function deciderEndpoint(): string {
-  return process.env.DECIDER_BASE_URL?.trim().replace(/\/+$/, '') ?? '';
+  return (envTextOpt('DECIDER_BASE_URL') ?? '').replace(/\/+$/, '');
 }
 
 interface ClefChoice {
@@ -177,8 +177,8 @@ export async function askDecision(
   options: { endpoint?: string; token?: string; model?: string; timeoutMs?: number; headers?: Record<string, string> } = {},
 ): Promise<{ answers: Answers; inputTokens: number; ms: number }> {
   const endpoint = (options.endpoint ?? deciderEndpoint()).trim().replace(/\/+$/, '');
-  const token = options.token ?? process.env.DECIDER_API_TOKEN ?? '';
-  const model = (options.model ?? process.env.DECIDER_MODEL ?? 'clef-flash').trim();
+  const token = options.token ?? envRaw('DECIDER_API_TOKEN', '');
+  const model = (options.model ?? envText('DECIDER_MODEL', 'clef-flash')).trim();
   const timeout = options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
     ? options.timeoutMs : timeoutMsEnv('DECIDER_TIMEOUT_SECONDS', 15);
   const started = Date.now();
@@ -250,7 +250,7 @@ function clamp01(value: number): number {
 /** Build the per-message state, mirroring the payload the summary stage sends. */
 function decisionState(message: MailMessage, rules: Rules): Record<string, unknown> {
   const bodyChars = intEnv('LLM_BODY_CHARS', 1200, 0);
-  const redact = (process.env.LLM_REDACT_PII ?? 'true').toLowerCase() !== 'false';
+  const redact = envFlag('LLM_REDACT_PII', true);
   const safe = (value: string): string => (redact ? redactForLlm(value) : value);
   const kind = sensitiveKindOf(message.subject, message.body);
   const hidden = kind ? SENSITIVE_WORDS[kind].hidden : undefined;

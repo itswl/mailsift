@@ -57,6 +57,16 @@ describe('the gate', () => {
     expect(await asAgent(store, READER, 'whoami')).toMatchObject({ you: 'agent:eyes', grants: { triage: 'off', send: 'off' } });
   });
 
+  it('does not carry out a write it cannot record first', async () => {
+    const store = seeded();
+    // The ledger is the one table the intent row must land in: without it, a
+    // write that cannot be recorded is refused before it runs, not after.
+    store.testSql.exec('DROP TABLE ledger');
+    expect(await refusalOf(invoke(ownerEnv(store), 'mark_handled', { messageId: 'k1', handled: true })))
+      .toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(store.getMail('k1')?.handledAt).toBeNull();
+  });
+
   it('refuses what an agent is not granted, says so in the ledger, and changes nothing', async () => {
     const store = seeded();
     const refusal = await refusalOf(asAgent(store, READER, 'mark_handled', { messageId: 'k1', reason: 'done' }, { backend }));
@@ -137,7 +147,7 @@ describe('the gate', () => {
     await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k1' }, { backend });
     await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2' }, { backend });
     const [second, first] = listProposals(store);
-    store.sql.prepare("UPDATE proposals SET status = 'failed' WHERE id = ?").run(first!.id);
+    store.testSql.prepare("UPDATE proposals SET status = 'failed' WHERE id = ?").run(first!.id);
     await asOwner(store, 'revoke_agent', { name: 'trainee' });
     expect(getProposal(store, first!.id)!.status).toBe('withdrawn');
     expect(getProposal(store, second!.id)!.status).toBe('withdrawn');
@@ -208,7 +218,7 @@ describe('the gate', () => {
     await asAgent(store, APPRENTICE, 'mark_handled', { messageId: 'k2' }, { backend });
     const [asked] = listProposals(store);
     const kept = store.getMail('k2')!;
-    store.sql.prepare('DELETE FROM seen WHERE dedup_key = ?').run('k2');
+    store.testSql.prepare('DELETE FROM seen WHERE dedup_key = ?').run('k2');
     const failed = await asOwner(store, 'decide_proposal', { id: asked!.id, decision: 'approve' }, { backend });
     expect(failed).toMatchObject({ proposal: { status: 'failed' }, error: { code: 'NOT_FOUND' } });
     store.markSeen('k2', kept.account, kept.subject ?? '');
@@ -275,7 +285,7 @@ describe('the gate', () => {
     for (const key of ['k1', 'k2']) {
       expect(await asAgent(store, sweeper, 'manage_mail', { messageId: key, action: 'spam', reason: 'phishing' }, { backend })).toMatchObject({ success: true });
     }
-    expect(store.sql.prepare("SELECT count(*) AS n FROM feedback WHERE label = 'spam' AND counts = 0").get()).toMatchObject({ n: 2 });
+    expect(store.testSql.prepare("SELECT count(*) AS n FROM feedback WHERE label = 'spam' AND counts = 0").get()).toMatchObject({ n: 2 });
     expect(store.feedbackRuleHints(2).neverImportant).toEqual([]);
     // The owner's votes count, and so do those of an agent the owner lets change the rules.
     expect(await asOwner(store, 'record_feedback', { messageId: 'k1', label: 'false_positive' })).not.toHaveProperty('counted');
@@ -552,13 +562,13 @@ describe('the queue, with agents at work', () => {
 
   it('tells nobody of a message the owner takes over from an agent: they have it in front of them', async () => {
     const store = seeded();
-    store.sql.prepare('UPDATE seen SET notify_at = ? WHERE dedup_key = ?').run(later(2), 'k2');
+    store.testSql.prepare('UPDATE seen SET notify_at = ? WHERE dedup_key = ?').run(later(2), 'k2');
     await asAgent(store, OPERATOR, 'take_mail', { messageId: 'k2', reason: 'checking' });
     expect(Date.parse(store.getMail('k2')!.notifyAt!)).toBeGreaterThan(Date.now() + 60_000);
     await asOwner(store, 'release_mail', { messageId: 'k2' });
     expect(store.getMail('k2')).toMatchObject({ takenBy: null, notifyAt: null });
     // An agent that gives a message back, by contrast, has the owner told now.
-    store.sql.prepare('UPDATE seen SET notify_at = ? WHERE dedup_key = ?').run(later(2), 'k3');
+    store.testSql.prepare('UPDATE seen SET notify_at = ? WHERE dedup_key = ?').run(later(2), 'k3');
     await asAgent(store, OPERATOR, 'take_mail', { messageId: 'k3' });
     await asAgent(store, OPERATOR, 'release_mail', { messageId: 'k3' });
     expect(Date.parse(store.getMail('k3')!.notifyAt!) - Date.now()).toBeLessThanOrEqual(1_500);

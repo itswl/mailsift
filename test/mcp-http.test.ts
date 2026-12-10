@@ -216,7 +216,7 @@ describe('bearer credentials decide the tool set', () => {
     // A token is kept only as its digest: neither value is anywhere in the agents' table.
     const store = new StateStore();
     try {
-      const kept = JSON.stringify(store.sql.prepare('SELECT * FROM agents').all());
+      const kept = JSON.stringify(store.testSql.prepare('SELECT * FROM agents').all());
       expect(kept).not.toContain(READ);
       expect(kept).not.toContain(WRITE);
       // Revoked, or given a new token, an agent takes its 0.3 token with it: a rollback must not bring it back.

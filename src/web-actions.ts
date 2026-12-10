@@ -27,6 +27,7 @@
  * `WebBackend`, so the preview and the tests can stand in for all three.
  */
 import { createHash } from 'node:crypto';
+import { envFlag, envTextOpt } from './env.js';
 import type { IncomingMessage } from 'node:http';
 import { loadConfig, type Account } from './config.js';
 import { buildLink } from './links.js';
@@ -155,7 +156,7 @@ export function withLink(row: MailRow): Record<string, unknown> {
 }
 
 export function webPushEnabled(): boolean {
-  return (process.env.WEB_PUSH_ENABLED ?? 'true').toLowerCase() !== 'false';
+  return envFlag('WEB_PUSH_ENABLED', true);
 }
 
 export function configuredAccounts(): Account[] {
@@ -451,9 +452,9 @@ function handleRow(handle: LiveHandle, ref: string, account: Account): MailRow {
 export function resolveTarget(store: StateStore, ref: string): { target: MailTarget } | { refused: WebResponse } {
   if (!handleShaped(ref)) {
     const row = ref ? store.getMail(ref) : undefined;
-    if (!row) return { refused: json(404, { error: 'not found', code: 'notFound' }) };
+    if (!row) return { refused: json(404, { ok: false, error: { code: 'notFound', message: 'not found' } }) };
     const account = accountOf(row);
-    if (!account) return { refused: json(409, { error: 'this mailbox is no longer configured', code: 'unconfigured' }) };
+    if (!account) return { refused: json(409, { ok: false, error: { code: 'unconfigured', message: 'this mailbox is no longer configured' } }) };
     const hint = whereabouts(store, row);
     return {
       target: {
@@ -464,17 +465,17 @@ export function resolveTarget(store: StateStore, ref: string): { target: MailTar
   }
   useHandleKey(store);
   const handle = parseLiveHandle(ref);
-  if (!handle) return { refused: json(400, { error: 'not a live handle this server made', code: 'badHandle' }) };
+  if (!handle) return { refused: json(400, { ok: false, error: { code: 'badHandle', message: 'not a live handle this server made' } }) };
   if (store.recordsFor(ref.trim()).length) {
     return {
       refused: json(400, {
-        error: 'this is a live handle and also the key or Message-ID of a stored message; name the stored message by its key',
-        code: 'ambiguousHandle',
+        ok: false,
+        error: { code: 'ambiguousHandle', message: 'this is a live handle and also the key or Message-ID of a stored message; name the stored message by its key' },
       }),
     };
   }
   const account = configuredAccounts().find((candidate) => candidate.username === handle.account);
-  if (!account) return { refused: json(409, { error: 'this mailbox is not configured', code: 'unconfigured' }) };
+  if (!account) return { refused: json(409, { ok: false, error: { code: 'unconfigured', message: 'this mailbox is not configured' } }) };
   const canonical = liveHandle(handle);
   // The record of this very message, never of another that shares its Message-ID.
   const row = recordOf(store, account.username, {
@@ -510,7 +511,7 @@ export function staleHandle(error: LiveMailError): WebResponse {
     moved: 'the message is no longer where the folder listed it; list the folder again',
     cursor: 'the folder changed since it was listed; list it again from the top',
   }[error.code];
-  return json(error.code === 'folder' ? 404 : 409, { error: words, code: error.code === 'cursor' ? 'liveCursor' : 'liveStale', reason: error.code });
+  return json(error.code === 'folder' ? 404 : 409, { ok: false, error: { code: error.code === 'cursor' ? 'liveCursor' : 'liveStale', message: words, reason: error.code } });
 }
 
 /** The stored record a key or a handle names, for what only a stored message has: done, later, feedback. */
@@ -521,7 +522,8 @@ function storedKey(store: StateStore, ref: string): { key: string } | { refused:
   if (!resolved.target.row) {
     return {
       refused: json(409, {
-        error: 'mailsift has not stored this message, so it has no place in the queue or a judgement to correct', code: 'notStored',
+        ok: false,
+        error: { code: 'notStored', message: 'mailsift has not stored this message, so it has no place in the queue or a judgement to correct' },
       }),
     };
   }
@@ -584,7 +586,7 @@ export interface ActionContext {
 export async function secretVerdict(target: MailTarget, backend: WebBackend): Promise<'secret' | 'clear' | 'gone' | 'unknown'> {
   if (target.row && (target.row.verificationCode || SENSITIVE_SUBJECTS.has(target.row.subject ?? ''))) return 'secret';
   try {
-    const live = await within(liveRead(target, backend), LIVE_TIMEOUT_MS);
+    const live = await within(liveRead(target, backend), LIVE_TIMEOUT_MS, 'live_read');
     if (timedOut(live)) return 'unknown';
     if (!live) return 'gone';
     const r = live.readable;
@@ -653,9 +655,9 @@ function notQuoted(ctx: ActionContext, subject: string, r: { text: string; quote
   const kind = secretKindOf(subject, everythingSaid(r));
   if (!kind) return undefined;
   return json(403, {
-    error: `this message carries ${SENSITIVE_CARRIES[kind]}, which this caller is not shown, so it is neither quoted nor forwarded`,
-    code: 'sensitive', kind,
-  });
+        ok: false,
+        error: { code: 'sensitive', message: `this message carries ${SENSITIVE_CARRIES[kind]}, which this caller is not shown, so it is neither quoted nor forwarded`, kind },
+      });
 }
 
 const LIVE_TIMEOUT_MS = 25_000;
@@ -677,7 +679,7 @@ const assistantDay = { day: '', used: 0 };
 
 function assistantDailyLimit(): number {
   // An empty setting is "not set", not zero.
-  const raw = process.env.WEB_ASSISTANT_DAILY_LIMIT?.trim();
+  const raw = envTextOpt('WEB_ASSISTANT_DAILY_LIMIT');
   const value = raw ? Number(raw) : 300;
   return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 300;
 }
@@ -704,10 +706,10 @@ function assistantBudget(client: string, now = new Date()): WebResponse | undefi
     assistantDay.used = 0;
   }
   if (assistantDay.used >= assistantDailyLimit()) {
-    return json(429, { error: "today's assistant budget is spent", code: 'assistant_daily' });
+    return json(429, { ok: false, error: { code: 'assistant_daily', message: "today's assistant budget is spent" } });
   }
   if (!allowAssistantMinute(client)) {
-    return { ...json(429, { error: 'too many requests; wait a minute', code: 'assistant_rate' }), headers: { 'retry-after': '60' } };
+    return { ...json(429, { ok: false, error: { code: 'assistant_rate', message: 'too many requests; wait a minute' } }), headers: { 'retry-after': '60' } };
   }
   assistantDay.used += 1;
   return undefined;
@@ -764,9 +766,9 @@ export const whoOf = (ctx: ActionContext): { actor: string; note?: string; votes
   ({ actor: ctx.actor ?? 'owner', ...(ctx.note ? { note: ctx.note } : {}), ...(ctx.votes === false ? { votes: false } : {}) });
 
 export const readOnly = (): WebResponse =>
-  json(403, { error: 'this session is read-only; sign in with the write token to act on mail', code: 'readOnly' });
+  json(403, { ok: false, error: { code: 'readOnly', message: 'this session is read-only; sign in with the write token to act on mail' } });
 
-const badRequest = (error: string): WebResponse => json(400, { error, code: 'badRequest' });
+const badRequest = (error: string): WebResponse => json(400, { ok: false, error: { code: 'badRequest', message: error } });
 
 /**
  * The answer for a mailbox request that failed.
@@ -779,12 +781,12 @@ export function mailboxFailure(error: unknown, code: string, what: string): WebR
   if (error instanceof LiveMailError) return staleHandle(error);
   if (error instanceof MailboxUnreachableError) {
     return {
-      ...json(503, { error: 'the mail provider is not answering right now', code: 'mailboxUnreachable' }),
+      ...json(503, { ok: false, error: { code: 'mailboxUnreachable', message: 'the mail provider is not answering right now' } }),
       headers: { 'retry-after': '15' },
     };
   }
   const detail = String(error).slice(0, 200);
-  return json(502, { error: `${what}: ${detail}`, code, detail });
+  return json(502, { ok: false, error: { code: code, message: `${what}: ${detail}`, detail } });
 }
 
 function accountOf(row: MailRow): Account | undefined {
@@ -794,11 +796,11 @@ function accountOf(row: MailRow): Account | undefined {
 function assistantFailure(error: unknown): WebResponse {
   if (error instanceof AssistantError) {
     const status = { unavailable: 503, refused: 422, timeout: 504, failed: 502 }[error.code];
-    return json(status, { error: error.message, code: `assistant_${error.code}` });
+    return json(status, { ok: false, error: { code: `assistant_${error.code}`, message: error.message } });
   }
   // The model's own words and the mail it was shown stay out of the log.
   log.warn(`Assistant request failed: ${String(error).slice(0, 120)}`);
-  return json(502, { error: 'the assistant request failed', code: 'assistant_failed' });
+  return json(502, { ok: false, error: { code: 'assistant_failed', message: 'the assistant request failed' } });
 }
 
 // ---- Dealt with ----
@@ -858,7 +860,7 @@ export async function markHandled(
   const key = stored.key;
   const handled = body?.['handled'] !== false;
   const row = store.setHandled(key, handled, false, whoOf(ctx));
-  if (!row) return json(404, { error: 'not found', code: 'notFound' });
+  if (!row) return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
   if (ctx.origin !== 'mcp') store.recordMcpAudit(handled ? 'web:handled' : 'web:unhandled', ctx.client, true, row.dedupKey);
   // "Done" here should mean done there too: where the session may write, the
   // message is marked read in its mailbox. Not awaited, because the queue has
@@ -956,11 +958,11 @@ export async function snoozeMail(
     audit = 'web:unsnooze';
   } else {
     const parsed = snoozeTime(body['until']);
-    if ('refused' in parsed) return json(400, { error: parsed.refused, code: parsed.code });
+    if ('refused' in parsed) return json(400, { ok: false, error: { code: parsed.code, message: parsed.refused } });
     row = store.setSnoozed(key, parsed.at);
     audit = 'web:snooze';
   }
-  if (!row) return json(404, { error: 'not found', code: 'notFound' });
+  if (!row) return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
   if (ctx.origin !== 'mcp') store.recordMcpAudit(audit, ctx.client, true, row.dedupKey);
   return json(200, {
     key: row.dedupKey, snoozedUntil: row.snoozedUntil, handledAt: row.handledAt,
@@ -994,7 +996,7 @@ export async function actOnMail(
   const resolved = resolveTarget(store, ref);
   if ('refused' in resolved) return resolved.refused;
   const target = resolved.target;
-  if (!target.messageId && !target.handle) return json(404, { error: 'not found', code: 'notFound' });
+  if (!target.messageId && !target.handle) return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
   const account = target.account;
 
   const audit = mailAudit(target, action, ctx.client, destination);
@@ -1004,7 +1006,7 @@ export async function actOnMail(
   const settle = (db: StateStore, result: WebMailActionResult | undefined): WebResponse => {
     if (!result) {
       db.recordMailAction({ ...audit, success: false, error: 'not found' });
-      return json(404, { error: 'message not found in the mailbox', code: 'actionNotFound' });
+      return json(404, { ok: false, error: { code: 'actionNotFound', message: 'message not found in the mailbox' } });
     }
     const before = action === 'spam' ? db.feedbackRuleHints(2) : undefined;
     const kept = keepBooks(db, target, action, result, audit, whoOf(ctx));
@@ -1020,10 +1022,10 @@ export async function actOnMail(
   };
   const refused = (error: unknown): WebResponse => {
     if (error instanceof LiveMailError) return staleHandle(error);
-    if (error instanceof MailActionError) return json(409, { error: error.message, code: `action_${error.code}` });
+    if (error instanceof MailActionError) return json(409, { ok: false, error: { code: `action_${error.code}`, message: error.message } });
     // Said as the reader and the folders say it, not as the connection's own error.
     if (error instanceof MailboxUnreachableError) return mailboxFailure(error, 'actionFailed', 'the mailbox action failed');
-    return json(502, { error: 'the mailbox action failed', code: 'actionFailed', detail: String(error).slice(0, 200) });
+    return json(502, { ok: false, error: { code: 'actionFailed', message: 'the mailbox action failed', detail: String(error).slice(0, 200) } });
   };
   fileBeforeMoving(store, target, action);
   const work: Promise<WebResponse> = ctx.backend.act(
@@ -1038,15 +1040,15 @@ export async function actOnMail(
     },
   );
   try {
-    const answer = await within(work, ACTION_TIMEOUT_MS);
+    const answer = await within(work, ACTION_TIMEOUT_MS, 'action');
     if (!timedOut(answer)) return answer;
     // Not known to have failed. If the mailbox does it after all, that is recorded then.
     store.recordMailAction({ ...audit, success: false, error: 'timeout' });
-    return json(504, { error: 'the mailbox did not answer in time', code: 'actionTimeout' });
+    return json(504, { ok: false, error: { code: 'actionTimeout', message: 'the mailbox did not answer in time' } });
   } catch (error) {
     // The mailbox did it and the bookkeeping failed: say so rather than report a failed action.
     log.warn(`A mailbox action could not be recorded: ${String(error).slice(0, 160)}`);
-    return json(500, { error: 'the action was applied but could not be recorded', code: 'actionFailed', detail: 'bookkeeping' });
+    return json(500, { ok: false, error: { code: 'actionFailed', message: 'the action was applied but could not be recorded', detail: 'bookkeeping' } });
   }
 }
 
@@ -1143,7 +1145,7 @@ async function handleFeedback(req: IncomingMessage, store: StateStore, ctx: Acti
   const stored = storedKey(store, ref);
   if ('refused' in stored) return stored.refused;
   const row = store.getMail(stored.key);
-  if (!row) return json(404, { error: 'not found', code: 'notFound' });
+  if (!row) return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
   // Against this record, by its key: its Message-ID alone could name another one.
   store.recordFeedback(row.messageId ?? row.dedupKey, label as 'false_positive' | 'missed' | 'correct', '', row.dedupKey);
   store.recordMcpAudit('web:feedback', ctx.client, true, row.dedupKey);
@@ -1221,13 +1223,14 @@ export function saveSignature(
   const given = body?.['text'];
   if (given !== undefined && given !== null && typeof given !== 'string') return badRequest('text must be text');
   const account = configuredAccounts().find((candidate) => candidate.username === address);
-  if (!account) return json(409, { error: 'this mailbox is not configured', code: 'unconfigured' });
+  if (!account) return json(409, { ok: false, error: { code: 'unconfigured', message: 'this mailbox is not configured' } });
   const signature = cleanSignature(typeof given === 'string' ? given : '');
   // Characters as a person counts them, so a signature with an emoji is not short-changed.
   if (Array.from(signature).length > SIGNATURE_MAX_CHARS) {
     return json(400, {
-      error: `a signature may be at most ${SIGNATURE_MAX_CHARS} characters`, code: 'signature_too_long', maxChars: SIGNATURE_MAX_CHARS,
-    });
+        ok: false,
+        error: { code: 'signature_too_long', message: `a signature may be at most ${SIGNATURE_MAX_CHARS} characters`, maxChars: SIGNATURE_MAX_CHARS },
+      });
   }
   if (signature) store.setMeta(signatureKey(account.username), signature);
   else store.deleteMeta(signatureKey(account.username));
@@ -1250,11 +1253,11 @@ async function handleReply(params: URLSearchParams, store: StateStore, ctx: Acti
 async function readTarget(
   target: MailTarget, store: StateStore, backend: WebBackend,
 ): Promise<{ live: LiveMessage } | { refused: WebResponse }> {
-  if (!target.messageId && !target.handle) return { refused: json(404, { error: 'message not found in the mailbox', code: 'actionNotFound' }) };
+  if (!target.messageId && !target.handle) return { refused: json(404, { ok: false, error: { code: 'actionNotFound', message: 'message not found in the mailbox' } }) };
   try {
-    const found = await within(liveRead(target, backend), LIVE_TIMEOUT_MS);
-    if (timedOut(found)) return { refused: json(504, { error: 'the mailbox did not return this message in time', code: 'timeout' }) };
-    if (!found) return { refused: json(404, { error: 'message not found in the mailbox', code: 'actionNotFound' }) };
+    const found = await within(liveRead(target, backend), LIVE_TIMEOUT_MS, 'live_read');
+    if (timedOut(found)) return { refused: json(504, { ok: false, error: { code: 'timeout', message: 'the mailbox did not return this message in time' } }) };
+    if (!found) return { refused: json(404, { ok: false, error: { code: 'actionNotFound', message: 'message not found in the mailbox' } }) };
     // Only a stored message found its own way is remembered where it was found; a handle never moves the record.
     if (target.row && !target.handle) rememberWhereabouts(store, target.row, found);
     return { live: found };
@@ -1387,7 +1390,7 @@ export async function forwardDraft(
     const found = target.messageId || target.handle
       ? await within(ctx.backend.attachments(
         account, target.messageId, target.row && !target.handle ? whereabouts(store, target.row) : target.hint,
-      ), LIVE_TIMEOUT_MS)
+      ), LIVE_TIMEOUT_MS, 'attachments')
       : undefined;
     if (timedOut(found) || !found) unavailable = true;
     else {
@@ -1425,10 +1428,10 @@ function sendFailure(error: unknown): WebResponse {
     // The connection ended after the message was handed over: it may have left.
     if (error.code === 'unknown') return SEND_UNCERTAIN();
     const status = { invalid: 400, not_configured: 409, rejected: 422, auth: 502, connection: 502 }[error.code];
-    return json(status, { error: error.message, code: `send_${error.code}`, ...(error.detail ? { detail: error.detail } : {}) });
+    return json(status, { ok: false, error: { code: `send_${error.code}`, message: error.message, ...(error.detail ? { detail: error.detail } : {}) } });
   }
   log.warn(`Sending failed: ${String(error).slice(0, 160)}`);
-  return json(502, { error: 'sending failed', code: 'send_connection' });
+  return json(502, { ok: false, error: { code: 'send_connection', message: 'sending failed' } });
 }
 
 /**
@@ -1488,7 +1491,7 @@ function rememberSend(id: string, outcome: Promise<WebResponse>, pace: SendPace,
 }
 
 const SEND_UNCERTAIN = (): WebResponse =>
-  json(504, { error: 'the mail server did not confirm the message; check Sent before trying again', code: 'send_timeout' });
+  json(504, { ok: false, error: { code: 'send_timeout', message: 'the mail server did not confirm the message; check Sent before trying again' } });
 
 /**
  * Wait for work until a time that may move while it runs: a send knows how
@@ -1542,12 +1545,12 @@ function sendTooLarge(why: 'files' | 'bytes', file?: string): WebResponse {
   const error = why === 'files'
     ? `a message may carry at most ${MAX_ATTACHMENTS} files`
     : file ? `with ${file} the attachments come to more than ${most}` : `the attachments come to more than ${most}`;
-  return json(413, { error, code: 'send_too_large', maxBytes: limit, maxFiles: MAX_ATTACHMENTS, ...(file ? { file } : {}) });
+  return json(413, { ok: false, error: { code: 'send_too_large', message: error, maxBytes: limit, maxFiles: MAX_ATTACHMENTS, ...(file ? { file } : {}) } });
 }
 
 /** A file a forward was to carry, named, could not be had, so nothing was sent. */
 function forwardUnavailable(status: number, error: string, file: string): WebResponse {
-  return json(status, { error: `${error}; nothing was sent`, code: 'forward_attachment_unavailable', file });
+  return json(status, { ok: false, error: { code: 'forward_attachment_unavailable', message: `${error}; nothing was sent`, file } });
 }
 
 /**
@@ -1559,8 +1562,9 @@ function forwardUnavailable(status: number, error: string, file: string): WebRes
  */
 function forwardOriginalFailed(status: 404 | 502 | 504, error: string): WebResponse {
   return json(status, {
-    error: `${error}; nothing was sent`, code: status === 404 ? 'forward_original_gone' : 'forward_original_unavailable',
-  });
+        ok: false,
+        error: { code: status === 404 ? 'forward_original_gone' : 'forward_original_unavailable', message: `${error}; nothing was sent` },
+      });
 }
 
 /** Bytes from base64 that decodes cleanly, or nothing. */
@@ -1602,7 +1606,7 @@ function uploadedFiles(value: unknown, forwarding: number): { files: OutgoingAtt
     const filename = attachmentFilename(entry.name);
     const content = strictBase64(entry.data);
     if (!content) {
-      return { refused: json(400, { error: `${filename} is not cleanly encoded in base64`, code: 'send_attachment_invalid', file: filename }) };
+      return { refused: json(400, { ok: false, error: { code: 'send_attachment_invalid', message: `${filename} is not cleanly encoded in base64`, file: filename } }) };
     }
     files.push({ filename, content, contentType: attachmentContentType(entry.type) });
   }
@@ -1637,7 +1641,7 @@ async function forwardedFiles(
   const left = (): number => Math.max(0, deadline - Date.now());
   let listed: AttachmentManifestLookup | undefined;
   try {
-    const found = await within(backend.attachments(source, messageId, hint), Math.min(LIVE_TIMEOUT_MS, left()));
+    const found = await within(backend.attachments(source, messageId, hint), Math.min(LIVE_TIMEOUT_MS, left()), 'attachments');
     if (timedOut(found)) {
       return { refused: forwardOriginalFailed(504, 'the mailbox did not list the attachments of the message being forwarded in time') };
     }
@@ -1660,14 +1664,14 @@ async function forwardedFiles(
     if (isContainer(item.contentType)) {
       return {
         refused: json(422, {
-          error: `${filename} holds other parts rather than being one file, and cannot be forwarded; nothing was sent`,
-          code: 'forward_attachment_container', file: filename,
-        }),
+        ok: false,
+        error: { code: 'forward_attachment_container', message: `${filename} holds other parts rather than being one file, and cannot be forwarded; nothing was sent`, file: filename },
+      }),
       };
     }
     let got: DownloadedAttachment | undefined;
     try {
-      const fetched = await within(backend.attachment(source, messageId, part, hint, free), left());
+      const fetched = await within(backend.attachment(source, messageId, part, hint, free), left(), 'attachment');
       if (timedOut(fetched)) return { refused: forwardUnavailable(504, `${filename} did not arrive from the mailbox in time`, filename) };
       got = fetched;
     } catch (error) {
@@ -1728,7 +1732,7 @@ export async function sendMessage(
   }
 
   if (!allowSend(ctx.client)) {
-    return { ...json(429, { error: 'too many messages; wait a minute', code: 'send_rate' }), headers: { 'retry-after': '60' } };
+    return { ...json(429, { ok: false, error: { code: 'send_rate', message: 'too many messages; wait a minute' } }), headers: { 'retry-after': '60' } };
   }
 
   // A reply leaves from the mailbox that received the original: answering
@@ -1740,14 +1744,14 @@ export async function sendMessage(
   const answering = replyKey ? resolveTarget(store, replyKey) : undefined;
   if (answering && 'refused' in answering) {
     return answering.refused.status === 404
-      ? json(404, { error: 'the message being answered was not found', code: 'notFound' }) : answering.refused;
+      ? json(404, { ok: false, error: { code: 'notFound', message: 'the message being answered was not found' } }) : answering.refused;
   }
   const original = answering?.target;
   const originalPlace: ActHint = original ? original.place : {};
   const passing = forwardKey ? resolveTarget(store, forwardKey) : undefined;
   if (passing && 'refused' in passing) {
     return passing.refused.status === 404
-      ? json(404, { error: 'the message being forwarded was not found', code: 'notFound' }) : passing.refused;
+      ? json(404, { ok: false, error: { code: 'notFound', message: 'the message being forwarded was not found' } }) : passing.refused;
   }
   const forwarded = passing?.target;
   const parts = forwardedParts(body['forwardAttachments']);
@@ -1757,10 +1761,10 @@ export async function sendMessage(
   // the owner's mailboxes; by default, the one the original arrived in.
   const address = original ? original.account.username : text(body['account'], 320) || (forwarded?.account.username ?? '');
   const account = configuredAccounts().find((candidate) => candidate.username === address);
-  if (!account) return json(409, { error: 'this mailbox is not configured', code: 'unconfigured' });
+  if (!account) return json(409, { ok: false, error: { code: 'unconfigured', message: 'this mailbox is not configured' } });
   const sending = ctx.backend.sending(account);
   if (!sending.available) {
-    return json(409, { error: 'this mailbox cannot send', code: 'send_not_configured', reason: sending.reason ?? 'no_smtp' });
+    return json(409, { ok: false, error: { code: 'send_not_configured', message: 'this mailbox cannot send', reason: sending.reason ?? 'no_smtp' } });
   }
 
   const uploads = uploadedFiles(body['attachments'], parts.length);
@@ -1835,9 +1839,9 @@ export async function sendMessage(
           if (await fileCarriesSecret(file.filename, file.contentType, file.content)) {
             if (sendId) sendJobs.delete(sendId);
             return json(403, {
-              error: `the file ${file.filename} is a key, or carries a verification code, a sign-in link or a credential, which this caller is not shown, so it is not forwarded`,
-              code: 'sensitive',
-            });
+        ok: false,
+        error: { code: 'sensitive', message: `the file ${file.filename} is a key, or carries a verification code, a sign-in link or a credential, which this caller is not shown, so it is not forwarded` },
+      });
           }
         }
       }
@@ -1880,7 +1884,7 @@ export async function sendMessage(
     let savedCopy = true;
     if (!ctx.backend.savesSentCopy(account)) {
       try {
-        const folder = await within(ctx.backend.appendSent(account, sent.copy), ACTION_TIMEOUT_MS + transferAllowanceMs(sent.copy.length));
+        const folder = await within(ctx.backend.appendSent(account, sent.copy), ACTION_TIMEOUT_MS + transferAllowanceMs(sent.copy.length), 'append_sent');
         savedCopy = !timedOut(folder) && Boolean(folder);
       } catch (error) {
         savedCopy = false;
@@ -1939,11 +1943,11 @@ async function handleDraft(req: IncomingMessage, store: StateStore, ctx: ActionC
   if (ctx.session !== 'write') return readOnly();
   const body = await readJson(req, 32 * 1024);
   if (!body) return badRequest('a JSON body is required');
-  if (!ctx.backend.assistant()) return json(503, { error: 'no model is configured', code: 'assistant_unavailable' });
+  if (!ctx.backend.assistant()) return json(503, { ok: false, error: { code: 'assistant_unavailable', message: 'no model is configured' } });
   const instruction = text(body['instruction'], 1000);
   const key = text(body['key'], 5000);
   // A new letter, or a forward's note, is written from a line of the owner's: without one there is nothing to ask.
-  if (!key && !instruction.trim()) return json(400, { error: 'say what the message should say', code: 'draftNeedsLine' });
+  if (!key && !instruction.trim()) return json(400, { ok: false, error: { code: 'draftNeedsLine', message: 'say what the message should say' } });
   const spent = assistantBudget(ctx.client);
   if (spent) return spent;
   // What is refused before the model is asked costs nothing of the budget.
@@ -1968,8 +1972,8 @@ async function handleDraft(req: IncomingMessage, store: StateStore, ctx: ActionC
     };
   }
   try {
-    const result = await within(ctx.backend.draft(input), AI_TIMEOUT_MS);
-    if (timedOut(result)) return json(504, { error: 'the model did not answer in time', code: 'assistant_timeout' });
+    const result = await within(ctx.backend.draft(input), AI_TIMEOUT_MS, 'ai_draft');
+    if (timedOut(result)) return json(504, { ok: false, error: { code: 'assistant_timeout', message: 'the model did not answer in time' } });
     store.recordMcpAudit('web:draft', ctx.client, true, key || undefined);
     return json(200, { draft: result.draft });
   } catch (error) {
@@ -1982,12 +1986,12 @@ async function handleAsk(req: IncomingMessage, store: StateStore, ctx: ActionCon
   const body = await readJson(req, 8 * 1024);
   const question = text(body?.['question'], 600).trim();
   if (!question) return badRequest('a question is required');
-  if (!ctx.backend.assistant()) return json(503, { error: 'no model is configured', code: 'assistant_unavailable' });
+  if (!ctx.backend.assistant()) return json(503, { ok: false, error: { code: 'assistant_unavailable', message: 'no model is configured' } });
   const spent = assistantBudget(ctx.client);
   if (spent) return spent;
   try {
-    const result = await within(ctx.backend.ask(store, question, { lang: ctx.lang }), AI_TIMEOUT_MS);
-    if (timedOut(result)) return json(504, { error: 'the model did not answer in time', code: 'assistant_timeout' });
+    const result = await within(ctx.backend.ask(store, question, { lang: ctx.lang }), AI_TIMEOUT_MS, 'ai_ask');
+    if (timedOut(result)) return json(504, { ok: false, error: { code: 'assistant_timeout', message: 'the model did not answer in time' } });
     store.recordMcpAudit('web:ask', ctx.client, true);
     // Each citation travels with its row, so the page can show and open it
     // without a request per source.
@@ -2030,11 +2034,11 @@ export const deviceId = (endpoint: string): string => createHash('sha256').updat
  * request of its own making.
  */
 export async function handlePush(path: string, req: IncomingMessage, store: StateStore, ctx: ActionContext): Promise<WebResponse> {
-  if (!webPushEnabled()) return json(404, { error: 'notifications are switched off on this server', code: 'pushDisabled' });
+  if (!webPushEnabled()) return json(404, { ok: false, error: { code: 'pushDisabled', message: 'notifications are switched off on this server' } });
   if (path === '/api/push/key' && req.method === 'GET') {
     return json(200, { publicKey: vapidKeys(store).publicKey });
   }
-  if (req.method !== 'POST') return json(404, { error: 'not found' });
+  if (req.method !== 'POST') return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
   const body = await readJson(req);
   const endpoint = text(body?.['endpoint'], 2100);
 
@@ -2052,7 +2056,7 @@ export async function handlePush(path: string, req: IncomingMessage, store: Stat
     if (!ctx.mayMark) return readOnly();
     const id = text(body?.['id'], 40);
     const target = store.listPushSubscriptions().find((sub) => deviceId(sub.endpoint) === id);
-    if (!target) return json(404, { error: 'not found', code: 'notFound' });
+    if (!target) return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
     store.deletePushSubscription(target.endpoint);
     store.recordMcpAudit('web:push-remove', ctx.client, true);
     return json(200, { removed: true });
@@ -2063,7 +2067,7 @@ export async function handlePush(path: string, req: IncomingMessage, store: Stat
     if (!ctx.mayMark) return readOnly();
     const id = text(body?.['id'], 40);
     const target = store.listPushSubscriptions().find((sub) => deviceId(sub.endpoint) === id);
-    if (!target) return json(404, { error: 'not found', code: 'notFound' });
+    if (!target) return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
     const label = text(body?.['label'], 60).trim() || null;
     store.renamePushSubscription(target.endpoint, label);
     store.recordMcpAudit('web:push-rename', ctx.client, true);
@@ -2081,7 +2085,7 @@ export async function handlePush(path: string, req: IncomingMessage, store: Stat
     const auth = text(keys['auth'], 100);
     // The endpoint is where this server will POST, so it is checked against
     // the push services browsers actually use before it is ever stored.
-    if (!isPushEndpoint(endpoint)) return json(400, { error: 'not a known push service', code: 'pushEndpoint' });
+    if (!isPushEndpoint(endpoint)) return json(400, { ok: false, error: { code: 'pushEndpoint', message: 'not a known push service' } });
     if (!validPushKeys(p256dh, auth)) return badRequest('subscription keys are malformed');
     const origin = requestOrigin(req);
     const saved = store.savePushSubscription({
@@ -2096,7 +2100,7 @@ export async function handlePush(path: string, req: IncomingMessage, store: Stat
       ...(origin ? { origin } : {}),
     });
     store.recordMcpAudit('web:push-subscribe', ctx.client, saved);
-    if (!saved) return json(409, { error: 'too many devices are subscribed; remove one first', code: 'pushFull' });
+    if (!saved) return json(409, { ok: false, error: { code: 'pushFull', message: 'too many devices are subscribed; remove one first' } });
     return json(200, { subscribed: true });
   }
   if (path === '/api/push/unsubscribe') {
@@ -2105,10 +2109,10 @@ export async function handlePush(path: string, req: IncomingMessage, store: Stat
     return json(200, { subscribed: false });
   }
   if (path === '/api/push/test') {
-    const result = await within(ctx.backend.testPush(store, endpoint), 20_000);
+    const result = await within(ctx.backend.testPush(store, endpoint), 20_000, 'test_push');
     return json(200, { result: timedOut(result) ? 'failed' : result });
   }
-  return json(404, { error: 'not found' });
+  return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
 }
 
 /**

@@ -31,14 +31,14 @@ export const allowManualRefresh = rateWindow(REFRESHES_PER_MINUTE);
 export async function runRefresh(
   client: string, onRefresh: (() => Promise<PollStats>) | undefined,
 ): Promise<WebResponse> {
-  if (!onRefresh) return json(503, { error: 'refresh_unavailable' });
+  if (!onRefresh) return json(503, { ok: false, error: { code: 'refresh_unavailable', message: 'refresh is not available on this server' } });
   if (!allowManualRefresh(client)) {
-    return { ...json(429, { error: 'refresh_rate_limited', code: 'refresh_rate_limited' }), headers: { 'retry-after': '60' } };
+    return { ...json(429, { ok: false, error: { code: 'refresh_rate_limited', message: 'refresh_rate_limited' } }), headers: { 'retry-after': '60' } };
   }
   try {
     return json(200, await onRefresh());
   } catch {
-    return json(502, { error: 'refresh_failed', code: 'refresh_failed' });
+    return json(502, { ok: false, error: { code: 'refresh_failed', message: 'refresh_failed' } });
   }
 }
 
@@ -65,7 +65,7 @@ export function sentView(sent: SentRow, at: string): Record<string, unknown> {
  * one, and a message mailsift never stored has no conversation here.
  */
 export function conversationOf(store: StateStore, key: string): WebResponse {
-  if (!key) return json(400, { error: 'key is required', code: 'badRequest' });
+  if (!key) return json(400, { ok: false, error: { code: 'badRequest', message: 'key is required' } });
   let row: MailRow | undefined;
   if (handleShaped(key)) {
     const resolved = resolveTarget(store, key);
@@ -74,7 +74,7 @@ export function conversationOf(store: StateStore, key: string): WebResponse {
     if (!row) return json(200, { key, threadKey: null, count: 0, omitted: 0, between: 0, messages: [] });
   } else {
     row = store.getMail(key);
-    if (!row) return json(404, { error: 'not found', code: 'notFound' });
+    if (!row) return json(404, { ok: false, error: { code: 'notFound', message: 'not found' } });
   }
   const { entries, omitted, between } = store.conversation(row);
   const current = row.dedupKey;

@@ -8,6 +8,7 @@
  *    Filter the search result client-side or the last message repeats every poll.
  */
 import { createHash } from 'node:crypto';
+import { envRaw } from '../env.js';
 import type { FetchMessageObject, ImapFlow, ListResponse } from 'imapflow';
 import { connect, connectInteractive, imapErrorText, withSession } from './connection.js';
 import { resolveFolders, toFolder, type Folder } from './folders.js';
@@ -56,7 +57,7 @@ export interface FetchFailure {
 }
 
 function intEnv(name: string, fallback: number): number {
-  const raw = Number(process.env[name]);
+  const raw = Number(envRaw(name, ''));
   return Number.isFinite(raw) && raw > 0 ? raw : fallback;
 }
 

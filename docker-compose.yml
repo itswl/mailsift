@@ -11,7 +11,7 @@ services:
     # here, then `docker compose pull` — with a pinned tag Compose will not
     # re-pull on its own. See docker-compose.build.yml to build from this
     # checkout instead.
-    image: ghcr.io/itswl/mailsift:0.6.0
+    image: ghcr.io/itswl/mailsift:0.5.3
     container_name: mailsift
     restart: unless-stopped
     init: true
@@ -20,6 +20,12 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # The root filesystem is read-only: everything the service writes lives
+    # in the two volumes below (plus scratch space in /tmp). Verified with a
+    # full poll cycle against read-only copies of both volumes.
+    read_only: true
+    tmpfs:
+      - /tmp
     environment:
       # 仅当 mailsift 前面是可信的 HTTPS 反代（它负责剥离/重写客户端自带的转发头）时设为 true；
       # 通过 SSH 隧道/仅本机使用时保持 false（默认）。见 docs/deployment.md。

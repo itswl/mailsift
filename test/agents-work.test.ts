@@ -265,7 +265,7 @@ describe('the clock', () => {
     const view = Object.create(store, { close: { value: () => undefined } }) as StateStore;
     store.takeMail('k2', 'agent:hermes', earlier(1));
     const old = fileProposal(store, { agent: 'hermes', op: 'mark_handled', args: { messageId: 'k1' }, title: 't' }).proposal;
-    store.sql.prepare('UPDATE proposals SET expires_at = ? WHERE id = ?').run(earlier(1), old.id);
+    store.testSql.prepare('UPDATE proposals SET expires_at = ? WHERE id = ?').run(earlier(1), old.id);
     const flush = vi.fn(async () => undefined);
     const clock = new AttentionClock({ openStore: () => view, flush });
     const first = await clock.tick();

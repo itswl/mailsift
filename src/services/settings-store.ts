@@ -18,6 +18,7 @@ import {
   createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual,
 } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { envText, envTextOpt } from '../env.js';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 
@@ -81,12 +82,12 @@ const emptyDocument = (): SettingsDocument => ({ values: {}, mailboxes: [] });
 // ---------------------------------------------------------------------------
 
 export function settingsDbPath(): string {
-  return process.env.STATE_DB_PATH?.trim() || 'data/mailsift.db';
+  return envText('STATE_DB_PATH', 'data/mailsift.db');
 }
 
 /** Where the encryption key lives. In the image this is a volume of its own. */
 export function settingsKeyPath(): string {
-  const configured = process.env.MAILSIFT_KEY_FILE?.trim();
+  const configured = envTextOpt('MAILSIFT_KEY_FILE');
   return resolve(configured || resolve(dirname(settingsDbPath()), 'mailsift.key'));
 }
 

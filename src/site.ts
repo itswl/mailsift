@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { dirname, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { ADMIN_COOKIE, adminCookie, adminSessionOf, routeAdmin, routeProviderRedirect } from './admin-api.js';
 import { agentPrincipal, owner, type Principal } from './agents/principal.js';
@@ -106,6 +107,9 @@ interface Bundle {
   stylePath: string;
   script: Buffer;
   style: Buffer;
+  /** The same, gzipped once at load: the page is read on phones. */
+  scriptGz: Buffer;
+  styleGz: Buffer;
   /** A short name for this build of the page: what an open page compares with to learn that a newer one is served. */
   build: string;
 }
@@ -124,7 +128,8 @@ function loadBundle(): Bundle | undefined {
     const css = readFileSync(style);
     const digest = (content: Buffer): string => createHash('sha256').update(content).digest('base64url').slice(0, 12);
     return {
-      script: js, style: css, scriptPath: `/assets/app-${digest(js)}.js`, stylePath: `/assets/app-${digest(css)}.css`,
+      script: js, style: css, scriptGz: gzipSync(js), styleGz: gzipSync(css),
+      scriptPath: `/assets/app-${digest(js)}.js`, stylePath: `/assets/app-${digest(css)}.css`,
       build: digest(Buffer.concat([js, css])),
     };
   }
@@ -359,8 +364,13 @@ async function route(req: IncomingMessage, url: URL, store: StateStore, options:
       const built = theBundle();
       // Named by a digest of what is in it: a browser may keep it for ever, and a new build is a new name.
       const cacheControl = 'public, max-age=31536000, immutable';
-      if (built && path === built.scriptPath) return { status: 200, body: built.script, contentType: 'text/javascript; charset=utf-8', cacheControl };
-      if (built && path === built.stylePath) return { status: 200, body: built.style, contentType: 'text/css; charset=utf-8', cacheControl };
+      const gzipped = /(?:^|[,\s])gzip(?:\s*;\s*q=(?!0(?:\.0+)?(?:[,\s]|$))[^,]*|,)/.test(req.headers['accept-encoding'] ?? '');
+      if (built && path === built.scriptPath) return gzipped
+        ? { status: 200, body: built.scriptGz, contentType: 'text/javascript; charset=utf-8', cacheControl, headers: { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } }
+        : { status: 200, body: built.script, contentType: 'text/javascript; charset=utf-8', cacheControl };
+      if (built && path === built.stylePath) return gzipped
+        ? { status: 200, body: built.styleGz, contentType: 'text/css; charset=utf-8', cacheControl, headers: { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } }
+        : { status: 200, body: built.style, contentType: 'text/css; charset=utf-8', cacheControl };
       return { status: 404, body: 'not found', contentType: 'text/plain; charset=utf-8', cacheControl: 'no-store' };
     }
     if (path === '/mail-frame') {
@@ -446,7 +456,9 @@ async function route(req: IncomingMessage, url: URL, store: StateStore, options:
     return {
       ...noStore(json(answered.status, good
         ? { ok: true, result: said }
-        : { ok: false, error: { code: String(said['code'] ?? 'ACTION_REFUSED'), message: String(said['error'] ?? 'refused') } })),
+        : { ok: false, error: (said['error'] && typeof said['error'] === 'object')
+            ? said['error']
+            : { code: String(said['code'] ?? 'ACTION_REFUSED'), message: String(said['error'] ?? 'refused') } })),
       ...(answered.cookie ? { cookie: answered.cookie } : {}),
       ...(answered.headers ? { headers: answered.headers } : {}),
     };

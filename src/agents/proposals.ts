@@ -102,9 +102,6 @@ function toProposal(raw: Record<string, unknown>): Proposal {
   };
 }
 
-const COLUMNS =
-  'id, created_at, agent, op, args, dedup_key, account, title, reason, status, decided_at, decided_by, decision_note, result, expires_at';
-
 export class ProposalError extends Error {
   override readonly name = 'ProposalError';
   constructor(readonly code: 'too_many' | 'too_often' | 'too_large' | 'no_proposal' | 'decided' | 'not_yours', message: string) {
@@ -129,9 +126,7 @@ export function fileProposal(
   // nonce), so the duplicate check opens this agent's waiting rows for this
   // operation — at most MAX_PENDING_PER_AGENT of them — and compares the
   // arguments as asked.
-  const waitingSameOp = store.sql.prepare(
-    `SELECT ${COLUMNS} FROM proposals WHERE agent = ? AND op = ? AND status = 'pending'`,
-  ).all(input.agent, input.op) as Array<Record<string, unknown>>;
+  const waitingSameOp = store.agents.pendingProposalRows(input.agent, input.op);
   for (const row of waitingSameOp) {
     const stored = typeof row['args'] === 'string' ? row['args'] : '';
     let plain: string;
@@ -141,36 +136,31 @@ export function fileProposal(
   // The budget is counted in plaintext bytes (args_bytes): the sealed text
   // in the row is base64 and a third larger than what was asked. Rows from
   // before the column count at their stored length, which for them was plain.
-  const waiting = store.sql.prepare(
-    `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN args_bytes > 0 THEN args_bytes ELSE length(CAST(args AS BLOB)) END), 0) AS bytes
-     FROM proposals WHERE agent = ? AND status = 'pending'`,
-  ).get(input.agent) as Record<string, unknown>;
-  if (Number(waiting['n'] ?? 0) >= MAX_PENDING_PER_AGENT) {
+  const waiting = store.agents.proposalWaitingTotals(input.agent);
+  if (waiting.n >= MAX_PENDING_PER_AGENT) {
     throw new ProposalError('too_many', `${input.agent} already has ${MAX_PENDING_PER_AGENT} proposals waiting for the owner`);
   }
-  if (Number(waiting['bytes'] ?? 0) + Buffer.byteLength(args, 'utf8') > MAX_PENDING_BYTES_PER_AGENT) {
+  if (waiting.bytes + Buffer.byteLength(args, 'utf8') > MAX_PENDING_BYTES_PER_AGENT) {
     throw new ProposalError('too_many', `what ${input.agent} has waiting for the owner already comes to more than it may keep waiting`);
   }
-  const today = store.sql.prepare('SELECT COUNT(*) AS n FROM proposals WHERE agent = ? AND created_at > ?')
-    .get(input.agent, new Date(Date.now() - 86_400_000).toISOString()) as Record<string, unknown>;
-  if (Number(today['n'] ?? 0) >= MAX_FILED_PER_DAY) {
+  const today = store.agents.proposalsFiledSince(input.agent, new Date(Date.now() - 86_400_000).toISOString());
+  if (today >= MAX_FILED_PER_DAY) {
     throw new ProposalError('too_often', `${input.agent} has asked for ${MAX_FILED_PER_DAY} things in a day, the most an agent may`);
   }
   const at = now();
-  const result = store.sql.prepare(
-    `INSERT INTO proposals (created_at, agent, op, args, dedup_key, account, title, reason, expires_at, args_bytes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    at, input.agent, input.op, sealJsonText(ARGS_PURPOSE, args), input.key ?? null, input.account ?? null, input.title.slice(0, 300),
-    (input.reason ?? '').slice(0, 500), new Date(Date.parse(at) + PROPOSAL_DAYS * 86_400_000).toISOString(),
-    Buffer.byteLength(args, 'utf8'),
-  );
+  const insertedId = store.agents.insertProposalRow({
+    at, agent: input.agent, op: input.op, args: sealJsonText(ARGS_PURPOSE, args),
+    key: input.key ?? null, account: input.account ?? null, title: input.title.slice(0, 300),
+    reason: (input.reason ?? '').slice(0, 500),
+    expiresAt: new Date(Date.parse(at) + PROPOSAL_DAYS * 86_400_000).toISOString(),
+    argsBytes: Buffer.byteLength(args, 'utf8'),
+  });
   store.touch();
-  return { proposal: getProposal(store, Number(result.lastInsertRowid))!, again: false };
+  return { proposal: getProposal(store, insertedId)!, again: false };
 }
 
 export function getProposal(store: StateStore, id: number): Proposal | undefined {
-  const raw = store.sql.prepare(`SELECT ${COLUMNS} FROM proposals WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+  const raw = store.agents.proposalRow(id);
   return raw ? toProposal(raw) : undefined;
 }
 
@@ -185,25 +175,15 @@ export interface ProposalQuery {
 
 /** Proposals, newest first; those still waiting unless said otherwise. */
 export function listProposals(store: StateStore, query: ProposalQuery = {}): Proposal[] {
-  const where: string[] = [];
-  const params: Array<string | number> = [];
-  const status = query.status ?? 'pending';
-  if (status !== 'all') { where.push('status = ?'); params.push(status); }
-  if (query.agent) { where.push('agent = ?'); params.push(query.agent); }
-  if (query.key) { where.push('dedup_key = ?'); params.push(query.key); }
-  if (query.before !== undefined) { where.push('id < ?'); params.push(query.before); }
-  return (
-    store.sql.prepare(
-      `SELECT ${COLUMNS} FROM proposals ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`,
-    ).all(...params, Math.max(1, Math.min(Math.floor(query.limit ?? 50), 200))) as Array<Record<string, unknown>>
-  ).map(toProposal);
+  const rows = store.agents.proposalListRows(
+    { status: query.status ?? 'pending', agent: query.agent, key: query.key, before: query.before },
+    Math.max(1, Math.min(Math.floor(query.limit ?? 50), 200)),
+  );
+  return rows.map(toProposal);
 }
 
 export function pendingCount(store: StateStore, agent?: string): number {
-  const row = (agent
-    ? store.sql.prepare(`SELECT COUNT(*) AS n FROM proposals WHERE status = 'pending' AND agent = ?`).get(agent)
-    : store.sql.prepare(`SELECT COUNT(*) AS n FROM proposals WHERE status = 'pending'`).get()) as Record<string, unknown> | undefined;
-  return Number(row?.['n'] ?? 0);
+  return store.agents.pendingProposalCount(agent);
 }
 
 /**
@@ -220,11 +200,9 @@ export function settleProposal(
   if (before.status !== 'pending' && before.status !== 'failed') {
     throw new ProposalError('decided', `proposal ${id} was already ${before.status}`);
   }
-  store.sql.prepare(
-    `UPDATE proposals SET status = ?, decided_at = ?, decided_by = ?, decision_note = ?, result = ?, told_agent = 0 WHERE id = ?`,
-  ).run(
-    outcome.status, now(), outcome.by, outcome.note ? outcome.note.slice(0, 500) : null,
-    outcome.result === undefined ? null : sealJsonText(RESULT_PURPOSE, JSON.stringify(outcome.result).slice(0, 20_000)), id,
+  store.agents.settleProposalRow(
+    id, outcome.status, now(), outcome.by, outcome.note ? outcome.note.slice(0, 500) : null,
+    outcome.result === undefined ? null : sealJsonText(RESULT_PURPOSE, JSON.stringify(outcome.result).slice(0, 20_000)),
   );
   // Nothing runs from a turned-down, taken-back or lapsed proposal's arguments
   // again, so they are slimmed and scrubbed. An approved one's are kept whole
@@ -334,30 +312,24 @@ export function withAskedFiles(changes: Record<string, unknown>, asked: Record<s
 }
 
 function slimArguments(store: StateStore, ids: number[]): void {
-  const read = store.sql.prepare('SELECT args FROM proposals WHERE id = ?');
-  const write = store.sql.prepare('UPDATE proposals SET args = ? WHERE id = ?');
   for (const id of ids) {
-    const row = read.get(id) as Record<string, unknown> | undefined;
-    if (!row || typeof row['args'] !== 'string') continue;
+    const stored = store.agents.proposalArgs(id);
+    if (stored === undefined) continue;
     let args: Record<string, unknown>;
     try {
-      args = JSON.parse(openJsonText(ARGS_PURPOSE, row['args'])) as Record<string, unknown>;
+      args = JSON.parse(openJsonText(ARGS_PURPOSE, stored)) as Record<string, unknown>;
     } catch {
       continue; // unreadable (a lost key): leave it sealed rather than replace it with nothing
     }
-    write.run(sealJsonText(ARGS_PURPOSE, JSON.stringify(slimmed(args))), id);
+    store.agents.setProposalArgs(id, sealJsonText(ARGS_PURPOSE, JSON.stringify(slimmed(args))));
   }
 }
 
 /** Close an agent's proposals that wait or failed, as a revoked agent's are: taken back, and slimmed. Returns how many. */
 export function withdrawAllOf(store: StateStore, agent: string, note: string): number {
-  const ids = (store.sql.prepare(`SELECT id FROM proposals WHERE agent = ? AND status IN ('pending', 'failed')`).all(agent) as Array<Record<string, unknown>>)
-    .map((row) => Number(row['id']));
+  const ids = store.agents.openProposalIdsOfAgent(agent);
   if (!ids.length) return 0;
-  store.sql.prepare(
-    `UPDATE proposals SET status = 'withdrawn', decided_at = ?, decided_by = 'mailsift', decision_note = ?
-     WHERE agent = ? AND status IN ('pending', 'failed')`,
-  ).run(now(), note, agent);
+  store.agents.withdrawAgentProposals(agent, now(), note);
   slimArguments(store, ids);
   return ids.length;
 }
@@ -373,12 +345,9 @@ export function withdrawProposal(store: StateStore, id: number, agent: string): 
 
 /** Drop the proposals nobody decided in their week. Returns how many. */
 export function expireProposals(store: StateStore, at: string = now()): number {
-  const ids = (store.sql.prepare(`SELECT id FROM proposals WHERE status = 'pending' AND expires_at <= ?`).all(at) as Array<Record<string, unknown>>)
-    .map((row) => Number(row['id']));
+  const ids = store.agents.expiredProposalIds(at);
   if (!ids.length) return 0;
-  store.sql.prepare(
-    `UPDATE proposals SET status = 'expired', decided_at = ?, decided_by = 'mailsift' WHERE status = 'pending' AND expires_at <= ?`,
-  ).run(at, at);
+  store.agents.markProposalsExpired(at);
   slimArguments(store, ids);
   store.touch();
   return ids.length;
@@ -390,22 +359,12 @@ export function expireProposals(store: StateStore, at: string = now()): number {
  * and in which words.
  */
 export function decisionsFor(store: StateStore, agent: string, limit = 50): Proposal[] {
-  const rows = (
-    store.sql.prepare(
-      `SELECT ${COLUMNS} FROM proposals WHERE agent = ? AND status NOT IN ('pending', 'withdrawn') AND told_agent = 0
-       ORDER BY decided_at ASC, id ASC LIMIT ?`,
-    ).all(agent, limit) as Array<Record<string, unknown>>
-  ).map(toProposal);
-  if (rows.length) {
-    const mark = store.sql.prepare('UPDATE proposals SET told_agent = 1 WHERE id = ?');
-    for (const row of rows) mark.run(row.id);
-  }
+  const rows = store.agents.untoldDecisionRows(agent, limit).map(toProposal);
+  for (const row of rows) store.agents.markProposalTold(row.id);
   return rows;
 }
 
 /** Whether an agent has decisions it has not been given yet: what makes a waiting list_work answer. */
 export function hasUntoldDecisions(store: StateStore, agent: string): boolean {
-  return store.sql.prepare(
-    `SELECT 1 FROM proposals WHERE agent = ? AND status NOT IN ('pending', 'withdrawn') AND told_agent = 0 LIMIT 1`,
-  ).get(agent) !== undefined;
+  return store.agents.hasUntoldDecision(agent);
 }

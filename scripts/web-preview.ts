@@ -663,7 +663,7 @@ if (!values['no-agents']) {
   if (second) takeMail(store, second.dedupKey, asHermes, 'Checking the invoice against last month’s order.');
   // One inside its hold: the owner is told in two minutes unless an agent gets there first.
   if (third) {
-    store.sql.prepare('UPDATE seen SET pushed = 0 WHERE dedup_key = ?').run(third.dedupKey);
+    store.testSql.prepare('UPDATE seen SET pushed = 0 WHERE dedup_key = ?').run(third.dedupKey);
     store.holdNotification(third.dedupKey, new Date(Date.now() + 110_000).toISOString());
   }
   // A letter that waits for the owner's word, and a batch of filing from the apprentice.

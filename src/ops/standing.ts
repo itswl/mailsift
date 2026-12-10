@@ -15,7 +15,7 @@
  *   is refused these whatever it is granted, and they are not MCP tools: the
  *   owner is a person at the page.
  */
-import type { Grant } from '../agents/grants.js';
+import type {  Grant  } from '../agents/grants.js';
 
 export interface Standing {
   grant: Grant | null | ((args: Record<string, unknown>) => Grant | null);

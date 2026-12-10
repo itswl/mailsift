@@ -20,19 +20,19 @@
  * the access audit. Because this is the one place a call is let through, no
  * door can do more than another, and none can forget to write it down.
  */
-import { McpToolError } from '../mcp-errors.js';
-import { agentPrincipal, may, owner, standing, type Principal } from '../agents/principal.js';
-import { record, type Outcome } from '../agents/ledger.js';
-import { fileProposal, getProposal, ProposalError, settleProposal, withAskedFiles, type Proposal } from '../agents/proposals.js';
-import { getAgent } from '../agents/registry.js';
-import { requestWake } from '../agents/wake.js';
-import type { Catalogue, Env } from './catalogue.js';
-import { auditTarget } from './target.js';
-import { grantFor, standingOf, type Standing } from './standing.js';
-import { sayingWithoutSecrets, subjectCarriesSecret, subjectWithoutSecrets } from '../imap/message.js';
-import type { MailRow } from '../services/state.js';
-import { resolveTarget, withLink } from '../web-actions.js';
-import { handleShaped, useHandleKey } from '../imap/mailbox.js';
+import {  McpToolError  } from '../mcp-errors.js';
+import {  agentPrincipal, may, owner, standing, type Principal  } from '../agents/principal.js';
+import {  record, type Outcome  } from '../agents/ledger.js';
+import {  fileProposal, getProposal, ProposalError, settleProposal, withAskedFiles, type Proposal  } from '../agents/proposals.js';
+import {  getAgent  } from '../agents/registry.js';
+import {  requestWake  } from '../agents/wake.js';
+import type {  Catalogue, Env  } from './catalogue.js';
+import {  auditTarget  } from './target.js';
+import {  grantFor, standingOf, type Standing  } from './standing.js';
+import {  sayingWithoutSecrets, subjectCarriesSecret, subjectWithoutSecrets  } from '../imap/message.js';
+import type {  MailRow  } from '../services/state.js';
+import {  resolveTarget, withLink  } from '../web-actions.js';
+import {  handleShaped, useHandleKey  } from '../imap/mailbox.js';
 
 /** What a caller may say of a call, in its own words: kept in the ledger, and on a message the call settles. */
 const REASON_MAX = 500;
@@ -175,6 +175,24 @@ export async function invoke(env: Env, name: string, rawArgs: unknown, options: 
     throw new McpToolError('NOT_GRANTED', `${name} needs the grant "${grant}", which for you stands on "ask": asking covers writes, and a read on ask is not read at all`);
   }
 
+  // Fail-closed accounting for writes: the intent row is written (and sealed)
+  // before anything runs. If it cannot be written — the database is locked, a
+  // disk is full — the write is refused rather than carried out unrecorded.
+  // The outcome row follows under the same name; intent rows are filtered
+  // from every view (agents/ledger.ts).
+  if (rule.effect === 'write') {
+    const intentId = record(env.store, {
+      actor: principal.actor, op: name, outcome: 'intent', reason: env.reason, via: principal.via,
+      ...(options.approved ? { proposalId: options.approved.proposalId } : {}),
+      target: auditTarget(args),
+      detail: detailOf(args),
+    });
+    if (intentId === undefined) {
+      catalogue.audited(name, false, auditTarget(args));
+      throw new McpToolError('PROVIDER_ERROR', `${name} could not be recorded, so it was not carried out`);
+    }
+  }
+
   let value: unknown;
   catalogue.ledgered = false;
   try {
@@ -302,7 +320,7 @@ export async function decide(
     });
     // An operation that writes its own line in the ledger (taking, handing over) writes it without the
     // owner's yes: that is written beside it, so the ledger says who let it through.
-    const noted = store.sql.prepare("SELECT 1 FROM ledger WHERE proposal_id = ? AND op = ? AND outcome = 'done' LIMIT 1").get(id, before.op);
+    const noted = store.agents.ledgerHasDoneRow(id, before.op) ? {} : undefined;
     if (!noted) {
       record(store, {
         actor: by, op: 'decide_proposal', outcome: 'done', key: proposal.key, account: proposal.account, via: env.principal.via,

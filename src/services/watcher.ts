@@ -33,7 +33,7 @@ import * as health from './health.js';
 import type { Sink } from './sink.js';
 import type { SentCursorRow, SentRecord, StateStore } from './state.js';
 import { getLogger } from '../logger.js';
-import { intEnv } from '../env.js';
+import { intEnv, envRaw } from '../env.js';
 import { metrics } from '../metrics.js';
 import { requestWake } from '../agents/wake.js';
 import { holdUntil } from '../agents/work.js';
@@ -501,7 +501,7 @@ export class Watcher {
 
     const pushLimit = pushThreshold();
     const digestThreshold =
-      IMPORTANCE_RANK[(process.env.DIGEST_MIN_IMPORTANCE ?? 'info') as Importance] ?? 0;
+      IMPORTANCE_RANK[envRaw('DIGEST_MIN_IMPORTANCE', 'info') as Importance] ?? 0;
     for (const [index, [message, result]] of results.entries()) {
       // A failed retry leaves the original fallback decision and digest entry
       // untouched so a later recovery can try it again. Mail handled locally
@@ -608,7 +608,7 @@ export class Watcher {
 
     const pushLimit = pushThreshold();
     const digestThreshold =
-      IMPORTANCE_RANK[(process.env.DIGEST_MIN_IMPORTANCE ?? 'info') as Importance] ?? 0;
+      IMPORTANCE_RANK[envRaw('DIGEST_MIN_IMPORTANCE', 'info') as Importance] ?? 0;
 
     const wasUnavailable = Boolean(this.state.getMeta(health.LLM_FAIL_COUNT_KEY));
     const llmOutcomes: Array<unknown | null> = [];

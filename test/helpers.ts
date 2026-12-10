@@ -91,6 +91,7 @@ export function jsonOf(answer: WebResponse): Record<string, unknown> {
   }
 }
 
+
 // ---- The action layer, called as the old page called it ----
 
 /** The credentials the old page told its two sessions apart by; a mark of one ties a device's notifications to it. */

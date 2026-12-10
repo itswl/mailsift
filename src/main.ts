@@ -9,7 +9,7 @@
  * door and the leash at the server's own keyboard: see cli.ts.
  */
 import './env.js'; // Must run first for DNS defaults.
-import { intEnv } from './env.js';
+import { intEnv, envRaw, envText, envTextOpt } from './env.js';
 import { bootstrapError } from './bootstrap.js'; // Load stored settings before other modules read them.
 import { realpathSync } from 'node:fs';
 import type { Server } from 'node:http';
@@ -102,7 +102,7 @@ async function checkConfig(): Promise<number> {
   }
 
   let outlets = 0;
-  if (process.env.FEISHU_WEBHOOK_URL?.trim()) {
+  if (envTextOpt('FEISHU_WEBHOOK_URL')) {
     outlets += 1;
     console.log('✅ Output Feishu bot: configured');
   }
@@ -125,17 +125,17 @@ async function checkConfig(): Promise<number> {
     console.log('ℹ️  No external output configured; mailsift will keep triaged mail in the web view. Browser notifications are optional.');
   }
 
-  if (process.env.LLM_API_KEY?.trim()) {
+  if (envTextOpt('LLM_API_KEY')) {
     try {
       console.log(
-        `✅ LLM: ${process.env.LLM_MODEL ?? 'deepseek-flash'} @ ` +
-          `${resolveLlmBaseUrl()}${process.env.LLM_BASE_URL?.trim() ? '' : ' (the default)'}; ` +
-          `output language: ${process.env.LLM_OUTPUT_LANGUAGE?.trim() || 'en'}`,
+        `✅ LLM: ${envRaw('LLM_MODEL', 'deepseek-flash')} @ ` +
+          `${resolveLlmBaseUrl()}${envTextOpt('LLM_BASE_URL') ? '' : ' (the default)'}; ` +
+          `output language: ${envText('LLM_OUTPUT_LANGUAGE', 'en')}`,
       );
       if (deciderConfigured()) {
         console.log(
-          `✅ Decider: ${process.env.DECIDER_MODEL ?? 'clef-flash'} @ ` +
-            `${process.env.DECIDER_BASE_URL?.trim()}; two-stage triage (decide, then summarize)`,
+          `✅ Decider: ${envRaw('DECIDER_MODEL', 'clef-flash')} @ ` +
+            `${envTextOpt('DECIDER_BASE_URL')}; two-stage triage (decide, then summarize)`,
         );
       }
     } catch (error) {
@@ -147,16 +147,16 @@ async function checkConfig(): Promise<number> {
   }
 
   console.log(
-    `   Push threshold: ${process.env.PUSH_MIN_IMPORTANCE ?? 'warning'}; ` +
-      `spam importance bonus: +${process.env.SPAM_RANK_BONUS ?? 0}`,
+    `   Push threshold: ${envRaw('PUSH_MIN_IMPORTANCE', 'warning')}; ` +
+      `spam importance bonus: +${envRaw('SPAM_RANK_BONUS', '0')}`,
   );
   const spamWarning = spamBonusWarning();
   // A warning, not a misconfiguration: report it without failing the check.
   if (spamWarning) console.log(`   ⚠️  ${spamWarning}`);
   const digest = digestHour();
   console.log(
-    `   Poll interval: ${process.env.POLL_INTERVAL_SECONDS ?? 300}s; ` +
-      `digest: ${(process.env.DIGEST_ENABLED ?? 'true').toLowerCase() === 'false' ? 'disabled' : `daily at ${digest.hour}:00 server time`}`,
+    `   Poll interval: ${envRaw('POLL_INTERVAL_SECONDS', '300')}s; ` +
+      `digest: ${envRaw('DIGEST_ENABLED', 'true').toLowerCase() === 'false' ? 'disabled' : `daily at ${digest.hour}:00 server time`}`,
   );
   if (digest.invalid !== undefined) {
     console.log(`   ⚠️  DIGEST_HOUR=${digest.invalid} is not a whole hour from 0 to 23; using ${digest.hour}.`);
@@ -176,7 +176,7 @@ async function checkConfig(): Promise<number> {
       : '   Sent folders: not read (turned off in Settings → Privacy and retention)',
   );
   console.log(
-    `   The page, the API and MCP: http://127.0.0.1:${process.env.MCP_PORT ?? 8410}/ · the owner signs in with the administrator ` +
+    `   The page, the API and MCP: http://127.0.0.1:${envRaw('MCP_PORT', '8410')}/ · the owner signs in with the administrator ` +
       'password; an agent uses a token of its own (Agents in the page, or: main.js agent <name>)',
   );
   const monitor = heartbeatUrl();
@@ -188,8 +188,8 @@ async function checkConfig(): Promise<number> {
         ? `   ⚠️  The heartbeat URL ${monitorProblem}; no heartbeat will be sent.`
         : '   External heartbeat: off (Settings → Notifications → Heartbeat URL lets a monitor notice when mailsift stops)',
   );
-  console.log(`   Total per-poll backfill limit: ${process.env.MAX_MESSAGES_PER_POLL_TOTAL ?? 500}`);
-  console.log(`   Fresh lookbacks are backfilled in chunks of ${process.env.MAX_MESSAGES_PER_LOOKBACK ?? 500}`);
+  console.log(`   Total per-poll backfill limit: ${envRaw('MAX_MESSAGES_PER_POLL_TOTAL', '500')}`);
+  console.log(`   Fresh lookbacks are backfilled in chunks of ${envRaw('MAX_MESSAGES_PER_LOOKBACK', '500')}`);
 
   return problems ? 1 : 0;
 }
@@ -204,7 +204,7 @@ async function checkConfig(): Promise<number> {
  */
 async function healthcheck(): Promise<number> {
   const port = intEnv('MCP_PORT', 8410, 0, 65_535);
-  const bind = process.env.MCP_BIND?.trim() || '127.0.0.1';
+  const bind = envText('MCP_BIND', '127.0.0.1');
   const host = ['0.0.0.0', '::', '127.0.0.1', 'localhost', ''].includes(bind) ? '127.0.0.1' : bind;
   try {
     const response = await fetch(`http://${host.includes(':') ? `[${host}]` : host}:${port}/healthz`, {
@@ -236,7 +236,7 @@ function recover(): number {
   const dropped = state.dropUndispatched();
   const cursors = state.clearCursors();
   console.log(`Cleared ${dropped} undecided records and rolled back ${cursors} UID cursors.`);
-  console.log(`The next poll will fetch and triage using INITIAL_LOOKBACK_DAYS (currently ${process.env.INITIAL_LOOKBACK_DAYS ?? 3} days).`);
+  console.log(`The next poll will fetch and triage using INITIAL_LOOKBACK_DAYS (currently ${envRaw('INITIAL_LOOKBACK_DAYS', '3')} days).`);
   return 0;
 }
 
@@ -303,11 +303,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
 
 /** Where the page is reached on this machine, for the messages in the log. */
 function setupAddress(): string {
-  return `http://127.0.0.1:${process.env.MCP_PORT ?? '8410'}`;
+  return `http://127.0.0.1:${envRaw('MCP_PORT', '8410')}`;
 }
 
 function announceSetup(code: string | undefined, setupFinished: boolean): void {
-  const port = process.env.MCP_PORT ?? '8410';
+  const port = envRaw('MCP_PORT', '8410');
   const headline = !code ? ' mailsift is waiting for setup to be finished.'
     : setupFinished ? ' mailsift is running, but no administrator password is set yet.'
     : ' mailsift is waiting to be set up.';

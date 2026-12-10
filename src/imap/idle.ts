@@ -9,6 +9,7 @@
  * running and reconciles anything a notification missed.
  */
 import { setTimeout as sleep } from 'node:timers/promises';
+import { envIsTrue, envRaw, envTextOpt } from '../env.js';
 import type { ImapFlow } from 'imapflow';
 import { sameConnection, type Account } from '../config.js';
 import { connect, imapErrorText, isTransientConnectError, listFolders } from './client.js';
@@ -24,7 +25,7 @@ export const WAKE_DEBOUNCE_MS = 1_000;
 const HEALTHY_SESSION_MS = 60_000;
 
 export function idleEnabled(): boolean {
-  return (process.env.IMAP_IDLE_ENABLED ?? 'false').toLowerCase() === 'true';
+  return envIsTrue('IMAP_IDLE_ENABLED');
 }
 
 /** Providers whose IDLE is known to miss notifications: asked every minute rather than every five. */
@@ -40,7 +41,7 @@ const MISSES_NOTIFICATIONS = new Set(['qq', 'qq_biz']);
  * whose notifications only need a safety net.
  */
 export function idleCheckMs(provider = ''): number {
-  const raw = process.env.IMAP_IDLE_CHECK_SECONDS?.trim();
+  const raw = envTextOpt('IMAP_IDLE_CHECK_SECONDS');
   const fallback = MISSES_NOTIFICATIONS.has(provider) ? 60 : 300;
   const value = raw ? Number(raw) : fallback;
   if (!Number.isFinite(value)) return fallback * 1000;
@@ -49,7 +50,7 @@ export function idleCheckMs(provider = ''): number {
 }
 
 export function idleFolderTokens(): string[] {
-  return (process.env.IMAP_IDLE_FOLDERS ?? 'INBOX')
+  return envRaw('IMAP_IDLE_FOLDERS', 'INBOX')
     .split(',')
     .map((token) => token.trim())
     .filter(Boolean);

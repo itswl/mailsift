@@ -21,6 +21,7 @@ import {
   createCipheriv, createECDH, createHmac, createPrivateKey, randomBytes, sign,
 } from 'node:crypto';
 import { getLogger } from '../logger.js';
+import { envRaw } from '../env.js';
 
 const log = getLogger('webpush');
 
@@ -142,7 +143,7 @@ const PUSH_HOST_SUFFIXES = [
 ];
 
 function allowedHostSuffixes(): string[] {
-  const extra = (process.env.WEB_PUSH_ALLOWED_HOSTS ?? '')
+  const extra = envRaw('WEB_PUSH_ALLOWED_HOSTS', '')
     .split(',').map((host) => host.trim().toLowerCase().replace(/^\.+/, '')).filter(Boolean);
   return [...PUSH_HOST_SUFFIXES, ...extra];
 }

@@ -28,7 +28,7 @@ import type { FetchMessageObject, ImapFlow, MessageAddressObject } from 'imapflo
 import { simpleParser } from 'mailparser';
 import type { Account } from '../config.js';
 import { getLogger } from '../logger.js';
-import { intEnv } from '../env.js';
+import { intEnv, envFlag, envTextOpt } from '../env.js';
 import { SENT_TEXT_CHARS, type SentAddress, type SentCursorRow, type SentRecord } from '../services/state.js';
 import type { OutgoingMail } from '../smtp.js';
 import { ownTextEnd } from './body.js';
@@ -48,7 +48,7 @@ export const SENT_LOOKBACK_MAX_DAYS = 365;
 
 /** SENT_MAIL_ENABLED: on unless switched off. Off, nothing new about sent mail is stored. */
 export function sentMailEnabled(): boolean {
-  return !['false', '0', 'no', 'off'].includes((process.env.SENT_MAIL_ENABLED ?? '').trim().toLowerCase());
+  return envFlag('SENT_MAIL_ENABLED', true);
 }
 
 /**
@@ -59,7 +59,7 @@ export function sentMailEnabled(): boolean {
  * nothing already sent takes a message off the queue.
  */
 export function sentLookbackDays(): number {
-  const raw = process.env.SENT_LOOKBACK_DAYS?.trim();
+  const raw = envTextOpt('SENT_LOOKBACK_DAYS');
   const value = raw ? Number(raw) : SENT_LOOKBACK_DEFAULT_DAYS;
   if (value === 0) return 0;
   const days = Number.isFinite(value) && value >= 1 ? Math.min(Math.floor(value), SENT_LOOKBACK_MAX_DAYS) : SENT_LOOKBACK_DEFAULT_DAYS;

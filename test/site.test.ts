@@ -137,7 +137,7 @@ describe('who a request is from, where no settings store stands behind the page'
       actor: 'agent:hermes', op: 'mark_handled', outcome: 'done', via: 'http', reason: 'a receipt; nothing to do',
     });
     // Its grants are read with each call: moved down a rung, the next one is refused.
-    store.sql.prepare('UPDATE agents SET grants = ? WHERE name = ?').run('{}', 'hermes');
+    store.testSql.prepare('UPDATE agents SET grants = ? WHERE name = ?').run('{}', 'hermes');
     const refused = await site('/v1/mark_handled', { headers: bearer(token), body: { messageId: 'k1', handled: false } });
     expect(refused.answer.status).toBe(403);
     expect(errorOf(refused.json)).toMatchObject({ code: 'NOT_GRANTED' });

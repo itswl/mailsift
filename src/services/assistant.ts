@@ -36,6 +36,7 @@ import {
   SENSITIVE_WORDS, sensitiveKindOf, SIGN_IN_LINK_SUMMARY, VERIFICATION_SUMMARY_PREFIX,
 } from '../imap/message.js';
 import { getLogger } from '../logger.js';
+import { envFlag, envRaw, envTextOpt } from '../env.js';
 import { aiGatewayHeaders } from './decider.js';
 import { redactForLlm } from './redact.js';
 import type { MailRow, StateStore } from './state.js';
@@ -92,7 +93,7 @@ const MAX_DRAFT_CHARS = 6000;
 
 /** True when an LLM is configured; the page hides the AI controls otherwise. */
 export function assistantConfigured(): boolean {
-  if (!process.env.LLM_API_KEY?.trim()) return false;
+  if (!envTextOpt('LLM_API_KEY')) return false;
   try {
     resolveLlmBaseUrl();
     return true;
@@ -105,7 +106,7 @@ export function assistantConfigured(): boolean {
 
 /** The switch triage reads, so one setting governs everything sent to the model. */
 function redactionEnabled(): boolean {
-  return (process.env.LLM_REDACT_PII ?? 'true').toLowerCase() !== 'false';
+  return envFlag('LLM_REDACT_PII', true);
 }
 
 function safe(value: string): string {
@@ -118,7 +119,7 @@ function safe(value: string): string {
  * answer is prose, and no retry: the reader can ask again.
  */
 async function complete(system: string, user: string, fetchImpl: Fetch): Promise<{ content: string; tokens: number }> {
-  if (!process.env.LLM_API_KEY?.trim()) throw new AssistantError('unavailable', 'no LLM is configured');
+  if (!envTextOpt('LLM_API_KEY')) throw new AssistantError('unavailable', 'no LLM is configured');
   let endpoint: string;
   try {
     endpoint = `${resolveLlmBaseUrl().replace(/\/$/, '')}/chat/completions`;
@@ -131,12 +132,12 @@ async function complete(system: string, user: string, fetchImpl: Fetch): Promise
     response = await fetchImpl(endpoint, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${process.env.LLM_API_KEY ?? ''}`,
+        Authorization: `Bearer ${envRaw('LLM_API_KEY', '')}`,
         'Content-Type': 'application/json',
         ...aiGatewayHeaders(),
       },
       body: JSON.stringify({
-        model: process.env.LLM_MODEL ?? 'deepseek-flash',
+        model: envRaw('LLM_MODEL', 'deepseek-flash'),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },

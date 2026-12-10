@@ -25,6 +25,7 @@ import { ImapFlow } from 'imapflow';
 import { getAccessToken } from './auth.js';
 import { needsOAuth, sameConnection, type Account } from '../config.js';
 import { getLogger } from '../logger.js';
+import { pinHost } from '../host-pin.js';
 
 const log = getLogger('imap');
 
@@ -76,9 +77,14 @@ async function authFor(account: Account): Promise<ImapAuth> {
     : { user: account.username, pass: account.password ?? '' };
 }
 
-function newClient(account: Account, auth: ImapAuth, extra: Record<string, unknown> = {}): ImapFlow {
+async function newClient(account: Account, auth: ImapAuth, extra: Record<string, unknown> = {}): Promise<ImapFlow> {
+  // The name is resolved once, here, and the connection is pinned to that
+  // address (TLS still names the host): a second, different answer from DNS
+  // between a caller's check and this connect cannot redirect the sign-in.
+  const pinned = await pinHost(account.host);
   const client = new ImapFlow({
-    host: account.host,
+    host: pinned.host,
+    ...(pinned.servername ? { servername: pinned.servername } : {}),
     port: account.port,
     secure: account.useSsl,
     auth,
@@ -239,7 +245,7 @@ export async function connect(account: Account, options: ConnectOptions = {}): P
         log.info(
           `Connecting ${account.name}${who} (${account.host}:${account.port}, auth=${account.auth}, attempt ${tried}/${maxAttempts})`,
         );
-        const opened = newClient(account, auth, options.idle
+        const opened = await newClient(account, auth, options.idle
           ? {
               // Re-enter IDLE soon after a wake-up fetch so the listening gap stays
               // short; this connection issues few commands, so the extra round
@@ -250,6 +256,10 @@ export async function connect(account: Account, options: ConnectOptions = {}): P
               missingIdleCommand: 'NOOP' as const,
             }
           : {});
+        if (stopped) {
+          hangUp(opened);
+          throw new ShuttingDownError('shutting down; no new mailbox connections');
+        }
         const deadline = setTimeout(() => { outOfTime = true; hangUp(opened); }, attemptMs);
         try {
           await attempt(opened);
@@ -377,7 +387,33 @@ export async function connectInteractive(
       inTurn(account.username, async () => { if (settled) running -= 1; else launch(); }, signal).catch(() => { running -= 1; });
     };
     const launch = (): void => {
-      const client = newClient(account, auth, { connectionTimeout: attemptMs, greetingTimeout: attemptMs });
+      void launchAttempt();
+    };
+    const launchAttempt = async (): Promise<void> => {
+      let client: ImapFlow;
+      try {
+        client = await newClient(account, auth, { connectionTimeout: attemptMs, greetingTimeout: attemptMs });
+        // Stopped while the name was being pinned: this attempt does not
+        // sign in after all, and is not left running behind the stop.
+        if (stopped) {
+          running -= 1;
+          hangUp(client);
+          return;
+        }
+      } catch (error) {
+        // Making the client failed before any attempt ran (its options, most
+        // likely): count it as this attempt's failure and move on.
+        running -= 1;
+        lastError = error;
+        if (settled) return;
+        if (started < maxAttempts) start();
+        else if (running === 0) {
+          settle();
+          signal?.removeEventListener('abort', giveUp);
+          reject(new Error(imapErrorText(lastError), { cause: lastError }));
+        }
+        return;
+      }
       racing.add(client);
       // Out of time: hang up, which fails the attempt, and it is counted as a
       // stall whatever words the library finds for a connection closed on it.

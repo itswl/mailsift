@@ -36,9 +36,9 @@ describe('the agents', () => {
     expect(made.token).toMatch(/^ms_[A-Za-z0-9_-]{32}$/);
     expect(made.agent).toMatchObject({ name: 'hermes', note: 'works the queue', active: true, role: 'assistant' });
     // Nothing in the table is the token itself.
-    const raw = store.sql.prepare('SELECT token_hash FROM agents WHERE name = ?').get('hermes') as { token_hash: string };
+    const raw = store.testSql.prepare('SELECT token_hash FROM agents WHERE name = ?').get('hermes') as { token_hash: string };
     expect(raw.token_hash).toBe(tokenDigest(made.token));
-    expect(JSON.stringify(store.sql.prepare('SELECT * FROM agents').all())).not.toContain(made.token);
+    expect(JSON.stringify(store.testSql.prepare('SELECT * FROM agents').all())).not.toContain(made.token);
     expect(agentByToken(store, made.token)?.name).toBe('hermes');
     expect(agentByToken(store, `${made.token}x`)).toBeUndefined();
     expect(agentByToken(store, '')).toBeUndefined();
@@ -349,7 +349,7 @@ describe('what the store keeps about who has a message', () => {
     store.handOver('k1', 'agent:hermes', 'needs you', false);
     expect(store.takeMail('k1', 'agent:scout', later(30))).toMatchObject({ refused: 'handed' });
     // A taking whose time has passed counts for nothing, whoever it was.
-    store.sql.prepare('UPDATE seen SET taken_until = ? WHERE dedup_key = ?').run(earlier(1), 'k2');
+    store.testSql.prepare('UPDATE seen SET taken_until = ? WHERE dedup_key = ?').run(earlier(1), 'k2');
     expect('row' in store.takeMail('k2', 'agent:scout', later(30))).toBe(true);
   });
 

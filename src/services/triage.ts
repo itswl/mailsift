@@ -23,7 +23,7 @@ import {
   type SensitiveKind,
 } from '../imap/message.js';
 import { getLogger } from '../logger.js';
-import { intEnv, timeoutMsEnv } from '../env.js';
+import { intEnv, timeoutMsEnv, envFlag, envIsTrue, envRaw, envText, envTextOpt } from '../env.js';
 import { countIdentifiers, redactForLlm } from './redact.js';
 import { CATEGORIES, canonicalCategory } from './category.js';
 import { metrics } from '../metrics.js';
@@ -134,13 +134,13 @@ export function effectiveRank(message: MailMessage, result: TriageResult): numbe
 
 /** Levels of importance that spam-folder mail is lifted by, never negative. */
 export function spamBonus(): number {
-  const configured = Number(process.env.SPAM_RANK_BONUS ?? 0);
+  const configured = Number(envRaw('SPAM_RANK_BONUS', '0'));
   return Number.isFinite(configured) ? Math.max(0, configured) : 0;
 }
 
 /** Minimum rank a message needs before it is delivered in real time. */
 export function pushThreshold(): number {
-  return IMPORTANCE_RANK[(process.env.PUSH_MIN_IMPORTANCE ?? 'warning') as Importance] ?? 1;
+  return IMPORTANCE_RANK[envRaw('PUSH_MIN_IMPORTANCE', 'warning') as Importance] ?? 1;
 }
 
 /**
@@ -157,7 +157,7 @@ export function spamBonusWarning(): string | undefined {
   const bonus = spamBonus();
   if (bonus <= 0 || IMPORTANCE_RANK.info + bonus < pushThreshold()) return undefined;
   return (
-    `SPAM_RANK_BONUS=${bonus} with PUSH_MIN_IMPORTANCE=${process.env.PUSH_MIN_IMPORTANCE ?? 'warning'} ` +
+    `SPAM_RANK_BONUS=${bonus} with PUSH_MIN_IMPORTANCE=${envRaw('PUSH_MIN_IMPORTANCE', 'warning')} ` +
     'notifies you about every spam-folder message, including the ones triage rated info. ' +
     'Spam always reaches the daily digest anyway, and a message wrongly filed as spam is rated ' +
     'warning or critical on its own, so it is delivered with SPAM_RANK_BONUS=0 too. ' +
@@ -223,7 +223,7 @@ const OUTPUT_LANGUAGES = new Map<string, string>([
  * follow the same setting, so `auto` can split digest groups across languages.
  */
 export function outputLanguageDirective(): string {
-  const raw = (process.env.LLM_OUTPUT_LANGUAGE ?? '').trim().slice(0, 40);
+  const raw = envText('LLM_OUTPUT_LANGUAGE').slice(0, 40);
   const key = raw.toLowerCase();
   if (key === 'auto') {
     return 'Write all output in the language the message itself is written in; use English when that is unclear.';
@@ -542,11 +542,11 @@ export function hidesContent(message: MailMessage, result: TriageResult): boolea
 
 /** Whether a copy forwarded in from another monitored mailbox should stay out of notifications. */
 export function suppressSelfForwards(): boolean {
-  return (process.env.SUPPRESS_SELF_FORWARDS ?? 'true').toLowerCase() !== 'false';
+  return envFlag('SUPPRESS_SELF_FORWARDS', true);
 }
 
 function skipSensitiveContent(): boolean {
-  return (process.env.LLM_SKIP_SENSITIVE ?? 'true').toLowerCase() !== 'false';
+  return envFlag('LLM_SKIP_SENSITIVE', true);
 }
 
 /**
@@ -601,7 +601,7 @@ async function callLlm(body: Record<string, unknown>): Promise<unknown> {
   const response = await fetch(`${resolveLlmBaseUrl().replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${process.env.LLM_API_KEY ?? ''}`,
+      Authorization: `Bearer ${envRaw('LLM_API_KEY', '')}`,
       'Content-Type': 'application/json',
       ...aiGatewayHeaders(),
     },
@@ -628,7 +628,7 @@ function requestBody(
 ): Record<string, unknown> {
   const twoStage = Boolean(decisions);
   const bodyChars = intEnv('LLM_BODY_CHARS', 1200, 0);
-  const redact = (process.env.LLM_REDACT_PII ?? 'true').toLowerCase() !== 'false';
+  const redact = envFlag('LLM_REDACT_PII', true);
   const safe = (value: string): string => redact ? redactForLlm(value) : value;
   const payload = {
     user_context: safe(rules.context) || '(no additional user context)',
@@ -672,7 +672,7 @@ function requestBody(
     }),
   };
   return {
-    model: process.env.LLM_MODEL ?? 'deepseek-flash',
+    model: envRaw('LLM_MODEL', 'deepseek-flash'),
     ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
     messages: [
       { role: 'system', content: twoStage ? summaryPrompt() : systemPrompt() },
@@ -703,7 +703,7 @@ async function callLlmJson(
   threadContexts: ReadonlyMap<MailMessage, ThreadContextEntry[]> | undefined,
   decisions?: ReadonlyArray<DeciderDecision | undefined>,
 ): Promise<unknown> {
-  const jsonMode = (process.env.LLM_JSON_MODE ?? 'true').toLowerCase() !== 'false';
+  const jsonMode = envFlag('LLM_JSON_MODE', true);
   try {
     return await callLlm(requestBody(messages, rules, jsonMode, threadContexts, decisions));
   } catch (error) {
@@ -747,7 +747,7 @@ async function classifyBatch(
   onDeciderResult?: LlmResultCallback,
 ): Promise<TriageResult[]> {
   if (messages.length === 0) return [];
-  if (!process.env.LLM_API_KEY?.trim()) {
+  if (!envTextOpt('LLM_API_KEY')) {
     log.warn('LLM_API_KEY is not configured; using keyword fallback for all messages.');
     return messages.map((m) => keywordFallback(m, rules));
   }
@@ -832,7 +832,7 @@ async function classifyBatch(
 
 /** Report, but never rewrite, identifiers the model repeated back to us. */
 function reportModelOutput(items: ReadonlyArray<{ summary?: string; reason?: string }>): void {
-  if ((process.env.LLM_SCAN_OUTPUT ?? 'false').toLowerCase() !== 'true') return;
+  if (!envIsTrue('LLM_SCAN_OUTPUT')) return;
   const counts: Record<string, number> = {};
   for (const item of items) {
     for (const [type, n] of Object.entries(countIdentifiers(`${item.summary ?? ''}\n${item.reason ?? ''}`))) {

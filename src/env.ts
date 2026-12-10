@@ -25,7 +25,56 @@ export function timeoutMsEnv(name: string, fallbackSeconds: number): number {
  * are X-Forwarded-* / Forwarded believed (see web-access.ts, listen.ts).
  */
 export function trustedProxy(): boolean {
-  return (process.env.TRUSTED_PROXY ?? 'false').toLowerCase() === 'true';
+  return envIsTrue('TRUSTED_PROXY');
+}
+
+/**
+ * The one place named settings are read from the environment. Settings land
+ * in process.env by projection (services/settings-runtime.ts) and are read
+ * where they are used, live; every such read goes through these helpers so
+ * the blank/unset/garbage cases are decided once, here, instead of per call
+ * site. The projection itself, bootstrap, and config's numbered-account
+ * parsing (dynamic keys) are the only direct process.env users left.
+ */
+
+/** A setting strictly set to true: 'true' (any case, trimmed), nothing else. */
+export function envIsTrue(name: string): boolean {
+  return (process.env[name] ?? '').trim().toLowerCase() === 'true';
+}
+
+/**
+ * A toggle that defaults on or off: unset means the fallback; 'false'/'0'/
+ * 'no'/'off' and the empty string (a cleared secret's tombstone) mean off;
+ * anything else means on.
+ */
+export function envFlag(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (raw === undefined) return fallback;
+  const value = raw.trim().toLowerCase();
+  if (value === 'true' || value === '1' || value === 'yes' || value === 'on') return true;
+  if (value === 'false' || value === '0' || value === 'no' || value === 'off' || value === '') return false;
+  return fallback;
+}
+
+/** A setting's text, trimmed; the fallback when unset or blank. */
+export function envText(name: string, fallback = ''): string {
+  return process.env[name]?.trim() || fallback;
+}
+
+/** A setting's text, trimmed; undefined when unset or blank. */
+export function envTextOpt(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  return value ? value : undefined;
+}
+
+/** A setting exactly as stored: the fallback only when unset (blank stays blank). */
+export function envRaw(name: string, fallback: string): string {
+  return process.env[name] ?? fallback;
+}
+
+/** A setting as a comma-separated list, trimmed and without empties. */
+export function envList(name: string): string[] {
+  return (process.env[name] ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
 }
 
 // Default DNS resolution to IPv4 first to avoid unreachable IPv6 routes in

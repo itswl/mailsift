@@ -694,7 +694,7 @@ describe('which stored record a live message is, through the real handlers', () 
     expect(unread).toMatchObject({ code: 'NOT_FOUND' });
     expect(JSON.stringify(unread)).not.toContain('attacker@evil.example');
     // Bin by the key: the look-alike is not touched, and the record is not handed to it.
-    expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'trash' } })).toMatchObject({ code: 'actionNotFound' });
+    expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'trash' } })).toMatchObject({ error: { code: 'actionNotFound' } });
     expect(where()).toEqual(['Archive#1#boss@corp.com', 'INBOX#2#attacker@evil.example']);
     expect(state.getMail('k')).toMatchObject({ folder: 'INBOX', handledAt: null });
     expect(state.placeOf('k')).toEqual({ uid: 1, uidValidity: '1' });
@@ -710,7 +710,7 @@ describe('which stored record a live message is, through the real handlers', () 
     // Deleted on the phone.
     fake.server.mail.set('INBOX', []);
     expect(JSON.stringify(await call(state, '/api/reply?key=k'))).not.toContain('attacker@evil.example');
-    expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'archive' } })).toMatchObject({ code: 'actionNotFound' });
+    expect(await call(state, '/api/action', { method: 'POST', body: { key: 'k', action: 'archive' } })).toMatchObject({ error: { code: 'actionNotFound' } });
     // The spam stays in spam, and the record stays where it was, open.
     expect(where()).toEqual(['Junk#1#attacker@evil.example']);
     expect(state.getMail('k')).toMatchObject({ folder: 'INBOX', handledAt: null });
@@ -767,7 +767,7 @@ describe('which stored record a live message is, through the real handlers', () 
     // The server moves it, and the line drops before it says so.
     fake.server.loseMoveAnswer = true;
     const one = await call(state, '/api/action', { method: 'POST', body: { key: items[0]!['handle'], action: 'inbox' } });
-    expect(one['ok']).toBeUndefined();
+    expect(one['ok']).toBe(false);
     const batch = await call(state, '/api/bulk', { method: 'POST', body: { items: [items[1]!['handle']], action: 'spam' } });
     expect(batch).toMatchObject({ done: 0 });
     expect(where()).toEqual(['INBOX#1#sender@example.com', 'Junk#1#sender@example.com']);
@@ -788,7 +788,7 @@ describe('which stored record a live message is, through the real handlers', () 
       const path = `/api/search?account=${encodeURIComponent(ME.username)}&q=invoice&folder=INBOX`;
       const { answer, json } = await callAction(state, path, { client: 'probe' });
       expect(answer.status).toBe(504);
-      expect(json).toMatchObject({ code: 'searchTimeout' });
+      expect(json).toMatchObject({ error: { code: 'searchTimeout' } });
     } finally {
       setSearchTimeout(null);
     }
@@ -1061,7 +1061,7 @@ describe('which stored record a live message is, through the real handlers', () 
     // A message without a Message-ID is filed under the id the poller makes up for it where it landed.
     put('Archive', 'no id', { id: null });
     const [plain] = await folder(state, 'Archive');
-    expect(await call(state, '/api/action', { method: 'POST', body: { key: plain!['handle'], action: 'not_spam' } })).toMatchObject({ code: 'action_not_applicable' });
+    expect(await call(state, '/api/action', { method: 'POST', body: { key: plain!['handle'], action: 'not_spam' } })).toMatchObject({ error: { code: 'action_not_applicable' } });
     expect(await call(state, '/api/action', { method: 'POST', body: { key: plain!['handle'], action: 'inbox' } })).toMatchObject({ ok: true });
     const landed = fake.server.mail.get('INBOX')!.find((m) => m.subject === 'no id')!;
     const made = fallbackMessageId(ME.username, { date: landed.date.toISOString(), subject: 'no id', from: landed.from, uid: landed.uid });

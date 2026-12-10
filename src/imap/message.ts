@@ -1,5 +1,6 @@
 /** Convert an IMAP envelope into a structured MailMessage without throwing. */
 import { createHash } from 'node:crypto';
+import { envFlag } from '../env.js';
 import type { MessageStructureObject } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { cleanBody, normalizeWhitespace } from './body.js';
@@ -775,7 +776,7 @@ export function sensitiveKindOf(subject: string, body: string): SensitiveKind | 
  * other message; the values are still redacted before the model sees them.
  */
 function secretMailEnabled(): boolean {
-  return (process.env.SENSITIVE_SECRET_MAIL ?? 'true').toLowerCase() !== 'false';
+  return envFlag('SENSITIVE_SECRET_MAIL', true);
 }
 
 /**

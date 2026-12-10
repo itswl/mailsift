@@ -734,8 +734,8 @@ function PasswordPage(): JSX.Element {
 
 function SystemPage(): JSX.Element {
   const now = overview.value;
-  const dead = useLoad((signal) => call<{ deadLetters: Array<{ deadKey: string; account: string; folder: string; subject: string | null; reason: string; createdAt: string }> }>('list_dead_letters', {}, signal).catch(() => ({ deadLetters: [] })), [], { live: true });
-  const health = useLoad((signal) => call<Record<string, unknown>>('health', {}, signal).catch(() => undefined), [], { live: true });
+  const dead = useLoad((signal) => call<{ deadLetters: Array<{ deadKey: string; account: string; folder: string; subject: string | null; reason: string; createdAt: string }> }>('list_dead_letters', {}, signal), [], { live: true });
+  const health = useLoad((signal) => call<Record<string, unknown>>('health', {}, signal), [], { live: true });
   if (!now) return <div class="page"><Spinner /></div>;
   const llm = health.data?.['llm'] as { configured?: boolean; failing?: boolean } | undefined;
   const rows: Array<[string, string, string?]> = [
@@ -751,6 +751,11 @@ function SystemPage(): JSX.Element {
       <div class="list">
         {rows.map(([label, value, tone]) => <div class="setrow" key={label}><span class="grow">{label}</span><span class={`t-strong ${tone ?? ''}`}>{value}</span></div>)}
       </div>
+      {(dead.error || health.error) && (
+        <div style="margin-top:10px">
+          <Notice tone="warn">{(dead.error ?? health.error) instanceof Error ? ((dead.error ?? health.error) as Error).message : t('error.generic', { message: '' })}</Notice>
+        </div>
+      )}
       <section class="section">
         <div class="section-head"><h2 class="t-label">{t('sys.mailboxes')}</h2></div>
         <div class="list">

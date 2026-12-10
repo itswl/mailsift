@@ -8,24 +8,24 @@
  * owner's, because they act on the owner's own device or spend the owner's
  * model budget on a question only a person at the page asks.
  */
-import { z } from 'zod';
-import { intEnv } from '../env.js';
-import { McpToolError } from '../mcp-errors.js';
-import { may } from '../agents/principal.js';
-import { listProposals, pendingCount } from '../agents/proposals.js';
-import { anyAgent, listAgents } from '../agents/registry.js';
-import { holdSeconds, listeningAgents } from '../agents/work.js';
-import { nextDigestAt } from '../services/digest.js';
-import { mailboxStatuses } from '../services/health.js';
-import { restartState, serverMode } from '../services/runtime-control.js';
-import { readSettings } from '../services/settings-store.js';
-import { HEARTBEAT_KEY } from '../services/watcher.js';
-import { htmlToText, recognise, structureOf } from '../imap/message.js';
-import { attachmentLimitBytes, MAX_ATTACHMENTS } from '../smtp.js';
-import { APP_VERSION } from '../version.js';
-import { configuredAccounts, SIGNATURE_MAX_CHARS, signatureOf, webPushEnabled } from '../web-actions.js';
-import type { Builder } from './catalogue.js';
-import { viewOfProposal } from './work.js';
+import {  z  } from 'zod';
+import {  intEnv  } from '../env.js';
+import {  McpToolError  } from '../mcp-errors.js';
+import {  may  } from '../agents/principal.js';
+import {  listProposals, pendingCount  } from '../agents/proposals.js';
+import {  anyAgent, listAgents  } from '../agents/registry.js';
+import {  holdSeconds, listeningAgents  } from '../agents/work.js';
+import {  nextDigestAt  } from '../services/digest.js';
+import {  mailboxStatuses  } from '../services/health.js';
+import {  restartState, serverMode  } from '../services/runtime-control.js';
+import {  readSettings  } from '../services/settings-store.js';
+import {  HEARTBEAT_KEY  } from '../services/watcher.js';
+import {  htmlToText, recognise, structureOf  } from '../imap/message.js';
+import {  attachmentLimitBytes, MAX_ATTACHMENTS  } from '../smtp.js';
+import {  APP_VERSION  } from '../version.js';
+import {  configuredAccounts, SIGNATURE_MAX_CHARS, signatureOf, webPushEnabled  } from '../web-actions.js';
+import type {  Builder  } from './catalogue.js';
+import {  viewOfProposal  } from './work.js';
 
 /** A code is worth showing first only while it can still be typed in. */
 const CODE_FRESH_MS = 15 * 60_000;

@@ -26,6 +26,7 @@
  * the message is given back and the owner is told then.
  */
 import type { MailMessage } from '../imap/message.js';
+import { envText, envTextOpt } from '../env.js';
 import type { MailRow, StateStore } from '../services/state.js';
 import type { TriageResult } from '../services/triage.js';
 import { listAgents, type Agent } from './registry.js';
@@ -41,7 +42,7 @@ const DEFAULT_TAKEN_MINUTES = 30;
 const LISTENING_MS = 10 * 60_000;
 
 function boundedSetting(name: string, fallback: number, min: number, max: number): number {
-  const raw = process.env[name]?.trim();
+  const raw = envTextOpt(name);
   if (!raw) return fallback;
   const value = Number(raw);
   return Number.isFinite(value) ? Math.max(min, Math.min(max, Math.floor(value))) : fallback;
@@ -83,7 +84,7 @@ export function holdUntil(store: StateStore, now = Date.now()): string | undefin
 
 // ---- What the owner is told when an agent hands a message over ----
 
-const language = (): 'zh' | 'en' => ((process.env.LLM_OUTPUT_LANGUAGE ?? 'en').trim().toLowerCase().startsWith('zh') ? 'zh' : 'en');
+const language = (): 'zh' | 'en' => (envText('LLM_OUTPUT_LANGUAGE', 'en').toLowerCase().startsWith('zh') ? 'zh' : 'en');
 
 /** The line a handed-over message leads with, in the language the summaries are written in. */
 export function handedLine(agent: string, reason: string): string {

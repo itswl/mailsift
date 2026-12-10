@@ -1,4 +1,4 @@
-/** Central process logger: levels, redaction and formatting are defined here. */
+/** Central process logger: levels, redaction and formatting are defined here. */import { envRaw } from './env.js';
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 } as const;
 type Level = keyof typeof LEVELS;
@@ -44,7 +44,7 @@ export function redactSecrets(text: string): string {
 }
 
 function currentLevel(): number {
-  const raw = (process.env.LOG_LEVEL ?? 'info').toLowerCase() as Level;
+  const raw = envRaw('LOG_LEVEL', 'info').toLowerCase() as Level;
   return LEVELS[raw] ?? LEVELS.info;
 }
 

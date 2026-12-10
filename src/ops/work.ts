@@ -3,23 +3,24 @@
  * moves on a message (take it, give it back, hand it to the owner); the
  * proposals it has waiting; and the record of what everybody did.
  */
-import { setTimeout as sleep } from 'node:timers/promises';
-import { z } from 'zod';
-import { McpToolError } from '../mcp-errors.js';
-import { everyGrant, GRANT_WORDS, GRANTS } from '../agents/grants.js';
-import { activity, storyOf } from '../agents/ledger.js';
-import { argsInView, getProposal, listProposals, ProposalError, withdrawProposal, type Proposal } from '../agents/proposals.js';
-import { SECRET_KEYS } from '../settings-catalog.js';
-import { standing } from '../agents/principal.js';
-import { workedAgent } from '../agents/registry.js';
-import { handToOwner, hasWork, holdSeconds, listWork, releaseMail, takeMail, takenMinutes } from '../agents/work.js';
-import { APP_VERSION } from '../version.js';
-import { configuredAccounts, deviceId } from '../web-actions.js';
-import { readSettings } from '../services/settings-store.js';
-import { serverZone } from './target.js';
-import type { Builder } from './catalogue.js';
-import { decide } from './gate.js';
-import { grantsOf, standingOf } from './standing.js';
+import {  setTimeout as sleep  } from 'node:timers/promises';
+import {  envText  } from '../env.js';
+import {  z  } from 'zod';
+import {  McpToolError  } from '../mcp-errors.js';
+import {  everyGrant, GRANT_WORDS, GRANTS  } from '../agents/grants.js';
+import {  activity, storyOf  } from '../agents/ledger.js';
+import {  argsInView, getProposal, listProposals, ProposalError, withdrawProposal, type Proposal  } from '../agents/proposals.js';
+import {  SECRET_KEYS  } from '../settings-catalog.js';
+import {  standing  } from '../agents/principal.js';
+import {  workedAgent  } from '../agents/registry.js';
+import {  handToOwner, hasWork, holdSeconds, listWork, releaseMail, takeMail, takenMinutes  } from '../agents/work.js';
+import {  APP_VERSION  } from '../version.js';
+import {  configuredAccounts, deviceId  } from '../web-actions.js';
+import {  readSettings  } from '../services/settings-store.js';
+import {  serverZone  } from './target.js';
+import type {  Builder  } from './catalogue.js';
+import {  decide  } from './gate.js';
+import {  grantsOf, standingOf  } from './standing.js';
 
 /** How long one list_work may be held open. Under what a proxy allows a request (Cloudflare gives a hundred seconds). */
 const MAX_WAIT_SECONDS = 50;
@@ -27,7 +28,7 @@ const WAIT_STEP_MS = 700;
 
 /** What the owner wrote for the agents that work this mailbox (Settings → Agents). */
 export function ownerInstructions(): string {
-  return (process.env.AGENT_INSTRUCTIONS ?? '').trim();
+  return envText('AGENT_INSTRUCTIONS');
 }
 
 /**
@@ -120,7 +121,7 @@ export function defineWork(b: Builder): void {
         },
         instructions: ownerInstructions()
           || 'The owner has written no instructions for agents. Settle what plainly needs nobody, and hand to the owner what needs a person.',
-        aboutOwner: (process.env.MAIL_CONTEXT ?? '').trim(),
+        aboutOwner: envText('MAIL_CONTEXT'),
         firstLook: {
           holdSeconds: holdSeconds(),
           takenForMinutes: takenMinutes(),

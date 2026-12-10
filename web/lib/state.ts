@@ -107,6 +107,8 @@ export const overview = signal<Overview | null>(readStore<Overview | null>('ms-o
 /** When what `overview` holds was read from the server; 0 for a copy kept from an earlier visit. */
 export const overviewAt = signal(0);
 export const offline = signal(false);
+/** Why the last overview refresh failed (other than being offline or signed out), or null: shown so stale counts never pass as fresh. */
+export const overviewError = signal<string | null>(null);
 
 /**
  * What this device kept of the mail goes with the session: the last overview (the queue's subjects and
@@ -136,6 +138,7 @@ export function refreshOverview(): Promise<void> {
       overview.value = next;
       overviewAt.value = Date.now();
       offline.value = false;
+      overviewError.value = null;
       // Kept for the next opening, which paints it before the network answers. Counts and the queue's
       // one-line summaries; never a code, and never the text of a message.
       writeStore('ms-overview', { ...next, codes: [], waiting: [] });
@@ -143,7 +146,10 @@ export function refreshOverview(): Promise<void> {
     } catch (error) {
       if (error instanceof ApiError && error.code === 'OFFLINE') offline.value = true;
       else if (error instanceof ApiError && error.status === 401) clearPrivateCache();
-      else throw error;
+      else {
+        overviewError.value = error instanceof Error ? error.message : String(error);
+        throw error;
+      }
     } finally {
       loading = undefined;
     }

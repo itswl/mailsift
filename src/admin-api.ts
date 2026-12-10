@@ -17,6 +17,7 @@
  * is set, never what it is.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { envFlag, envRaw, envTextOpt } from './env.js';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
@@ -109,7 +110,7 @@ export function adminSessionOf(req: IncomingMessage): string {
 }
 
 export function adminCookie(req: IncomingMessage, token: string, maxAge = ADMIN_MAX_AGE): string {
-  const setting = (process.env.WEB_COOKIE_SECURE ?? 'auto').trim().toLowerCase();
+  const setting = envRaw('WEB_COOKIE_SECURE', 'auto').trim().toLowerCase();
   const secure = setting === 'true' || (setting !== 'false' && requestChannel(req) === 'https');
   return `${ADMIN_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
@@ -117,7 +118,7 @@ export function adminCookie(req: IncomingMessage, token: string, maxAge = ADMIN_
 const noStore = (answer: WebResponse): WebResponse => ({ ...answer, cacheControl: 'no-store' });
 const ok = (value: unknown): WebResponse => noStore(json(200, value));
 const fail = (status: number, code: string, message: string, extra: Record<string, unknown> = {}): WebResponse =>
-  noStore(json(status, { error: message, code, ...extra }));
+  noStore(json(status, { ok: false, error: { code, message, ...extra } }));
 
 const redirect = (location: string, cookie?: string): WebResponse => ({
   status: 303, body: '', contentType: 'text/html; charset=utf-8', cacheControl: 'no-store',
@@ -176,7 +177,7 @@ function statePayload(req: IncomingMessage, doc: SettingsDocument, store?: State
       outlook: Boolean(doc.values['OUTLOOK_CLIENT_ID']),
     },
     channel: requestChannel(req),
-    timeZone: process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timeZone: envTextOpt('TZ') || Intl.DateTimeFormat().resolvedOptions().timeZone,
     // The devices with browser notifications on, for the channels list.
     devices: store ? store.listPushSubscriptions().length : 0,
   };
@@ -448,10 +449,9 @@ function isNonPublicAddress(address: string): boolean {
  * address. A settings-granted agent could otherwise use the connection test
  * (and later the poller) to probe the owner's own network, one IMAP login at
  * a time, and read the port map out of the failure categories. The owner may
- * still run a mail server on the LAN; this binds agents only. One residual
- * stays: the name is resolved here and again by the client, so a hostile DNS
- * could answer public here and private there — the check raises the cost from
- * a form field to owning DNS, which is the honest limit of a pre-flight check.
+ * still run a mail server on the LAN; this binds agents only. The connection
+ * layer pins its own one resolution (host-pin.ts), so a name answering public
+ * here and private at connect time cannot rebind the sign-in elsewhere.
  */
 async function agentMailboxTargetProblem(host: string | undefined, lang: Language): Promise<string | undefined> {
   const zh = lang === 'zh-CN';
@@ -466,8 +466,6 @@ async function agentMailboxTargetProblem(host: string | undefined, lang: Languag
     addresses = isIP(target) ? [target] : (await lookup(target, { all: true })).map((entry) => entry.address);
   } catch {
     // Unresolvable reaches nothing: the connection path will say so itself.
-    // (A name that resolves public here and private at connect time is the
-    // documented residual — it needs hostile DNS, not just a form field.)
     return undefined;
   }
   return addresses.length === 0 || addresses.some(isNonPublicAddress) ? denied() : undefined;
@@ -526,7 +524,8 @@ function oauthSource(doc: SettingsDocument): Record<string, string | undefined> 
 }
 
 function sendingAsked(doc: SettingsDocument): boolean {
-  return (doc.values['SMTP_ENABLED'] ?? process.env.SMTP_ENABLED ?? 'true').toLowerCase() !== 'false';
+  const stored = doc.values['SMTP_ENABLED'];
+  return stored !== undefined ? stored.toLowerCase() !== 'false' : envFlag('SMTP_ENABLED', true);
 }
 
 /** Back to the page's own origin, and only to an address of that shape. */
