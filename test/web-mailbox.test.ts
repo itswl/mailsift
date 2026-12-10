@@ -120,7 +120,7 @@ describe('listing the rest of the mailbox', () => {
     expect(listed.answer.status).toBe(200);
     expect(listed.json).toMatchObject({ account: 'me@qq.com', name: 'personal', folders: [{ path: 'INBOX', role: 'inbox', unseen: 1 }] });
     expect(listed.answer.cacheControl).toBe('no-store');
-    expect((await call(store, '/api/folders?account=other%40x.com')).json).toMatchObject({ code: 'unconfigured' });
+    expect((await call(store, '/api/folders?account=other%40x.com')).json).toMatchObject({ error: { code: 'unconfigured'  }});
   });
 
   it('lists a folder with each message\'s handle, and what was stored about the ones mailsift keeps', async () => {
@@ -134,7 +134,7 @@ describe('listing the rest of the mailbox', () => {
     expect(items[1]).toMatchObject({ handle: ONE, key: 'k1', stored: { importance: 'critical', summary: 'summary of k1', handledAt: null } });
     // Nothing listed live is stored.
     expect(store.getMail('<old@x>')).toBeUndefined();
-    expect((await call(store, '/api/folder?account=me%40qq.com')).json).toMatchObject({ code: 'badRequest' });
+    expect((await call(store, '/api/folder?account=me%40qq.com')).json).toMatchObject({ error: { code: 'badRequest'  }});
   });
 
   it('says a folder or a folder list that took too long is slow to list, not that a message was', async () => {
@@ -145,8 +145,8 @@ describe('listing the rest of the mailbox', () => {
       const page = call(store, '/api/folder?account=me%40qq.com&folder=Travel%2F2025', {}, slow);
       const list = call(store, '/api/folders?account=me%40qq.com', {}, slow);
       await vi.advanceTimersByTimeAsync(26_000);
-      expect((await page).json).toMatchObject({ code: 'folderTimeout' });
-      expect((await list).json).toMatchObject({ code: 'foldersTimeout' });
+      expect((await page).json).toMatchObject({ error: { code: 'folderTimeout'  }});
+      expect((await list).json).toMatchObject({ error: { code: 'foldersTimeout'  }});
     } finally {
       vi.useRealTimers();
     }
@@ -155,11 +155,11 @@ describe('listing the rest of the mailbox', () => {
   it('says a folder that is gone, or that changed under the pages already shown, in words of its own', async () => {
     const store = seeded();
     const gone = fake({ browse: async () => { throw new LiveMailError('folder', 'no such folder'); } });
-    expect((await call(store, '/api/folder?account=me%40qq.com&folder=Gone', {}, gone)).json).toMatchObject({ code: 'noFolder' });
+    expect((await call(store, '/api/folder?account=me%40qq.com&folder=Gone', {}, gone)).json).toMatchObject({ error: { code: 'noFolder'  }});
     const rebuilt = fake({ browse: async () => { throw new LiveMailError('cursor', 'rebuilt'); } });
     const answer = await call(store, '/api/folder?account=me%40qq.com&folder=Archive&before=4.9', {}, rebuilt);
     expect(answer.answer.status).toBe(409);
-    expect(answer.json).toMatchObject({ code: 'liveCursor' });
+    expect(answer.json).toMatchObject({ error: { code: 'liveCursor'  }});
   });
 
   it('searches the mailbox, and passes on that a search was limited to recent subjects and senders', async () => {
@@ -168,7 +168,7 @@ describe('listing the rest of the mailbox', () => {
     const { json } = await call(store, '/api/search?account=me%40qq.com&q=old', { as: 'read' }, mailbox);
     expect(json).toMatchObject({ query: 'old', total: 1, limited: { reason: 'provider', scanned: 2000 }, items: [{ handle: OLD }] });
     expect(mailbox.calls.searched).toEqual(['old']);
-    expect((await call(store, '/api/search?account=me%40qq.com&q=%20')).json).toMatchObject({ code: 'badRequest' });
+    expect((await call(store, '/api/search?account=me%40qq.com&q=%20')).json).toMatchObject({ error: { code: 'badRequest'  }});
     // Which mailbox was searched is on record, never what for.
     expect(store.listMcpAudit(5).find((row) => row.action === 'web:search')?.target).toBe('me@qq.com|');
   });
@@ -194,7 +194,7 @@ describe('listing the rest of the mailbox', () => {
     expect((await second).answer.status).toBe(200);
     const stopped = await first;
     expect(stopped.answer.status).toBe(409);
-    expect(stopped.json).toMatchObject({ code: 'superseded' });
+    expect(stopped.json).toMatchObject({ error: { code: 'superseded'  }});
   });
 
   it('stops a search only for a newer one from the same tab, not from another tab on the same address', async () => {
@@ -266,15 +266,15 @@ describe('a message named by its handle', () => {
   it('is refused when forged, when it is also a stored message\'s Message-ID, and for a mailbox not configured', async () => {
     const store = seeded();
     expect(await refusalOf(read(store, 'live:nonsense'))).toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect((await post(store, '/api/action', { key: 'live:nonsense', action: 'star' })).json).toMatchObject({ code: 'badHandle' });
+    expect((await post(store, '/api/action', { key: 'live:nonsense', action: 'star' })).json).toMatchObject({ error: { code: 'badHandle'  }});
     // A sender can write a Message-ID that spells a handle: neither is guessed.
     store.markSeen('k9', 'me@qq.com', 'look-alike');
     store.recordOutcome('k9', 'info', false, { messageId: OLD, folder: 'INBOX' });
     expect(await refusalOf(read(store, OLD))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('ambiguousHandle') });
-    expect((await post(store, '/api/action', { key: OLD, action: 'star' })).json).toMatchObject({ code: 'ambiguousHandle' });
+    expect((await post(store, '/api/action', { key: OLD, action: 'star' })).json).toMatchObject({ error: { code: 'ambiguousHandle'  }});
     const elsewhere = liveHandle({ account: 'other@x.com', folder: 'INBOX', uidValidity: '1', uid: 1, messageId: '<a@x>' });
     expect(await refusalOf(read(store, elsewhere))).toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
-    expect((await post(store, '/api/action', { key: elsewhere, action: 'star' })).json).toMatchObject({ code: 'unconfigured' });
+    expect((await post(store, '/api/action', { key: elsewhere, action: 'star' })).json).toMatchObject({ error: { code: 'unconfigured'  }});
   });
 
   it('is refused once the message is no longer where the folder listed it', async () => {
@@ -289,9 +289,9 @@ describe('a message named by its handle', () => {
     // The composer, which reads the same message through the action layer, is told in the layer's own code.
     const draft = await call(store, `/api/reply?key=${encodeURIComponent(OLD)}`, {}, moved);
     expect(draft.answer.status).toBe(409);
-    expect(draft.json).toMatchObject({ code: 'liveStale', reason: 'moved' });
+    expect(draft.json).toMatchObject({ error: { code: 'liveStale', reason: 'moved'  }});
     const acted = await post(store, '/api/action', { key: OLD, action: 'star' }, moved);
-    expect(acted.json).toMatchObject({ code: 'liveStale', reason: 'stale' });
+    expect(acted.json).toMatchObject({ error: { code: 'liveStale', reason: 'stale'  }});
     // Refused, and on record as refused.
     expect(store.listMailActions(1)[0]).toMatchObject({ action: 'star', success: false, messageId: '<old@x>' });
   });
@@ -320,9 +320,9 @@ describe('a message named by its handle', () => {
     const store = seeded();
     const refused = await post(store, '/api/handled', { key: OLD, handled: true });
     expect(refused.answer.status).toBe(409);
-    expect(refused.json).toMatchObject({ code: 'notStored' });
-    expect((await post(store, '/api/snooze', { key: OLD, until: 'now' })).json).toMatchObject({ code: 'notStored' });
-    expect((await post(store, '/api/feedback', { key: OLD, label: 'correct' })).json).toMatchObject({ code: 'notStored' });
+    expect(refused.json).toMatchObject({ error: { code: 'notStored'  }});
+    expect((await post(store, '/api/snooze', { key: OLD, until: 'now' })).json).toMatchObject({ error: { code: 'notStored'  }});
+    expect((await post(store, '/api/feedback', { key: OLD, label: 'correct' })).json).toMatchObject({ error: { code: 'notStored'  }});
     const marked = await post(store, '/api/handled', { key: ONE, handled: true });
     expect(marked.json).toMatchObject({ key: 'k1', handled: true });
   });
@@ -460,7 +460,7 @@ describe('many messages at once', () => {
     expect(store.getMail('k2')).toMatchObject({ snoozedUntil: null });
     expect(store.getMail('k2')?.handledAt).not.toBeNull();
     expect(store.getMail('k3')?.snoozedUntil).toBe(later);
-    expect((await post(store, '/api/bulk', { items: ['k3'], action: 'snooze', until: '2020-01-01T00:00:00Z' }, mailbox)).json).toMatchObject({ code: 'snoozePast' });
+    expect((await post(store, '/api/bulk', { items: ['k3'], action: 'snooze', until: '2020-01-01T00:00:00Z' }, mailbox)).json).toMatchObject({ error: { code: 'snoozePast'  }});
     expect(store.listMcpAudit(20).filter((row) => row.action === 'web:snooze')).toHaveLength(1);
   });
 
@@ -476,12 +476,12 @@ describe('many messages at once', () => {
   it('is refused to a read session, beyond a hundred messages, and without a destination for a move', async () => {
     const store = stored();
     const { asked, mailbox } = batches();
-    expect((await post(store, '/api/bulk', { items: ['k1'], action: 'archive' }, mailbox, 'read')).json).toMatchObject({ code: 'readOnly' });
-    expect((await post(store, '/api/bulk', { items: ['k1'], action: 'done' }, mailbox, 'read')).json).toMatchObject({ code: 'readOnly' });
+    expect((await post(store, '/api/bulk', { items: ['k1'], action: 'archive' }, mailbox, 'read')).json).toMatchObject({ error: { code: 'readOnly'  }});
+    expect((await post(store, '/api/bulk', { items: ['k1'], action: 'done' }, mailbox, 'read')).json).toMatchObject({ error: { code: 'readOnly'  }});
     const many = Array.from({ length: 101 }, (_, n) => `k${n}`);
-    expect((await post(store, '/api/bulk', { items: many, action: 'star' }, mailbox)).json).toMatchObject({ code: 'bulk_too_many' });
-    expect((await post(store, '/api/bulk', { items: ['k1'], action: 'move' }, mailbox)).json).toMatchObject({ code: 'badRequest' });
-    expect((await post(store, '/api/bulk', { items: ['k1'], action: 'delete' }, mailbox)).json).toMatchObject({ code: 'badRequest' });
+    expect((await post(store, '/api/bulk', { items: many, action: 'star' }, mailbox)).json).toMatchObject({ error: { code: 'bulk_too_many'  }});
+    expect((await post(store, '/api/bulk', { items: ['k1'], action: 'move' }, mailbox)).json).toMatchObject({ error: { code: 'badRequest'  }});
+    expect((await post(store, '/api/bulk', { items: ['k1'], action: 'delete' }, mailbox)).json).toMatchObject({ error: { code: 'badRequest'  }});
     expect(asked).toEqual([]);
   });
 
