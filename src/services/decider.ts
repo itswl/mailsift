@@ -25,7 +25,10 @@
 import type { Rules } from '../config.js';
 import { SENSITIVE_WORDS, sensitiveKindOf, type MailMessage } from '../imap/message.js';
 import { getLogger } from '../logger.js';
-import { canonicalCategory, redactForLlm, type Category } from './triage.js';
+import { intEnv, timeoutMsEnv } from '../env.js';
+import { canonicalCategory, type Category } from './category.js';
+import { redactForLlm } from './redact.js';
+import { metrics } from '../metrics.js';
 import type { Importance } from '../config.js';
 
 const log = getLogger('decider');
@@ -176,7 +179,8 @@ export async function askDecision(
   const endpoint = (options.endpoint ?? deciderEndpoint()).trim().replace(/\/+$/, '');
   const token = options.token ?? process.env.DECIDER_API_TOKEN ?? '';
   const model = (options.model ?? process.env.DECIDER_MODEL ?? 'clef-flash').trim();
-  const timeout = options.timeoutMs ?? Number(process.env.DECIDER_TIMEOUT_SECONDS ?? 15) * 1000;
+  const timeout = options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs : timeoutMsEnv('DECIDER_TIMEOUT_SECONDS', 15);
   const started = Date.now();
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -187,13 +191,18 @@ export async function askDecision(
       ...(options.headers ?? {}),
     },
     body: JSON.stringify({ model, state, questions }),
+    redirect: 'manual',
     signal: AbortSignal.timeout(timeout),
   });
   if (!response.ok) {
+    metrics.addCounter('mailsift.decider.requests', 1, { outcome: 'error' });
+    metrics.recordHistogram('mailsift.decider.duration_ms', Date.now() - started, { outcome: 'error' });
     const body = (await response.text()).slice(0, 400);
     throw new Error(`decider HTTP ${response.status}: ${describeRefusal(body) || body.slice(0, 200)}`);
   }
   const { answers, inputTokens } = answersOf((await response.json()) as DecisionResponse);
+  metrics.addCounter('mailsift.decider.requests', 1, { outcome: 'ok' });
+  metrics.recordHistogram('mailsift.decider.duration_ms', Date.now() - started, { outcome: 'ok' });
   return { answers, inputTokens, ms: Date.now() - started };
 }
 
@@ -240,7 +249,7 @@ function clamp01(value: number): number {
 
 /** Build the per-message state, mirroring the payload the summary stage sends. */
 function decisionState(message: MailMessage, rules: Rules): Record<string, unknown> {
-  const bodyChars = Number(process.env.LLM_BODY_CHARS ?? 1200);
+  const bodyChars = intEnv('LLM_BODY_CHARS', 1200, 0);
   const redact = (process.env.LLM_REDACT_PII ?? 'true').toLowerCase() !== 'false';
   const safe = (value: string): string => (redact ? redactForLlm(value) : value);
   const kind = sensitiveKindOf(message.subject, message.body);

@@ -8,7 +8,7 @@
  * send can be taken back for five seconds.
  */
 import type { JSX } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import { ApiError, call } from '../lib/api.ts';
 import type { ComposeStart } from '../lib/compose.ts';
 import { startCompose } from '../lib/compose.ts';
@@ -61,6 +61,9 @@ function readFile(file: File): Promise<File64> {
 function People(props: { label: string; value: string; onChange: (value: string) => void; autofocus?: boolean }): JSX.Element {
   const [found, setFound] = useState<Contact[]>([]);
   const [at, setAt] = useState(0);
+  const uid = useId();
+  const listboxId = `${uid}-listbox`;
+  const optionId = (index: number): string => `${uid}-option-${index}`;
   const timer = useRef(0);
   const last = props.value.split(/[,;，；]/).pop()?.trim() ?? '';
   useEffect(() => {
@@ -81,7 +84,8 @@ function People(props: { label: string; value: string; onChange: (value: string)
       <span>{props.label}</span>
       <input
         type="text" inputMode="email" autocapitalize="off" autocorrect="off" spellcheck={false} value={props.value} data-autofocus={props.autofocus ? '' : undefined}
-        aria-label={props.label} role="combobox" aria-expanded={found.length > 0}
+        aria-label={props.label} role="combobox" aria-expanded={found.length > 0} aria-controls={found.length > 0 ? listboxId : undefined}
+        aria-activedescendant={found[at] ? optionId(at) : undefined} aria-autocomplete="list"
         onInput={(event) => props.onChange((event.target as HTMLInputElement).value)}
         onBlur={() => window.setTimeout(() => setFound([]), 150)}
         onKeyDown={(event) => {
@@ -93,9 +97,9 @@ function People(props: { label: string; value: string; onChange: (value: string)
         }}
       />
       {found.length > 0 && (
-        <div class="suggest" role="listbox">
+        <div class="suggest" role="listbox" id={listboxId}>
           {found.map((contact, index) => (
-            <button key={contact.address} role="option" aria-selected={index === at} onMouseDown={(event) => { event.preventDefault(); take(contact); }}>
+            <button type="button" id={optionId(index)} tabIndex={-1} key={contact.address} role="option" aria-selected={index === at} onMouseDown={(event) => { event.preventDefault(); take(contact); }}>
               <span class="t-strong">{contact.name || contact.address}</span>{contact.name && <span class="ink-3"> · {contact.address}</span>}
             </button>
           ))}
@@ -155,8 +159,8 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
     let live = true;
     const language = lang.value;
     const read = start.mode === 'forward'
-      ? call<Record<string, any>>('prepare_forward', { messageId: start.messageId, language })
-      : call<Record<string, any>>('prepare_reply', { messageId: start.messageId, mode: start.mode, language });
+      ? call<Record<string, unknown>>('prepare_forward', { messageId: start.messageId, language })
+      : call<Record<string, unknown>>('prepare_reply', { messageId: start.messageId, mode: start.mode, language });
     read.then((base) => {
       if (!live) return;
       if (!kept && !start.proposal) {
@@ -254,10 +258,10 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
         // An agent's letter that the owner changed goes in the owner's name, and settles what the agent asked.
         if (start.proposal) {
           const { id: _id, ...changes } = letter;
-          const answer = await call<{ error?: { message: string } }>('decide_proposal', { id: start.proposal.id, decision: 'approve', changes });
+          const answer = await call<{ error?: { message: string } }>('decide_proposal', { id: start.proposal.id, decision: 'approve', changes }, undefined, { timeoutMs: 120_000 });
           if (answer.error) throw new ApiError('ACTION_REFUSED', answer.error.message, 409);
         } else {
-          await call('send_mail', letter);
+          await call('send_mail', letter, undefined, { timeoutMs: 120_000 });
         }
         tick();
         writeStore(draftKey, null);
@@ -290,7 +294,7 @@ export function Compose(props: { start: ComposeStart; onClose: () => void }): JS
     try {
       const answer = await call<{ draft: string }>('draft_reply', {
         ...(start.messageId && start.mode !== 'forward' ? { messageId: start.messageId } : {}), instruction, ...(subject ? { subject } : {}),
-      });
+      }, undefined, { timeoutMs: 120_000 });
       setText(answer.draft);
     } catch (error) { sayFailed(error); } finally { setDrafting(false); }
   };

@@ -169,7 +169,10 @@ export function getOAuthProvider(
           'with the redirect URI http://localhost, and enter it under Settings → Mailboxes → Gmail and Outlook sign-in.',
       );
     }
-    const tenant = source.OUTLOOK_TENANT?.trim() || 'common';
+    // The tenant is a single path segment of Microsoft's URLs: anything but a
+    // plain tenant name or ID is refused here rather than spliced into a URL.
+    const tenantRaw = source.OUTLOOK_TENANT?.trim() || 'common';
+    const tenant = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(tenantRaw) ? tenantRaw : 'common';
     return {
       name: 'outlook',
       authorizeUrl: `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/authorize`,
@@ -230,8 +233,7 @@ export class TokenStore {
   async save(username: string, record: TokenRecord): Promise<void> {
     const queueKey = this.path ?? `sqlite:${process.env.STATE_DB_PATH?.trim() || 'data/mailsift.db'}`;
     const previous = TokenStore.saveQueues.get(queueKey) ?? Promise.resolve();
-    let current: Promise<void>;
-    current = previous.catch(() => undefined).then(async () => {
+    const current: Promise<void> = previous.catch(() => undefined).then(async () => {
       if (!this.path) {
         updateOAuthTokens((raw) => {
           const all = parseTokenStore(raw ? JSON.parse(raw) as unknown : {});
@@ -319,6 +321,9 @@ async function postToken(provider: OAuthProvider, body: Record<string, string>):
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params,
+    // A token endpoint never redirects legitimately; a 3xx here is treated as
+    // the failure it is (response.ok is false), never followed with the body.
+    redirect: 'manual',
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) {

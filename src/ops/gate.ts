@@ -10,8 +10,10 @@
  *   a proposal, and the agent is told so. The owner carries it out, or not;
  * - an agent whose grant is `off`: it is refused, with `NOT_GRANTED`.
  *
- * Reading runs for anyone whose token is good. What is the owner's alone is
- * refused to an agent whatever it is granted (`OWNER_ONLY`).
+ * Reading runs for anyone whose token is good, except a read that itself
+ * stands on a grant: on `ask` it is refused rather than run, there being no
+ * proposal for a read to wait in. What is the owner's alone is refused to an
+ * agent whatever it is granted (`OWNER_ONLY`).
  *
  * Whatever came of it is written down: every change in the ledger, under the
  * caller's own name and with its reason, and every call, reads included, in
@@ -24,7 +26,8 @@ import { record, type Outcome } from '../agents/ledger.js';
 import { fileProposal, getProposal, ProposalError, settleProposal, withAskedFiles, type Proposal } from '../agents/proposals.js';
 import { getAgent } from '../agents/registry.js';
 import { requestWake } from '../agents/wake.js';
-import { auditTarget, buildCatalogue, type Catalogue, type Env } from './catalogue.js';
+import type { Catalogue, Env } from './catalogue.js';
+import { auditTarget } from './target.js';
 import { grantFor, standingOf, type Standing } from './standing.js';
 import { sayingWithoutSecrets, subjectCarriesSecret, subjectWithoutSecrets } from '../imap/message.js';
 import type { MailRow } from '../services/state.js';
@@ -118,7 +121,10 @@ function keyOf(env: Env, messageId: string, account?: string): string | undefine
  * throws a typed error for everything else.
  */
 export async function invoke(env: Env, name: string, rawArgs: unknown, options: InvokeOptions = {}): Promise<unknown> {
-  const catalogue = options.catalogue ?? buildCatalogue(env);
+  // Built lazily, and only here: a static import of buildCatalogue would
+  // close the cycle catalogue → work → gate → catalogue. Doors that already
+  // hold a catalogue (MCP) pass it in and never pay the import.
+  const catalogue = options.catalogue ?? (await import('./catalogue.js')).buildCatalogue(env);
   const op = catalogue.operations.get(name);
   const rule = standingOf(name);
   const principal = env.principal;
@@ -161,6 +167,13 @@ export async function invoke(env: Env, name: string, rawArgs: unknown, options: 
     throw new McpToolError('NOT_GRANTED', `${name} needs the grant "${grant}", which you are not given`);
   }
   if (mode === 'ask' && rule.effect === 'write') return propose(env, name, rule, args, catalogue);
+  // A read that stands on a grant does not run on `ask` either: there is no
+  // proposal a read could wait for, and running it would make ask mean on.
+  // Reads that need no grant (`grant` null) are unaffected.
+  if (mode === 'ask' && grant) {
+    catalogue.audited(name, false, auditTarget(args));
+    throw new McpToolError('NOT_GRANTED', `${name} needs the grant "${grant}", which for you stands on "ask": asking covers writes, and a read on ask is not read at all`);
+  }
 
   let value: unknown;
   catalogue.ledgered = false;

@@ -20,8 +20,21 @@
  * letter itself is kept with the conversation, where the owner's own mail is.
  * The access audit (every call, reads included) is a different table and
  * stays what it was.
+ *
+ * The rows are sealed into a chain: each carries the previous row's hash and
+ * its own, over its plain fields. Rewriting a row, or deleting one from the
+ * middle, breaks verification (`ledgerChainStatus`, shown by `health`);
+ * prune() moves the anchor to the newest row it removes and logs that hash,
+ * so the removed stretch is witnessed outside the database too. This is
+ * tamper-evidence against casual edits and stray scripts, not against a
+ * writer who holds the whole database and recomputes the chain: against that
+ * only an outside witness helps, and the log line is the start of one.
  */
-import type { StateStore } from '../services/state.js';
+import { createHash } from 'node:crypto';
+import { LEDGER_ANCHOR_KEY, type StateStore } from '../services/state.js';
+import { getLogger } from '../logger.js';
+
+const log = getLogger('ledger');
 
 export type Outcome = 'done' | 'asked' | 'refused' | 'failed';
 
@@ -61,24 +74,87 @@ export interface LedgerEntry {
 const cut = (value: string | null | undefined, max: number): string | null =>
   value === null || value === undefined || value === '' ? null : value.slice(0, max);
 
-/** Write one row. Failing to write it must never undo what it records: the caller has already done the thing. */
+/** The stored form of a row's plain fields: what is hashed is exactly what is kept. */
+interface LedgerFields {
+  at: string; actor: string; op: string; outcome: string;
+  key: string | null; account: string | null; target: string | null;
+  detail: string | null; reason: string | null; proposalId: number | null; via: string | null;
+}
+
+function ledgerHash(prev: string | null, f: LedgerFields): string {
+  const parts = [prev ?? '', f.at, f.actor, f.op, f.outcome, f.key ?? '', f.account ?? '', f.target ?? '',
+    f.detail ?? '', f.reason ?? '', f.proposalId === null ? '' : String(f.proposalId), f.via ?? ''];
+  return createHash('sha256').update(parts.join('\x1f'), 'utf8').digest('hex');
+}
+
+/** Write one row, sealed to the row before it. Failing to write it must never undo what it records: the caller has already done the thing. */
 export function record(store: StateStore, entry: LedgerInput): number | undefined {
+  const fields: LedgerFields = {
+    at: entry.at ?? new Date().toISOString(), actor: entry.actor.slice(0, 80), op: entry.op.slice(0, 80),
+    outcome: entry.outcome,
+    key: cut(entry.key, 1400), account: cut(entry.account, 320), target: cut(entry.target, 500),
+    detail: entry.detail && Object.keys(entry.detail).length ? JSON.stringify(entry.detail).slice(0, 2000) : null,
+    reason: cut(entry.reason, 500), proposalId: entry.proposalId ?? null, via: cut(entry.via, 20),
+  };
   try {
-    const result = store.sql.prepare(
-      `INSERT INTO ledger (at, actor, op, outcome, dedup_key, account, target, detail, reason, proposal_id, via)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      entry.at ?? new Date().toISOString(), entry.actor.slice(0, 80), entry.op.slice(0, 80), entry.outcome,
-      cut(entry.key, 1400), cut(entry.account, 320), cut(entry.target, 500),
-      entry.detail && Object.keys(entry.detail).length ? JSON.stringify(entry.detail).slice(0, 2000) : null,
-      cut(entry.reason, 500), entry.proposalId ?? null, cut(entry.via, 20),
-    );
+    // Reading the previous seal and writing this row are one transaction, so
+    // two writers in this process (and, via BEGIN IMMEDIATE, across them)
+    // cannot both seal onto the same predecessor and fork the chain.
+    const id = store.transaction(() => {
+      const last = store.sql.prepare('SELECT hash FROM ledger WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1').get() as
+        | Record<string, unknown> | undefined;
+      const prev = typeof last?.['hash'] === 'string' ? last['hash'] : null;
+      const hash = ledgerHash(prev, fields);
+      const result = store.sql.prepare(
+        `INSERT INTO ledger (at, actor, op, outcome, dedup_key, account, target, detail, reason, proposal_id, via, prev_hash, hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        fields.at, fields.actor, fields.op, fields.outcome, fields.key, fields.account, fields.target,
+        fields.detail, fields.reason, fields.proposalId, fields.via, prev, hash,
+      );
+      return Number(result.lastInsertRowid);
+    });
     store.touch();
-    return Number(result.lastInsertRowid);
+    return id;
   } catch (error) {
-    console.error(`The ledger row for ${entry.op} could not be written: ${String(error).slice(0, 160)}`);
+    log.error(`The ledger row for ${entry.op} could not be written: ${String(error).slice(0, 160)}`);
     return undefined;
   }
+}
+
+/**
+ * Whether the sealed rows still verify, oldest first. Rows from before the
+ * chain existed carry no hash and are passed over; verification resumes from
+ * prune()'s anchor when one is stored. `brokenId` names the first row that
+ * does not verify: rewritten, or with a predecessor rewritten or removed.
+ */
+export function ledgerChainStatus(store: StateStore): { ok: boolean; rows: number; sealed: number; brokenId?: number } {
+  const rows = store.sql.prepare(
+    `SELECT id, at, actor, op, outcome, dedup_key, account, target, detail, reason, proposal_id, via, prev_hash, hash
+     FROM ledger ORDER BY id ASC`,
+  ).all() as Array<Record<string, unknown>>;
+  let expected: string | null = store.getMeta(LEDGER_ANCHOR_KEY) ?? null;
+  let sealed = 0;
+  for (const raw of rows) {
+    const hash = typeof raw['hash'] === 'string' ? raw['hash'] : null;
+    if (!hash) continue;
+    sealed += 1;
+    const prev = typeof raw['prev_hash'] === 'string' ? raw['prev_hash'] : null;
+    const id = Number(raw['id']);
+    if (expected !== null && prev !== expected) return { ok: false, rows: rows.length, sealed, brokenId: id };
+    const recomputed = ledgerHash(prev, {
+      at: String(raw['at'] ?? ''), actor: String(raw['actor'] ?? ''), op: String(raw['op'] ?? ''),
+      outcome: String(raw['outcome'] ?? ''),
+      key: (raw['dedup_key'] as string) ?? null, account: (raw['account'] as string) ?? null,
+      target: (raw['target'] as string) ?? null, detail: (raw['detail'] as string) ?? null,
+      reason: (raw['reason'] as string) ?? null,
+      proposalId: raw['proposal_id'] === null || raw['proposal_id'] === undefined ? null : Number(raw['proposal_id']),
+      via: (raw['via'] as string) ?? null,
+    });
+    if (recomputed !== hash) return { ok: false, rows: rows.length, sealed, brokenId: id };
+    expected = hash;
+  }
+  return { ok: true, rows: rows.length, sealed };
 }
 
 function toEntry(raw: Record<string, unknown>): LedgerEntry {

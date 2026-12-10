@@ -281,7 +281,11 @@ svg { display: block; flex: none; }
 
 .mail-row { position: relative; display: flex; gap: 12px; padding: 14px 16px; cursor: pointer; background: var(--card); transition: background 0.1s; touch-action: pan-y; }
 .mail-row:hover { background: var(--subtle); }
-.mail-row[aria-current="true"] { background: var(--accent-soft); }
+.mail-row:has(> .mail-row-main[aria-current="true"]) { background: var(--accent-soft); }
+/* The row's main stretch is a real button; the ring beside it stands outside it. */
+.mail-row-main { display: block; flex: 1; min-width: 0; text-align: left; }
+.mail-row-main > .grow { display: block; }
+.mail-row-main.live { display: flex; gap: 12px; align-items: flex-start; }
 .mail-row.handled .mail-who, .mail-row.handled .mail-what { color: var(--ink-3); font-weight: 500; }
 /* Shown already above on the page, as needing the owner: kept in the list of everything, quieter. */
 .mail-row.muted { opacity: 0.5; }

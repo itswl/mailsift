@@ -11,6 +11,7 @@
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getLogger } from '../logger.js';
+import { intEnv } from '../env.js';
 
 const log = getLogger('delivery');
 
@@ -30,8 +31,7 @@ export interface RetryState {
 }
 
 export function retryAttempts(): number {
-  const raw = Number(process.env.SINK_RETRY_ATTEMPTS ?? 3);
-  return Number.isFinite(raw) && raw >= 1 ? Math.min(Math.floor(raw), 5) : 3;
+  return intEnv('SINK_RETRY_ATTEMPTS', 3, 1, 5);
 }
 
 export function isRetryableStatus(status: number): boolean {

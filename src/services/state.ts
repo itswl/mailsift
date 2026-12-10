@@ -5,7 +5,7 @@
  * The main service and MCP share this database, and atomic updates protect cursor
  * writes and the "mark only after triage" invariant.
  */
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 
@@ -26,6 +26,18 @@ import type { AttachmentInfo, AttachmentManifest, MailMessage } from '../imap/me
 import type { TriageResult } from './triage.js';
 
 const log = getLogger('state');
+
+/**
+ * The state file holds tokens' hashes, proposal arguments and the ledger:
+ * owner-read only, whatever umask the process started with (the settings
+ * store already narrows its own file; the WAL sidecars are this file's too).
+ */
+function restrictDbPermissions(path: string): void {
+  if (path === ':memory:') return;
+  for (const suffix of ['', '-wal', '-shm']) {
+    try { chmodSync(`${path}${suffix}`, 0o600); } catch { /* not created yet */ }
+  }
+}
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS cursors (
@@ -106,14 +118,14 @@ CREATE TABLE IF NOT EXISTS sent_cursors (
 CREATE TABLE IF NOT EXISTS agents (
   name TEXT PRIMARY KEY, token_hash TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
   grants TEXT NOT NULL DEFAULT '{}', wake_url TEXT NOT NULL DEFAULT '', wake_token TEXT,
-  created_at TEXT NOT NULL, rotated_at TEXT, revoked_at TEXT, last_seen_at TEXT, last_work_at TEXT,
+  created_at TEXT NOT NULL, rotated_at TEXT, revoked_at TEXT, expires_at TEXT, last_seen_at TEXT, last_work_at TEXT,
   last_wake_at TEXT, last_wake_ok INTEGER, last_wake_error TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_token ON agents (token_hash) WHERE token_hash != '';
 CREATE TABLE IF NOT EXISTS ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, op TEXT NOT NULL,
   outcome TEXT NOT NULL, dedup_key TEXT, account TEXT, target TEXT, detail TEXT, reason TEXT,
-  proposal_id INTEGER, via TEXT
+  proposal_id INTEGER, via TEXT, prev_hash TEXT, hash TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_at ON ledger (at);
 CREATE INDEX IF NOT EXISTS idx_ledger_key ON ledger (dedup_key, id) WHERE dedup_key IS NOT NULL;
@@ -122,7 +134,7 @@ CREATE TABLE IF NOT EXISTS proposals (
   id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, agent TEXT NOT NULL, op TEXT NOT NULL,
   args TEXT NOT NULL, dedup_key TEXT, account TEXT, title TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending', decided_at TEXT, decided_by TEXT, decision_note TEXT,
-  result TEXT, expires_at TEXT NOT NULL, told_agent INTEGER NOT NULL DEFAULT 0
+  result TEXT, expires_at TEXT NOT NULL, told_agent INTEGER NOT NULL DEFAULT 0, args_bytes INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals (status, id);
 CREATE INDEX IF NOT EXISTS idx_proposals_key ON proposals (dedup_key, id) WHERE dedup_key IS NOT NULL;
@@ -476,6 +488,8 @@ const MAIL_REVISION_KEY = 'mail_revision';
  * leaves its key here; the dispatcher takes the list each pass.
  */
 export const REJUDGED_KEY = 'web_push_rejudged';
+/** The hash of the newest ledger row prune() removed: where chain verification resumes (agents/ledger.ts). */
+export const LEDGER_ANCHOR_KEY = 'ledger_anchor_hash';
 /**
  * Up to when the push dispatcher has looked for reminders that came, as an
  * ISO 8601 time. It is the dispatcher's mark, kept here because bringing a
@@ -784,6 +798,73 @@ export class StateStore {
     // that switch also needs the write lock.
     this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec('PRAGMA journal_mode = WAL');
+    // Schema and migrations run only when the file is behind: this constructor
+    // runs for every web request, and re-running every CREATE and ALTER probe
+    // on each open is pure waste (and a write lock taken for nothing). The
+    // probe reads sqlite_master and a few table_infos, so a file another
+    // process — or an older release — left behind is still caught and brought
+    // current, and an in-memory database (never current) always initializes.
+    if (!this.schemaCurrent()) this.initializeSchema();
+    restrictDbPermissions(path);
+  }
+
+
+  /**
+   * Whether the file already carries the whole current schema: every table
+   * and index, the columns the additive migrations add, and the one-time data
+   * fixes' stamps. Anything missing sends the open through initializeSchema,
+   * which is idempotent — so this probe only has to be honest, not careful.
+   */
+  private schemaCurrent(): boolean {
+    try {
+      const objects = this.db.prepare(
+        "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+      ).all() as Array<Record<string, unknown>>;
+      const tables = new Set<string>();
+      const indexes = new Set<string>();
+      for (const row of objects) {
+        if (row['type'] === 'table') tables.add(String(row['name']));
+        else if (row['type'] === 'index') indexes.add(String(row['name']));
+      }
+      const needTables = ['cursors', 'seen', 'digest_queue', 'dead_letter', 'notification_outbox', 'feedback',
+        'mcp_audit', 'mail_actions', 'meta', 'digest_log', 'push_subscriptions', 'owner_filed', 'sent_mail',
+        'sent_cursors', 'agents', 'ledger', 'proposals'];
+      if (needTables.some((name) => !tables.has(name))) return false;
+      const needIndexes = ['idx_seen_created', 'idx_seen_importance', 'idx_mail_actions_created', 'idx_sent_thread',
+        'idx_sent_date', 'idx_sent_unchecked', 'idx_sent_answers', 'idx_agents_token', 'idx_ledger_at', 'idx_ledger_key',
+        'idx_ledger_actor', 'idx_proposals_status', 'idx_proposals_key', 'idx_outbox_retry', 'idx_seen_thread',
+        'idx_seen_snoozed', 'idx_seen_message_id', 'idx_feedback_label', 'idx_seen_place', 'idx_seen_notify',
+        'idx_seen_taken', 'idx_seen_handed'];
+      if (needIndexes.some((name) => !indexes.has(name))) return false;
+      const columnsOf = (table: string): Set<string> => new Set(
+        (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<Record<string, unknown>>)
+          .map((column) => String(column['name'])),
+      );
+      const seen = columnsOf('seen');
+      const needSeen = ['attachments_json', 'thread_key', 'verification_code', 'handled_at', 'code_expires_at', 'uid',
+        'uid_validity', 'snoozed_until', 'kept_at', 'withheld', 'done_by_spam', 'notify_at', 'taken_by', 'taken_until',
+        'handed_at', 'handed_by', 'handed_reason', 'handled_by', 'handled_note'];
+      if (needSeen.some((name) => !seen.has(name))) return false;
+      if (!columnsOf('notification_outbox').has('next_attempt_at')) return false;
+      if (!columnsOf('mcp_audit').has('target')) return false;
+      if (!columnsOf('mail_actions').has('client')) return false;
+      if (!columnsOf('feedback').has('counts')) return false;
+      const agentCols = columnsOf('agents');
+      if (!agentCols.has('last_work_at') || !agentCols.has('expires_at')) return false;
+      const ledger = columnsOf('ledger');
+      if (!ledger.has('prev_hash') || !ledger.has('hash')) return false;
+      if (!columnsOf('proposals').has('args_bytes')) return false;
+      const stamps = this.db.prepare('SELECT key FROM meta WHERE key IN (?, ?, ?, ?)').all(
+        LOCAL_LABEL_MIGRATION_KEY, KEPT_BACKFILL_KEY, SENT_TWINS_KEY, ATTENTION_SINCE_KEY,
+      ) as Array<Record<string, unknown>>;
+      return stamps.length === 4;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Schema, additive migrations and the one-time data fixes, run when the file is behind (see the constructor). */
+  private initializeSchema(): void {
     this.db.exec(SCHEMA);
     // Additive migration for databases created before attachment metadata was
     // exposed. Multiple service processes may open the same DB concurrently.
@@ -828,6 +909,28 @@ export class StateStore {
         if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
       }
     }
+    // The ledger's hash chain (agents/ledger.ts): each row seals the one
+    // before it, so a rewritten or deleted history stops verifying. Rows from
+    // before the chain carry no hash and are the chain's genesis.
+    // The plaintext size of a proposal's (sealed) arguments, for the waiting
+    // budget: sealed text is base64 and would overstate every letter by a third.
+    const proposalColumns = this.db.prepare('PRAGMA table_info(proposals)').all() as Array<Record<string, unknown>>;
+    if (!proposalColumns.some((column) => column['name'] === 'args_bytes')) {
+      try {
+        this.db.exec('ALTER TABLE proposals ADD COLUMN args_bytes INTEGER NOT NULL DEFAULT 0');
+      } catch (error) {
+        if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
+      }
+    }
+    const ledgerColumns = this.db.prepare('PRAGMA table_info(ledger)').all() as Array<Record<string, unknown>>;
+    for (const name of ['prev_hash', 'hash']) {
+      if (ledgerColumns.some((column) => column['name'] === name)) continue;
+      try {
+        this.db.exec(`ALTER TABLE ledger ADD COLUMN ${name} TEXT`);
+      } catch (error) {
+        if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
+      }
+    }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_outbox_retry ON notification_outbox (delivered_at, next_attempt_at, created_at)');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_seen_thread ON seen (thread_key, created_at)');
     // Only the few rows with a reminder are in it, which is what the waker
@@ -862,6 +965,13 @@ export class StateStore {
       } catch (error) {
         if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
       }
+    if (!agentColumns.some((column) => column['name'] === 'expires_at')) {
+      try {
+        this.db.exec('ALTER TABLE agents ADD COLUMN expires_at TEXT');
+      } catch (error) {
+        if (!String(error).toLowerCase().includes('duplicate column name')) throw error;
+      }
+    }
     }
     // Before 0.1.98, code mail mailsift handled itself was labelled
     // 'fallback', which reads as a failed model and made it a candidate for
@@ -874,8 +984,8 @@ export class StateStore {
     }
     // Stamped the first time a release with the queue opens the database, so
     // the queue starts at the upgrade rather than at the first visit after it.
-    // Read first: this constructor runs for every web request, and a write
-    // that changes nothing would still queue behind the poller's lock.
+    // Read first: a write that changes nothing would still queue behind the
+    // poller's lock, and this runs once per process anyway.
     // The owner's decisions about a message from before kept_at existed are in
     // the audit: read once, so a reply in Sent dated before one of them (the
     // first look back reads a month) never overrides it.
@@ -903,6 +1013,34 @@ export class StateStore {
    */
   get sql(): DatabaseSync {
     return this.db;
+  }
+
+  private txDepth = 0;
+
+  /**
+   * Run the work in one transaction: every statement stands or none does.
+   * Nested calls join the transaction already open. `BEGIN IMMEDIATE` takes
+   * the write lock up front, so a multi-step invariant (a verdict and its
+   * re-judged note, a taking and its deferred notification) cannot be read
+   * half-made by another process, and a crash inside leaves nothing behind.
+   */
+  transaction<T>(work: () => T): T {
+    if (this.txDepth > 0) {
+      this.txDepth += 1;
+      try { return work(); } finally { this.txDepth -= 1; }
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    this.txDepth = 1;
+    try {
+      const out = work();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* the original error is the one to hear */ }
+      throw error;
+    } finally {
+      this.txDepth = 0;
+    }
   }
 
   /** Tell open pages that what they show changed, for a change made beside the mail (see sql). */
@@ -1030,6 +1168,13 @@ export class StateStore {
   }
 
   recordOutcome(dedupKey: string, importance: string, pushed: boolean, fields: MailRecord = {}): void {
+    // The verdict, its before-read and the re-judged note are one transaction:
+    // a crash between the update and the note would lose or double the count
+    // the notification dispatcher relies on.
+    this.transaction(() => this.recordOutcomeTx(dedupKey, importance, pushed, fields));
+  }
+
+  private recordOutcomeTx(dedupKey: string, importance: string, pushed: boolean, fields: MailRecord): void {
     const before = this.db.prepare('SELECT importance, pushed FROM seen WHERE dedup_key = ?').get(dedupKey) as
       | Record<string, unknown>
       | undefined;
@@ -1089,7 +1234,18 @@ export class StateStore {
   }
 
   prune(keepDays = 90): number {
+    // One transaction: a crash halfway through the deletes must not leave a
+    // half-pruned database (some tables cleaned, their neighbours not).
+    return this.transaction(() => this.pruneTx(keepDays));
+  }
+
+  private pruneTx(keepDays: number): number {
     const cutoff = new Date(Date.now() - keepDays * 86_400_000).toISOString();
+    // A code past its hour is worthless to everyone, including whoever later
+    // reads this database: blank it wherever the row itself is kept longer
+    // (a snoozed or taken message), instead of keeping it to retention.
+    this.db.prepare('UPDATE seen SET verification_code = NULL, code_expires_at = NULL WHERE code_expires_at IS NOT NULL AND code_expires_at <= ?')
+      .run(new Date().toISOString());
     // A reminder may be asked for up to a year ahead, further than the rows
     // are kept. Its row stays until the reminder has come and its time in the
     // queue is over, or the owner would be promised a reminder that never comes.
@@ -1105,6 +1261,16 @@ export class StateStore {
     this.db.prepare('DELETE FROM owner_filed WHERE created_at < ?').run(cutoff);
     const mailActions = Number(this.db.prepare('DELETE FROM mail_actions WHERE created_at < ?').run(cutoff).changes);
     // What agents did and asked goes with the mail it was about. A proposal still waiting is kept until it is decided.
+    // The chain's anchor moves to the newest row going: verification resumes
+    // from it, and the log line carries the same hash out of the database, so
+    // deleting the anchor row and the meta together still meets a witness.
+    const anchor = this.db.prepare(
+      'SELECT hash FROM ledger WHERE at < ? AND hash IS NOT NULL ORDER BY id DESC LIMIT 1',
+    ).get(cutoff) as Record<string, unknown> | undefined;
+    if (typeof anchor?.['hash'] === 'string' && anchor['hash']) {
+      this.setMeta(LEDGER_ANCHOR_KEY, anchor['hash']);
+      log.info(`ledger pruned up to its row hash ${anchor['hash']}`);
+    }
     this.db.prepare('DELETE FROM ledger WHERE at < ?').run(cutoff);
     this.db.prepare(`DELETE FROM proposals WHERE created_at < ? AND status != 'pending'`).run(cutoff);
     const digests = Number(this.db.prepare('DELETE FROM digest_log WHERE sent_at < ?').run(cutoff).changes);
@@ -2008,13 +2174,31 @@ export class StateStore {
     if (before.handedAt) return { refused: 'handed', row: before };
     const at = now();
     if (before.takenBy && before.takenBy !== actor && before.takenUntil && before.takenUntil > at) return { refused: 'taken', row: before };
-    // Whoever was to be told is told when the agent's time is up, unless it settles the message or hands it over first.
-    const owed = (before.notifyAt !== null && before.notifyAt > at) || this.notificationOwed(key);
-    this.db.prepare(
-      `UPDATE seen SET taken_by = ?, taken_until = ?, notify_at = CASE WHEN ? THEN ? ELSE notify_at END WHERE dedup_key = ?`,
-    ).run(actor, until, owed ? 1 : 0, until, key);
-    if (owed) this.deferNotification(key, until);
-    this.bumpMailRevision();
+    // The taking itself is one guarded statement inside one transaction: the
+    // UPDATE only lands while the row is still unsettled, unhanded and either
+    // untaken, taken by this actor, or past its time. Two processes taking the
+    // same message at once cannot both win — the loser changes no row and is
+    // told, from a fresh read, whose it now is.
+    const taken = this.transaction(() => {
+      // Whoever was to be told is told when the agent's time is up, unless it settles the message or hands it over first.
+      const owed = (before.notifyAt !== null && before.notifyAt > at) || this.notificationOwed(key);
+      const result = this.db.prepare(
+        `UPDATE seen SET taken_by = ?, taken_until = ?, notify_at = CASE WHEN ? THEN ? ELSE notify_at END
+         WHERE dedup_key = ? AND handled_at IS NULL AND handed_at IS NULL
+           AND (taken_by IS NULL OR taken_by = ? OR taken_until IS NULL OR taken_until <= ?)`,
+      ).run(actor, until, owed ? 1 : 0, until, key, actor, at);
+      if (Number(result.changes) === 0) return false;
+      if (owed) this.deferNotification(key, until);
+      this.bumpMailRevision();
+      return true;
+    });
+    if (!taken) {
+      const current = this.getMail(key);
+      if (!current) return { refused: 'gone' };
+      if (current.handledAt) return { refused: 'settled', row: current };
+      if (current.handedAt) return { refused: 'handed', row: current };
+      return { refused: 'taken', row: current };
+    }
     return { row: this.getMail(key)! };
   }
 
@@ -2030,21 +2214,28 @@ export class StateStore {
     if (!key || !before?.takenBy) return undefined;
     if (onlyFrom !== undefined && before.takenBy !== onlyFrom) return undefined;
     const waiting = before.notifyAt !== null && before.notifyAt > now();
-    if (byOwner) {
-      // The owner took it over, at the page: they have it in front of them, and are told of it nowhere.
-      this.db.prepare('UPDATE seen SET taken_by = NULL, taken_until = NULL, notify_at = CASE WHEN ? THEN NULL ELSE notify_at END WHERE dedup_key = ?')
-        .run(waiting ? 1 : 0, key);
-      if (waiting) this.db.prepare('DELETE FROM notification_outbox WHERE notification_key = ? AND delivered_at IS NULL').run(key);
+    // Guarded on the holder we read: if the message changed hands between the
+    // read and the write, this release must not free the new holder's taking.
+    const released = this.transaction(() => {
+      if (byOwner) {
+        // The owner took it over, at the page: they have it in front of them, and are told of it nowhere.
+        const owned = this.db.prepare('UPDATE seen SET taken_by = NULL, taken_until = NULL, notify_at = CASE WHEN ? THEN NULL ELSE notify_at END WHERE dedup_key = ? AND taken_by = ?')
+          .run(waiting ? 1 : 0, key, before.takenBy);
+        if (Number(owned.changes) === 0) return false;
+        if (waiting) this.db.prepare('DELETE FROM notification_outbox WHERE notification_key = ? AND delivered_at IS NULL').run(key);
+        this.bumpMailRevision();
+        return true;
+      }
+      const soon = tellSoon();
+      const freed = this.db.prepare(
+        'UPDATE seen SET taken_by = NULL, taken_until = NULL, notify_at = CASE WHEN ? THEN ? ELSE notify_at END WHERE dedup_key = ? AND taken_by = ?',
+      ).run(waiting ? 1 : 0, soon, key, before.takenBy);
+      if (Number(freed.changes) === 0) return false;
+      if (waiting) this.deferNotification(key, soon);
       this.bumpMailRevision();
-      return this.getMail(key);
-    }
-    const soon = tellSoon();
-    this.db.prepare(
-      'UPDATE seen SET taken_by = NULL, taken_until = NULL, notify_at = CASE WHEN ? THEN ? ELSE notify_at END WHERE dedup_key = ?',
-    ).run(waiting ? 1 : 0, soon, key);
-    if (waiting) this.deferNotification(key, soon);
-    this.bumpMailRevision();
-    return this.getMail(key);
+      return true;
+    });
+    return released ? this.getMail(key) : undefined;
   }
 
   /** What agents have and should have given back by `at`: the takings whose time has passed. */
@@ -2093,14 +2284,16 @@ export class StateStore {
     const before = this.getMail(key);
     const held = Boolean(before?.notifyAt && before.notifyAt > at);
     const soon = tellSoon();
-    this.db.prepare(
-      `UPDATE seen SET handed_at = ?, handed_by = ?, handed_reason = ?, taken_by = NULL, taken_until = NULL,
-         snoozed_until = NULL, handled_at = NULL, handled_by = NULL, handled_note = NULL, done_by_spam = 0,
-         kept_at = ?, notify_at = CASE WHEN ? THEN ? ELSE NULL END
-       WHERE dedup_key = ?`,
-    ).run(at, actor, reason.slice(0, 500), at, tell || held ? 1 : 0, soon, key);
-    if (!tell && held) this.deferNotification(key, soon);
-    this.bumpMailRevision();
+    this.transaction(() => {
+      this.db.prepare(
+        `UPDATE seen SET handed_at = ?, handed_by = ?, handed_reason = ?, taken_by = NULL, taken_until = NULL,
+           snoozed_until = NULL, handled_at = NULL, handled_by = NULL, handled_note = NULL, done_by_spam = 0,
+           kept_at = ?, notify_at = CASE WHEN ? THEN ? ELSE NULL END
+         WHERE dedup_key = ?`,
+      ).run(at, actor, reason.slice(0, 500), at, tell || held ? 1 : 0, soon, key);
+      if (!tell && held) this.deferNotification(key, soon);
+      this.bumpMailRevision();
+    });
     return this.getMail(key);
   }
 

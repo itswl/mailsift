@@ -355,8 +355,16 @@ describe('handing the settings to the service', () => {
 });
 
 describe('the channel a request came over', () => {
-  const req = (headers: Record<string, string>, encrypted = false): IncomingMessage =>
-    ({ headers, socket: { encrypted, remoteAddress: '172.18.0.1' } }) as unknown as IncomingMessage;
+  const req = (headers: Record<string, string>, encrypted = false, peer = '172.18.0.1'): IncomingMessage =>
+    ({ headers, socket: { encrypted, remoteAddress: peer } }) as unknown as IncomingMessage;
+  const withTrustedProxy = (run: () => void): void => {
+    const before = process.env.TRUSTED_PROXY;
+    process.env.TRUSTED_PROXY = 'true';
+    try { run(); } finally {
+      if (before === undefined) delete process.env.TRUSTED_PROXY;
+      else process.env.TRUSTED_PROXY = before;
+    }
+  };
 
   it('takes the browser on this machine or through a tunnel, whatever peer Docker shows', () => {
     expect(requestChannel(req({ host: '127.0.0.1:8410' }))).toBe('loopback');
@@ -370,15 +378,28 @@ describe('the channel a request came over', () => {
     expect(requestChannel(req({ host: 'mail.example.com' }))).toBe('insecure');
     // A proxy that rewrote Host to loopback still shows the browser's origin.
     expect(requestChannel(req({ host: '127.0.0.1:8410', origin: 'http://mail.example.com' }))).toBe('insecure');
-    // A proxy that says the browser used plain HTTP.
-    expect(requestChannel(req({ host: '127.0.0.1:8410', 'x-forwarded-proto': 'http' }))).toBe('insecure');
     expect(requestChannel(req({}))).toBe('insecure');
+    // A trusted proxy that says the browser used plain HTTP.
+    withTrustedProxy(() => {
+      expect(requestChannel(req({ host: '127.0.0.1:8410', 'x-forwarded-proto': 'http' }))).toBe('insecure');
+    });
+  });
+
+  it('does not believe forwarding headers nobody declared a proxy for', () => {
+    // Anyone can send these; without TRUSTED_PROXY they prove nothing, and a
+    // forged loopback Host from a public peer is not the browser on this machine.
+    expect(requestChannel(req({ host: 'mail.example.com', 'x-forwarded-proto': 'https' }))).toBe('insecure');
+    expect(requestChannel(req({ host: 'mail.example.com', forwarded: 'for=1.2.3.4;proto=https' }))).toBe('insecure');
+    expect(requestChannel(req({ host: 'localhost:8410' }, false, '203.0.113.9'))).toBe('insecure');
+    expect(requestChannel(req({ host: 'localhost:8410' }, false, '127.0.0.1'))).toBe('loopback');
   });
 
   it('takes HTTPS, on the socket or from a proxy that terminated it', () => {
     expect(requestChannel(req({ host: 'mail.example.com' }, true))).toBe('https');
-    expect(requestChannel(req({ host: 'mail.example.com', 'x-forwarded-proto': 'https' }))).toBe('https');
-    expect(requestChannel(req({ host: 'mail.example.com', forwarded: 'for=1.2.3.4;proto=https' }))).toBe('https');
     expect(requestChannel(req({ host: '127.0.0.1:8410', origin: 'https://mail.example.com' }))).toBe('https');
+    withTrustedProxy(() => {
+      expect(requestChannel(req({ host: 'mail.example.com', 'x-forwarded-proto': 'https' }))).toBe('https');
+      expect(requestChannel(req({ host: 'mail.example.com', forwarded: 'for=1.2.3.4;proto=https' }))).toBe('https');
+    });
   });
 });

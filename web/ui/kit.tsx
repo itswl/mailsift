@@ -69,6 +69,11 @@ export function useLayer(open: boolean, close: () => void): void {
  * in the middle of a wider one. `full` is for writing: the whole screen on a
  * phone, a panel at the foot of the window on a desk.
  */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** The sheets currently open, innermost last: only the innermost traps the tab key. */
+const openSheets: object[] = [];
+
 export function Sheet(props: {
   open: boolean; onClose: () => void; title?: string; full?: boolean; children: ComponentChildren; foot?: ComponentChildren;
   head?: ComponentChildren; label?: string;
@@ -81,7 +86,32 @@ export function Sheet(props: {
     // The first thing to type into, or the sheet itself, so a keyboard is inside it from the start.
     const first = box.current?.querySelector<HTMLElement>('[data-autofocus], input:not([type=hidden]), textarea, select');
     (first ?? box.current)?.focus({ preventScroll: true });
-    return () => before?.focus?.({ preventScroll: true });
+    // Tab stays inside while the sheet is open (Esc closing is useLayer's, whatever sheet is on top):
+    // from the last control it wraps to the first, and from the first back to the last.
+    const token = {};
+    openSheets.push(token);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab' || event.defaultPrevented) return;
+      if (openSheets[openSheets.length - 1] !== token) return;
+      const root = box.current;
+      if (!root) return;
+      const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((entry) => entry.tabIndex >= 0 && entry.getClientRects().length > 0);
+      if (!items.length) { event.preventDefault(); root.focus({ preventScroll: true }); return; }
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      if (event.shiftKey) {
+        if (at <= 0) { event.preventDefault(); items[items.length - 1]!.focus({ preventScroll: true }); }
+      } else if (at === -1 || at === items.length - 1) {
+        event.preventDefault();
+        items[0]!.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      const at = openSheets.indexOf(token);
+      if (at >= 0) openSheets.splice(at, 1);
+      if (before?.isConnected) before.focus?.({ preventScroll: true });
+    };
   }, [props.open]);
   if (!props.open) return null;
   return (
@@ -147,6 +177,26 @@ export function Menu(props: { open: boolean; onClose: () => void; items: Array<M
     box.current.style.left = `${left}px`;
     box.current.style.top = `${top}px`;
   }, [props.open]);
+  // On a desk the menu takes the keyboard: first item focused on opening, arrows move between items,
+  // and closing (Esc is useLayer's) puts the focus back on the control that opened it.
+  useEffect(() => {
+    if (!props.open || !wide) return undefined;
+    const before = document.activeElement as HTMLElement | null;
+    box.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus({ preventScroll: true });
+    return () => { if (before?.isConnected) before.focus?.({ preventScroll: true }); };
+  }, [props.open, wide]);
+  const onMenuKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+    const items = Array.from(box.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []);
+    if (!items.length) return;
+    event.preventDefault();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = event.key === 'Home' ? 0
+      : event.key === 'End' ? items.length - 1
+        : event.key === 'ArrowDown' ? (at + 1) % items.length
+          : (at <= 0 ? items.length : at) - 1;
+    items[next]!.focus({ preventScroll: true });
+  };
   const list = props.items.map((item, index) => item === 'sep'
     ? <div class="menu-sep" key={`sep-${index}`} />
     : (
@@ -162,7 +212,7 @@ export function Menu(props: { open: boolean; onClose: () => void; items: Array<M
   return (
     <>
       <div style="position:fixed;inset:0;z-index:61" onClick={props.onClose} />
-      <div class="popover" role="menu" ref={box}>{list}</div>
+      <div class="popover" role="menu" ref={box} onKeyDown={onMenuKeyDown}>{list}</div>
     </>
   );
 }

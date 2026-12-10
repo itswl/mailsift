@@ -360,6 +360,14 @@ export interface FrameState {
   height?: number;
   changed?: () => void;
   measure?: () => boolean;
+  /** Stops the last sizing's timer and observer; replaced on every sizing. */
+  stop?: () => void;
+}
+
+/** Stop watching a frame's size: its polling timer and its ResizeObserver go with the fill that started them. */
+export function releaseFrame(state: FrameState): void {
+  state.stop?.();
+  state.stop = undefined;
 }
 
 /**
@@ -421,6 +429,8 @@ export function sizeFrame(frame: HTMLIFrameElement, state: FrameState): void {
     if (Math.abs(height - (state.height ?? 0)) > 1) { state.height = height; frame.style.height = `${Math.max(24, height)}px`; }
     return true;
   };
+  // A refill replaces the last sizing: its timer and observer are stopped first, so neither piles up.
+  releaseFrame(state);
   state.height = 0;
   state.measure = measure;
   measure();
@@ -429,9 +439,18 @@ export function sizeFrame(frame: HTMLIFrameElement, state: FrameState): void {
   // few seconds, and whenever its width changes.
   let ticks = 0;
   const timer = window.setInterval(() => { ticks += 1; if (!measure() || ticks > 28) clearInterval(timer); }, 250);
+  let observer: ResizeObserver | undefined;
   if ('ResizeObserver' in window) {
-    try { new ResizeObserver(() => { measure(); }).observe(frame); } catch { /* measured on the timer */ }
+    try {
+      observer = new ResizeObserver(() => { measure(); });
+      observer.observe(frame);
+    } catch { observer = undefined; /* measured on the timer */ }
   }
+  state.stop = () => {
+    clearInterval(timer);
+    observer?.disconnect();
+    observer = undefined;
+  };
 }
 
 // ---- Plain text: addresses made into links ----

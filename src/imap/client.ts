@@ -421,24 +421,15 @@ export function threadKeyOf(username: string, headers: string, inReplyTo: string
 }
 
 function attachmentMaxBytes(): number {
-  const fallback = 10 * 1024 * 1024;
-  const hardMax = 100 * 1024 * 1024;
-  const value = Number(process.env.MCP_ATTACHMENT_MAX_BYTES ?? fallback);
-  return Number.isFinite(value) && value > 0 ? Math.max(1, Math.min(Math.floor(value), hardMax)) : fallback;
+  return Math.min(intEnv('MCP_ATTACHMENT_MAX_BYTES', 10 * 1024 * 1024), 100 * 1024 * 1024);
 }
 
 function attachmentScanMaxBytes(): number {
-  const fallback = 1024 * 1024;
-  const hardMax = 4 * 1024 * 1024;
-  const value = Number(process.env.MCP_ATTACHMENT_SCAN_BYTES ?? fallback);
-  return Number.isFinite(value) && value > 0 ? Math.max(1, Math.min(Math.floor(value), hardMax)) : fallback;
+  return Math.min(intEnv('MCP_ATTACHMENT_SCAN_BYTES', 1024 * 1024), 4 * 1024 * 1024);
 }
 
 function safetyBodyMaxBytes(): number {
-  const fallback = 256 * 1024;
-  const hardMax = 1024 * 1024;
-  const value = Number(process.env.MCP_SAFETY_BODY_BYTES ?? fallback);
-  return Number.isFinite(value) && value > 0 ? Math.max(1, Math.min(Math.floor(value), hardMax)) : fallback;
+  return Math.min(intEnv('MCP_SAFETY_BODY_BYTES', 256 * 1024), 1024 * 1024);
 }
 
 export class AttachmentTooLargeError extends Error {

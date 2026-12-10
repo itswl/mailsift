@@ -33,9 +33,12 @@ import type { WebBackend } from './web-actions.js';
 export {
   forgetUnconfirmedSends, MCP_MAX_REQUEST_BODY_BYTES, MCP_SEND_ATTACHMENT_MAX_BYTES, type InFlight,
 } from './ops/catalogue.js';
+// The budgets and the health probe live in http-support.ts, not listen.ts:
+// this door must not import the server that imports it (that was a cycle).
+// Starting the server is listen.ts's, imported from there by main.ts.
 export {
-  allowMcpRequest, allowWebRequest, clientAddress, healthReport, RATE_TABLE_MAX, rateTableSize, startHttp, startHttp as startMcpHttp,
-} from './listen.js';
+  allowMcpRequest, allowWebRequest, clientAddress, healthReport, RATE_TABLE_MAX, rateTableSize,
+} from './http-support.js';
 
 /** What a caller may say of a call that changes something: its own reason, which the owner reads in the ledger. */
 const REASON = z.string().max(500).optional().describe(

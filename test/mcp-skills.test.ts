@@ -194,10 +194,13 @@ describe('the skill, served', () => {
   it('is read all the same when its audit row cannot be written', async () => {
     const { client, state } = await connect();
     vi.spyOn(state, 'recordMcpAudit').mockImplementation(() => { throw new Error('database is locked'); });
-    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // The failure is said through the logger now (stderr), not console.error.
+    const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const { contents } = await client.readResource({ uri: SKILL_URI });
     expect(contents[0]).toMatchObject({ text });
-    expect(said).toHaveBeenCalledTimes(1);
+    const saidIt = said.mock.calls.flat().some((line) => String(line).includes('could not be written'));
+    said.mockRestore();
+    expect(saidIt).toBe(true);
   });
 });
 
@@ -303,7 +306,12 @@ describe('the skill in what ships', () => {
     expect(copied).toBeGreaterThan(-1);
     // Before the build that reads it, and the image takes what the build made, whole.
     expect(copied).toBeLessThan(dockerfile.indexOf('RUN npm run build'));
-    expect(dockerfile).toContain('COPY --from=build /app/dist/ dist/');
+    // Only what the server serves rides into the runtime image:
+    // src, web and skills — not dist/scripts or source maps.
+    expect(dockerfile).toContain('COPY --from=build /app/dist/src dist/src');
+    expect(dockerfile).toContain('COPY --from=build /app/dist/web dist/web');
+    expect(dockerfile).toContain('COPY --from=build /app/dist/skills dist/skills');
+    expect(dockerfile).not.toContain('COPY --from=build /app/dist/ dist/');
     const rules = readFileSync(join(root, '.dockerignore'), 'utf8').split('\n');
     expect(excluded(rules, '.agents/skills/mailsift/SKILL.md'), rules.join('\n')).toBe(false);
   });

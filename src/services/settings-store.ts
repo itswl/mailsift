@@ -29,8 +29,16 @@ const SETTINGS_ROW = 'settings.v2';
 const TOKENS_ROW = 'oauth-tokens.v1';
 const PENDING_ROW = 'oauth-pending.v1';
 const ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const MIN_PASSWORD = 10;
+const MIN_PASSWORD = 12;
 const MAX_PASSWORD = 1024;
+/** The commonest passwords, refused outright: length alone does not make `password123!` a secret. */
+const COMMON_PASSWORDS = new Set([
+  'password', 'password1', 'password12', 'password123', 'password1234', 'passw0rd', 'p@ssw0rd', 'p@ssword',
+  '123456', '1234567', '12345678', '123456789', '1234567890', '123123', '111111', '000000', '123qwe', 'qwerty',
+  'qwerty123', 'qwertyuiop', 'abc123', 'abcd1234', 'iloveyou', 'monkey', 'dragon', 'football', 'baseball',
+  'sunshine', 'master', 'shadow', 'superman', 'trustno1', 'letmein', 'admin123', 'administrator', 'welcome',
+  'welcome1', 'login', 'root', 'toor', 'guest', 'mailsift', 'mailsift123', 'changeme', 'default', 'test1234',
+]);
 
 export class SettingsKeyError extends Error {
   override name = 'SettingsKeyError';
@@ -203,6 +211,34 @@ function decrypt(purpose: string, sealed: string): string {
       'It is not the key they were written with.',
     );
   }
+}
+
+/**
+ * Seal a piece of text that lives in the state database (proposal arguments,
+ * an agent's wake credential, the push identity) under the same key as the
+ * settings, with the purpose bound into the authentication tag: a sealed
+ * value moved to another purpose does not open. These are credentials a
+ * database-only leak must not hand over, which is the leak the settings
+ * encryption already assumes.
+ */
+export function sealText(purpose: string, plaintext: string): string {
+  return encrypt(purpose, plaintext);
+}
+
+/** Open a value sealed with {@link sealText}: strict — a wrong key or a tampered value throws. */
+export function openText(purpose: string, sealed: string): string {
+  return decrypt(purpose, sealed);
+}
+
+/**
+ * Open a sealed value, or return the stored text as it was: for single secrets
+ * that predate sealing, where the legacy form is the value itself. A sealed
+ * value that does not open is returned as stored rather than throwing, so a
+ * wake token set before sealing keeps working through the change.
+ */
+export function openTextOrLegacy(purpose: string, stored: string): string {
+  if (!stored.startsWith('v1.')) return stored;
+  try { return decrypt(purpose, stored); } catch { return stored; }
 }
 
 function readSealed(row: string): string | undefined {
@@ -387,12 +423,18 @@ function digestMatches(expected: string, presented: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const SCRYPT = { N: 32_768, r: 8, p: 1, maxmem: 96 * 1024 * 1024 } as const;
+const SCRYPT = { N: 131_072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 } as const;
 
 function hashPassword(password: string): string {
   const salt = randomBytes(16);
   const derived = scryptSync(password.normalize('NFKC'), salt, 32, SCRYPT);
-  return `scrypt$32768$${salt.toString('base64url')}$${derived.toString('base64url')}`;
+  return `scrypt$${SCRYPT.N}$${salt.toString('base64url')}$${derived.toString('base64url')}`;
+}
+
+/** The cost a stored hash was made at, when it can be read: older hashes are lifted to today's on sign-in. */
+function storedCost(encoded: string): number {
+  const cost = Number(encoded.split('$')[1]);
+  return Number.isFinite(cost) && cost > 0 ? Math.floor(cost) : 0;
 }
 
 function passwordMatches(encoded: string, password: string): boolean {
@@ -405,9 +447,10 @@ function passwordMatches(encoded: string, password: string): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-export function passwordProblem(password: string): 'short' | 'long' | undefined {
+export function passwordProblem(password: string): 'short' | 'long' | 'common' | undefined {
   if ([...password].length < MIN_PASSWORD) return 'short';
   if (password.length > MAX_PASSWORD) return 'long';
+  if (COMMON_PASSWORDS.has(password.trim().toLowerCase())) return 'common';
   return undefined;
 }
 
@@ -500,6 +543,13 @@ export function signInAdmin(password: string): string | undefined {
   const row = adminRow();
   if (!row?.password_hash || !password || password.length > MAX_PASSWORD) return undefined;
   if (!passwordMatches(row.password_hash, password)) return undefined;
+  // A hash made at yesterday's cost is lifted to today's while the password is
+  // in hand: online guessing gets slower every release without locking anyone out.
+  if (storedCost(row.password_hash) < SCRYPT.N) {
+    try {
+      database().prepare('UPDATE settings_admin SET password_hash = ? WHERE id = 1').run(hashPassword(password));
+    } catch { /* the sign-in stands; the lift waits for the next one */ }
+  }
   return newSession(database());
 }
 

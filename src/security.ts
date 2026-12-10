@@ -9,6 +9,10 @@
 import { isIP } from 'node:net';
 import {
   attachmentSafetyWarnings,
+  ACTIVE_CONTENT_EXTENSIONS,
+  EXECUTABLE_EXTENSIONS,
+  MACRO_EXTENSIONS,
+  SCRIPT_EXTENSIONS,
   type AttachmentInfo,
   type AttachmentSafetyWarningCode,
 } from './imap/message.js';
@@ -51,19 +55,10 @@ export interface LinkRiskReport {
   limitations: string;
 }
 
-const EXECUTABLE_EXTENSIONS = new Set([
-  'app', 'apk', 'com', 'cpl', 'deb', 'dmg', 'dll', 'exe', 'jar', 'msi', 'msp', 'pkg', 'rpm', 'scr', 'sys',
-]);
-const SCRIPT_EXTENSIONS = new Set([
-  'bash', 'bat', 'cmd', 'command', 'hta', 'js', 'jse', 'lnk', 'ps1', 'psm1', 'sh', 'url', 'vbe', 'vbs',
-  'wsf', 'wsh', 'zsh',
-]);
-const ACTIVE_EXTENSIONS = new Set(['htm', 'html', 'mht', 'mhtml', 'svg', 'xhtml']);
-const MACRO_EXTENSIONS = new Set(['docm', 'dotm', 'ppsm', 'pptm', 'potm', 'xlam', 'xlsm', 'xltm']);
 const DOUBLE_EXTENSION_SINKS = new Set([
   ...EXECUTABLE_EXTENSIONS,
   ...SCRIPT_EXTENSIONS,
-  ...ACTIVE_EXTENSIONS,
+  ...ACTIVE_CONTENT_EXTENSIONS,
 ]);
 
 /** Common filename to MIME expectations used only to flag an inconsistency. */

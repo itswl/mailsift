@@ -19,7 +19,7 @@ This page describes installing and running mailsift. Nothing is configured in a 
 
 ## Docker
 
-The repository's [`docker-compose.yml`](../../../raw/main/docker-compose.yml) runs the published image, and it is the only file needed: download it into a directory named `mailsift` ([Quick start](../README.md#quick-start) has the command) and run Compose there, without cloning the repository. The directory's name becomes the volumes' prefix, as in [Backups](#backups-and-the-encryption-key). It reads no `.env` file and fills in no variables, so there is nothing to edit before the first start:
+The repository's [`docker-compose.yml`](../../../raw/main/docker-compose.yml) runs the published image, and it is the only file needed: download it into a directory named `mailsift` ([Quick start](../README.md#quick-start) has the command) and run Compose there, without cloning the repository. The directory's name becomes the volumes' prefix, as in [Backups](#backups-and-the-encryption-key). The application reads no `.env` file and needs nothing edited before the first start; Compose itself does interpolate one variable from the environment or a `.env` file beside the compose file, `TRUSTED_PROXY` (default `false`), which only matters behind an HTTPS reverse proxy — see [Reaching it from another computer](#reaching-it-from-another-computer):
 
 ```bash
 docker compose up -d
@@ -79,7 +79,7 @@ Once setup is finished, a server with no mailbox it can check (all switched off,
 mailsift has no TLS of its own. It accepts passwords, setup codes, OAuth codes and agents' tokens only on a channel where they cannot cross a network in clear:
 
 - **A loopback address.** The address in the browser is `localhost`, `127.0.0.1` or `[::1]`: the server itself, or your computer at the end of an SSH tunnel.
-- **HTTPS.** TLS on the connection, or a reverse proxy that terminated TLS and says so with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`).
+- **HTTPS.** TLS on the connection, or a reverse proxy that terminated TLS and says so with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`) — with the caveat below: forwarded headers are believed only when `TRUSTED_PROXY=true`.
 
 Anything else, such as plain `http://<public-ip>:8410/` on a port published beyond loopback, gets a 403 page that explains the tunnel and the proxy; `/mcp`, and a call that does not ask for a page (an agent's, under `/v1`), get a JSON 403 with `https_required`. The decision is made on the address the browser was pointed at (its `Host` and `Origin` headers), not on the connection's peer address, because behind Docker's port forwarding every peer is the bridge gateway. `/healthz` is exempt.
 
@@ -132,7 +132,7 @@ server {
 
 With the proxy in place:
 
-- Turn on Settings → Access → More options → **Trust the proxy's client address** (`TRUSTED_PROXY`) only when the port is reachable solely through that proxy, as it is with the compose file's loopback-only port. It makes the rate limits and the audit count each visitor rather than the proxy; anyone who can reach the port directly could forge the header it reads.
+- Set `TRUSTED_PROXY=true` in the environment — in the compose file that is the `TRUSTED_PROXY` interpolation shown there (a shell variable or a `.env` beside the compose file), for a bare-metal install the service's environment. Without it, `X-Forwarded-*` headers are not trusted at all: the forwarded protocol is ignored, so the HTTPS gate above refuses requests that arrive through the proxy. Turn it on only when mailsift is reachable solely through that proxy (as it is with the compose file's loopback-only port) **and** the proxy strips or rewrites any `X-Forwarded-*` headers a client sends itself; if a client could set those headers directly, it could forge both the protocol and the client address they carry. It also makes the rate limits and the audit count each visitor rather than the proxy.
 - Cookies are marked `Secure` automatically when a request comes over HTTPS. Settings → Access → More options → **Secure cookies** can make that Always or Never instead of Automatic.
 - Browser notifications and installing the page as an app need HTTPS, or a localhost address.
 
@@ -210,10 +210,10 @@ Registering your own takes about ten minutes, and is still the recommendation, b
 
 ### From a terminal
 
-A fallback exists for a browser that cannot reach the page at all. It uses the mailboxes and the OAuth app saved in Settings, prints the provider's address to open on any computer, and asks for the address the browser ends on:
+A fallback exists for a browser that cannot reach the page at all. It uses the mailboxes and the OAuth app saved in Settings, prints the provider's address to open on any computer, and asks for the address the browser ends on. The setup helper is not part of the published image (it is a developer tool, not the running service), so run it from a source checkout against the same stored settings, not with `docker compose exec`:
 
 ```bash
-docker compose exec -it mailsift node dist/scripts/oauth-setup.js --account you@gmail.com --manual
+npm run oauth -- --account you@gmail.com --manual
 docker compose restart mailsift
 ```
 
@@ -263,7 +263,7 @@ That deletes every setting, credential and triage record. Mail on the servers is
 docker compose pull && docker compose up -d
 ```
 
-When running from a git checkout, pull the source as well so the compose file matches the release. Settings, credentials and records stay in the volumes. To stay on one release, replace `latest` in the compose file's `image:` line with its version, written without the leading `v` (`0.5.0`, say); the Releases page lists them.
+When running from a git checkout, pull the source as well so the compose file matches the release. Settings, credentials and records stay in the volumes. The compose file's `image:` line pins a release (written without the leading `v`); to move to another release, change that tag and run `docker compose pull` — a pinned tag is not re-pulled on its own. The Releases page lists them.
 
 ### From 0.3
 
@@ -299,7 +299,7 @@ npm start
 
 `npm start` runs the supervisor, `dist/src/server.js`, and the setup block appears in the terminal. By default the service listens on `127.0.0.1:8410`, keeps its database in `data/mailsift.db` and the key in `data/mailsift.key`, relative to the working directory. Where it keeps its files and where it listens are the only things set outside the page: `STATE_DB_PATH` and `MAILSIFT_KEY_FILE` move the database and the key (the image puts them in separate volumes), and `MCP_BIND` and `MCP_PORT` move the listening address.
 
-For a persistent install, use [deploy/mailsift.service](../deploy/mailsift.service), which runs `dist/src/server.js` under systemd. Set `WorkingDirectory` to the application directory and `ExecStart` to the absolute Node path, and run it as a dedicated low-privilege user that owns the directory (the unit's comments show how). It gives a stop 90 seconds, so the poll in progress can finish.
+For a persistent install, use [deploy/mailsift.service](../deploy/mailsift.service), which runs `dist/src/server.js` under systemd. Set `WorkingDirectory` to the application directory and `ExecStart` to the absolute Node path (confirm it with `which node`), and run it as a dedicated low-privilege user that owns the directory (the unit's comments show how). It gives a stop 90 seconds, so the poll in progress can finish. Behind an HTTPS reverse proxy, a bare-metal install needs the same `TRUSTED_PROXY=true` in its environment as the compose file's interpolation — without it the forwarded protocol is not trusted and the HTTPS gate refuses proxied requests; only enable it when the proxy strips client-supplied `X-Forwarded-*` headers (see [Reaching it from another computer](#reaching-it-from-another-computer)).
 
 ```bash
 sudo cp deploy/mailsift.service /etc/systemd/system/mailsift.service
@@ -347,7 +347,7 @@ docker compose exec mailsift node dist/src/main.js agent hermes --note "works th
 docker compose exec -e MAILSIFT_TOKEN=ms_... mailsift node dist/src/main.js call list_work wait=30
 ```
 
-From a source checkout, `npm run check` is `--check`, and `npm run probe` signs in to each stored mailbox and lists its folders, their recent message counts, and whether the server supports IMAP IDLE (`npm run probe -- --account me@example.com` for one mailbox, `-- --no-counts` for a lighter look). In Docker: `docker compose exec mailsift node dist/scripts/probe.js`.
+From a source checkout, `npm run check` is `--check`, and `npm run probe` signs in to each stored mailbox and lists its folders, their recent message counts, and whether the server supports IMAP IDLE (`npm run probe -- --account me@example.com` for one mailbox, `-- --no-counts` for a lighter look). The probe helper is not part of the published image, so in a Docker deployment run it from a checkout against the same stored settings rather than with `docker compose exec`.
 
 ## Monitoring
 

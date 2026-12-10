@@ -995,7 +995,6 @@ export async function actOnMail(
   if ('refused' in resolved) return resolved.refused;
   const target = resolved.target;
   if (!target.messageId && !target.handle) return json(404, { error: 'not found', code: 'notFound' });
-  const row = target.row;
   const account = target.account;
 
   const audit = mailAudit(target, action, ctx.client, destination);
@@ -1380,7 +1379,7 @@ export async function forwardDraft(
   // The files go with the forward unless they are taken off. A list that
   // cannot be read now does not stop the forward from being written: the
   // page says so, and asks before the letter goes without them.
-  let attachments: Array<{ partId: string; filename: string; contentType: string; size: number | null; inline: boolean }> = [];
+  const attachments: Array<{ partId: string; filename: string; contentType: string; size: number | null; inline: boolean }> = [];
   const notForwardable: Array<{ partId: string; filename: string; contentType: string }> = [];
   let unavailable = false;
   try {

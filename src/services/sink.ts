@@ -5,7 +5,7 @@
  * different payloads, so one header cannot satisfy both replay protection checks.
  */
 import {
-  snippet, type MailMessage,
+  snippet, subjectWithoutSecrets, type MailMessage,
 } from '../imap/message.js';
 import { buildCard, FeishuSink, sign, type PushOutcome, type Sink } from './feishu.js';
 import { IMPORTANCE_RANK, type Importance } from '../config.js';
@@ -18,6 +18,9 @@ import { getLogger } from '../logger.js';
 const log = getLogger('sink');
 
 const MAX_SNIPPET = 600;
+
+/** A subject as a log line may carry it: secrets in it are put out of sight first, and it is kept short. */
+const subjectForLog = (subject: string): string => subjectWithoutSecrets(subject).slice(0, 80);
 /**
  * A digest carries its whole body, not a preview of one.
  *
@@ -127,12 +130,12 @@ export class WebhookSink implements Sink {
     if (!isDigest && effectiveRank(message, result) < this.threshold) return 'declined';
 
     if ((process.env.DRY_RUN ?? '').toLowerCase() === 'true') {
-      log.info(`[dry-run] Would send to generic webhook | ${result.importance} | ${message.subject}`);
+      log.info(`[dry-run] Would send to generic webhook | ${result.importance} | ${subjectForLog(message.subject)}`);
       return 'delivered';
     }
     if (!this.configured) return 'declined';
 
-    const delivered = await deliverWithRetry(`Generic webhook | ${message.subject}`, this.retry, async () => {
+    const delivered = await deliverWithRetry(`Generic webhook | ${subjectForLog(message.subject)}`, this.retry, async () => {
       try {
         const response = await fetch(this.endpoint, {
           method: 'POST',
@@ -141,12 +144,13 @@ export class WebhookSink implements Sink {
             ...(this.token ? { token: this.token } : {}),
           },
           body: JSON.stringify(buildWebhookPayload(message, result)),
+          redirect: 'manual',
           signal: AbortSignal.timeout(30_000),
         });
         if (!response.ok) {
           return { delivered: false, retryable: isRetryableStatus(response.status), detail: `HTTP ${response.status}` };
         }
-        log.info(`Generic webhook delivered | ${result.importance} | ${message.subject}`);
+        log.info(`Generic webhook delivered | ${result.importance} | ${subjectForLog(message.subject)}`);
         return { delivered: true, retryable: false, detail: '' };
       } catch (error) {
         return { delivered: false, retryable: true, detail: String(error) };
@@ -249,6 +253,7 @@ export async function sendTestNotification(
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
+        redirect: 'manual',
         signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -264,6 +269,7 @@ export async function sendTestNotification(
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(webhookToken ? { token: webhookToken } : {}) },
         body: JSON.stringify(buildWebhookPayload(message, triage)),
+        redirect: 'manual',
         signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);

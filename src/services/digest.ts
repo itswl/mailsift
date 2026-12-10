@@ -4,7 +4,7 @@
  * The digest is the main review surface on a phone, so each line shows a summary
  * instead of a subject. Subjects often omit the useful context.
  */
-import { SENSITIVE_WORDS, sensitiveKindOf, type MailMessage } from '../imap/message.js';
+import { sensitiveKindOf, type MailMessage } from '../imap/message.js';
 import { headline, sensitiveWords, type TriageResult } from './triage.js';
 import type { Sink } from './sink.js';
 import type { StateStore } from './state.js';

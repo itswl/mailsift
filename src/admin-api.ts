@@ -17,8 +17,9 @@
  * is set, never what it is.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
-import { Readable } from 'node:stream';
 import { ConfigError, mailboxAccount, PROVIDER_PRESETS, type AuthKind } from './config.js';
 import {
   authorizedScope, authorizedUsernames, buildTokenRecord, exchangeCode, getOAuthProvider, TokenStore,
@@ -28,7 +29,7 @@ import { imapErrorText } from './imap/connection.js';
 import { getLogger } from './logger.js';
 import { scopeAllowsSending } from './smtp.js';
 import {
-  checkField, crossFieldProblems, FIELD_BY_KEY, ownerOnlySetting, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, TRIAGE_RULE_KEYS, words,
+  ACCESS_TOKEN_KEYS, checkField, crossFieldProblems, FIELD_BY_KEY, ownerOnlySetting, SECRET_KEYS, SECTION_TITLES, SETTING_FIELDS, TRIAGE_RULE_KEYS, words,
   type FieldProblem,
 } from './settings-catalog.js';
 import { sendTestNotification } from './services/sink.js';
@@ -36,7 +37,7 @@ import { resolveLlmBaseUrl } from './services/triage.js';
 import { aiGatewayHeaders, askDecision, DECIDER_QUESTIONS } from './services/decider.js';
 import type { StateStore } from './services/state.js';
 import {
-  bootId, changeMailboxes, mailboxesChangeInPlace, restartState, requestRestart, serverMode, supervised, type RestartOutcome,
+  changeMailboxes, mailboxesChangeInPlace, restartState, requestRestart, serverMode, supervised, type RestartOutcome,
 } from './services/runtime-control.js';
 import {
   applyLiveSettings, applySettings, effectiveValue, isOAuthProvider, mailboxReadiness, pendingChange, putMailboxesInPlace, readyAccounts,
@@ -47,7 +48,7 @@ import {
   type MailboxSettings, type PendingSignIn, type SettingsDocument,
 } from './services/settings-store.js';
 import { hostPort, requestChannel } from './web-access.js';
-import { json, rateWindow, readCookie, readJson, type WebResponse } from './web-http.js';
+import { json, rateWindow, readCookie, readJson, syntheticRequest, type WebResponse } from './web-http.js';
 import type { Language } from './lang.js';
 
 const log = getLogger('settings');
@@ -284,7 +285,13 @@ function mergeValues(
         continue;
       }
       if (raw === null) {
-        delete values[key];
+        // Clearing a secret leaves a tombstone, not a deletion: deletion
+        // would fall back to whatever the environment held at startup, and a
+        // key the owner cleared here (believing it rotated away) would quietly
+        // come back into use. An empty stored value projects as empty and
+        // reads everywhere as "not set".
+        if (SECRET_KEYS.has(key) || (ACCESS_TOKEN_KEYS as readonly string[]).includes(key)) values[key] = '';
+        else delete values[key];
         continue;
       }
       if (typeof raw !== 'string') {
@@ -425,7 +432,58 @@ function mailboxProblem(mailbox: MailboxSettings, doc: SettingsDocument, lang: L
 }
 
 /** A connection failure in words the person at the page can act on. */
-function connectionProblem(error: unknown, lang: Language): string {
+/** A loopback, private, link-local or unspecified address: not a public mail server. */
+function isNonPublicAddress(address: string): boolean {
+  const bare = address.trim().toLowerCase().replace(/^::ffff:/, '');
+  if (bare === '::1' || bare === '::' || /^[fd][0-9a-f]*:/i.test(bare)) return true;
+  const parts = bare.split('.').map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+  const [a, b] = parts as [number, number, number, number];
+  return a === 0 || a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+    (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+}
+
+/**
+ * What an agent may not point a mailbox at: anything that is not a public
+ * address. A settings-granted agent could otherwise use the connection test
+ * (and later the poller) to probe the owner's own network, one IMAP login at
+ * a time, and read the port map out of the failure categories. The owner may
+ * still run a mail server on the LAN; this binds agents only. One residual
+ * stays: the name is resolved here and again by the client, so a hostile DNS
+ * could answer public here and private there — the check raises the cost from
+ * a form field to owning DNS, which is the honest limit of a pre-flight check.
+ */
+async function agentMailboxTargetProblem(host: string | undefined, lang: Language): Promise<string | undefined> {
+  const zh = lang === 'zh-CN';
+  const denied = (): string => zh
+    ? '代理只能测试公网上的邮箱服务器地址。'
+    : 'An agent may only test mailboxes on public mail servers.';
+  const target = (host ?? '').trim();
+  // No host of its own: the provider preset's server, a vendor's public one.
+  if (!target) return undefined;
+  let addresses: string[];
+  try {
+    addresses = isIP(target) ? [target] : (await lookup(target, { all: true })).map((entry) => entry.address);
+  } catch {
+    // Unresolvable reaches nothing: the connection path will say so itself.
+    // (A name that resolves public here and private at connect time is the
+    // documented residual — it needs hostile DNS, not just a form field.)
+    return undefined;
+  }
+  return addresses.length === 0 || addresses.some(isNonPublicAddress) ? denied() : undefined;
+}
+
+/** The password travelled in plain text, when IMAP is used without SSL to a non-loopback host. */
+function plaintextImapWarning(mailbox: MailboxSettings, lang: Language): string | undefined {
+  if (mailbox.ssl !== false) return undefined;
+  const host = (mailbox.host ?? '').trim().toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host.startsWith('127.')) return undefined;
+  return lang === 'zh-CN'
+    ? '注意：这个邮箱没有开启 SSL，登录密码会以明文发送。建议开启 SSL。'
+    : 'Note: this mailbox does not use SSL, so the sign-in password travels in plain text. Consider turning SSL on.';
+}
+
+function connectionProblem(error: unknown, lang: Language, forAgent = false): string {
   const zh = lang === 'zh-CN';
   const detail = imapErrorText(error);
   const lower = detail.toLowerCase();
@@ -447,6 +505,9 @@ function connectionProblem(error: unknown, lang: Language): string {
   if (/no authorization record|authorize this mailbox|has no authorization/.test(lower)) {
     return zh ? '请先登录授权这个邮箱。' : 'Sign in to this mailbox first.';
   }
+  // An agent is given the category, never the provider's raw words: an error
+  // string can carry the address it dialled and where the failure really was.
+  if (forAgent) return zh ? '连接失败。' : 'The connection failed.';
   return detail.slice(0, 300) || (zh ? '连接失败。' : 'The connection failed.');
 }
 
@@ -559,6 +620,7 @@ async function testModel(values: Record<string, string>, lang: Language): Promis
         messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
         max_tokens: 16,
       }),
+      redirect: 'manual',
       signal: AbortSignal.timeout(25_000),
     });
     const ms = Date.now() - started;
@@ -640,6 +702,9 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
     const code = text(body?.['code'], 64);
     const password = typeof body?.['password'] === 'string' ? body['password'] as string : '';
     const problem = passwordProblem(password);
+    if (problem === 'common') {
+      return fail(400, 'too_common', zh ? '这个密码太常见了，请换一个更难猜的。' : 'That password is too common. Choose something harder to guess.');
+    }
     if (problem) {
       return fail(400, 'too_short', zh ? `密码至少 ${ADMIN_PASSWORD_MIN} 个字符。` : `Use at least ${ADMIN_PASSWORD_MIN} characters.`);
     }
@@ -696,6 +761,17 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
 
     case '/api/admin/mailboxes/save': {
       const id = text(body['id'], 40);
+      // An agent saving a mailbox is checked for a public target before the
+      // write, outside the settings transaction: the same rule the connection
+      // test applies, so saving cannot smuggle what testing refuses (the
+      // poller would dial it within the minute).
+      if (ctx.byAgent) {
+        const before = readSettings();
+        const existingBefore = id ? before.mailboxes.find((m) => m.id === id) : undefined;
+        const wanted = mailboxFrom(body['mailbox'], existingBefore);
+        const targetProblem = await agentMailboxTargetProblem(wanted.host, lang);
+        if (targetProblem) return fail(400, 'invalid_mailbox', targetProblem);
+      }
       let problem: string | undefined;
       let saved: MailboxSettings | undefined;
       let doc: SettingsDocument;
@@ -747,18 +823,24 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
       const problem = (ctx.byAgent ? passwordMoved(existing, body['mailbox'] ?? existing, mailbox, lang) : undefined)
         ?? mailboxProblem(mailbox, { ...current, mailboxes: current.mailboxes.filter((m) => m.id !== mailbox.id) }, lang);
       if (problem) return fail(400, 'invalid_mailbox', problem);
+      if (ctx.byAgent) {
+        const targetProblem = await agentMailboxTargetProblem(mailbox.host, lang);
+        if (targetProblem) return fail(400, 'invalid_mailbox', targetProblem);
+      }
       if (isOAuthProvider(mailbox.provider) && !authorizedUsernames().has(mailbox.username.toLowerCase())) {
         return fail(400, 'sign_in_first', zh ? '请先登录授权这个邮箱，再测试连接。' : 'Sign in to this mailbox before testing it.');
       }
       try {
         const account = mailboxAccount(mailbox);
         const folders = await discoverMailboxFolders(account, { interactive: true });
+        const warning = plaintextImapWarning(mailbox, lang);
         return ok({
           connected: true,
           folders: folders.filter((f) => f.selectable).map((f) => ({ path: f.path, specialUse: f.specialUse })),
+          ...(warning ? { warning } : {}),
         });
       } catch (error) {
-        return fail(400, 'connection_failed', connectionProblem(error, lang));
+        return fail(400, 'connection_failed', connectionProblem(error, lang, ctx.byAgent));
       }
     }
 
@@ -851,6 +933,7 @@ export async function routeAdmin(req: IncomingMessage, url: URL, ctx: AdminConte
     case '/api/admin/password': {
       const current = typeof body['current'] === 'string' ? body['current'] as string : '';
       const next = typeof body['next'] === 'string' ? body['next'] as string : '';
+      if (passwordProblem(next) === 'common') return fail(400, 'too_common', zh ? '这个密码太常见了，请换一个更难猜的。' : 'That password is too common. Choose something harder to guess.');
       if (passwordProblem(next)) return fail(400, 'too_short', zh ? `新密码至少 ${ADMIN_PASSWORD_MIN} 个字符。` : `Use at least ${ADMIN_PASSWORD_MIN} characters.`);
       if (!allowClaimPerClient(ctx.client)) return fail(429, 'rate_limited', zh ? '尝试次数过多，请一分钟后再试。' : 'Too many attempts. Wait a minute.');
       // The current password is asked of the admin token too, exactly as of a browser: a token that leaked must not lock its owner out.
@@ -934,10 +1017,7 @@ function channelHeaders(headers: IncomingHttpHeaders | undefined): IncomingHttpH
  */
 export async function callAdmin(path: string, body: unknown, caller: AdminCaller): Promise<WebResponse> {
   if (!path.startsWith('/api/admin/') || path === '/api/admin/claim') return fail(404, 'not_found', 'not found');
-  const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
-    method: body === undefined ? 'GET' : 'POST', url: path,
-    headers: { ...channelHeaders(caller.headers), 'content-type': 'application/json' },
-  }) as unknown as IncomingMessage;
+  const req = syntheticRequest(path, body, channelHeaders(caller.headers));
   // The routes answer undefined only for a path that is not theirs, which the line above has ruled out.
   return (await routeAdmin(req, new URL(path, 'http://mailsift.invalid'), {
     lang: caller.lang ?? 'en', nonce: '', client: caller.client, version: '', admin: '',

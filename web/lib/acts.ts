@@ -61,9 +61,9 @@ const INVERSE: Partial<Record<MailAction, MailAction>> = {
   archive: 'inbox', trash: 'inbox', spam: 'not_spam', star: 'unstar', unstar: 'star', mark_read: 'mark_unread', mark_unread: 'mark_read',
 };
 
-export async function act(row: { dedupKey: string }, action: MailAction, destination?: string, quiet = false): Promise<Record<string, any> | undefined> {
+export async function act(row: { dedupKey: string }, action: MailAction, destination?: string, quiet = false): Promise<Record<string, unknown> | undefined> {
   try {
-    const result = await call<Record<string, any>>('manage_mail', {
+    const result = await call<Record<string, unknown>>('manage_mail', {
       messageId: idOf(row), action, ...(destination ? { destination } : {}),
     });
     tick();
@@ -90,10 +90,10 @@ export async function actMany(
   if (!ids.length) return;
   try {
     const result = what.kind === 'mail'
-      ? await call<Record<string, any>>('manage_mail', { messageIds: ids, action: what.action, ...(what.destination ? { destination: what.destination } : {}) })
+      ? await call<Record<string, unknown>>('manage_mail', { messageIds: ids, action: what.action, ...(what.destination ? { destination: what.destination } : {}) })
       : what.kind === 'snooze'
-        ? await call<Record<string, any>>('snooze', { messageIds: ids, until: what.until })
-        : await call<Record<string, any>>('mark_handled', { messageIds: ids, handled: what.kind === 'done' });
+        ? await call<Record<string, unknown>>('snooze', { messageIds: ids, until: what.until })
+        : await call<Record<string, unknown>>('mark_handled', { messageIds: ids, handled: what.kind === 'done' });
     tick();
     changed();
     const failed = Number(result['failed'] ?? 0);

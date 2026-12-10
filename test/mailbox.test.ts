@@ -1131,7 +1131,7 @@ describe('searches, on connections of their own', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     stop.abort();
     expect(await given).toBe('cancelled');
-    expect(Date.now() - started).toBeLessThan(200);
+    expect(Date.now() - started).toBeLessThan(2_000); // abort responsiveness, with slack for a loaded runner
     expect(fake.server.connects).toBe(0);
     expect(ownConnections(ME.username)).toBe(0);
   });

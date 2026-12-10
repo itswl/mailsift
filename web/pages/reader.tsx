@@ -12,7 +12,7 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { act, putOff, setDone, type MailAction } from '../lib/acts.ts';
 import { ApiError, attachmentUrl, call } from '../lib/api.ts';
-import { alwaysImages, fillFrame, imageSenders, linkParts, neverImages, vouchedSender, type Cleaned, type FrameState } from '../lib/clean.ts';
+import { alwaysImages, fillFrame, imageSenders, linkParts, neverImages, releaseFrame, vouchedSender, type Cleaned, type FrameState } from '../lib/clean.ts';
 import { startCompose } from '../lib/compose.ts';
 import { count, t, word } from '../lib/i18n.ts';
 import type { Key } from '../lib/strings.ts';
@@ -66,7 +66,11 @@ function HtmlBody(props: { html: string; images: boolean; onCleaned: (clean: Cle
     try { ready = node.contentDocument?.readyState === 'complete' && node.contentDocument.location.pathname === '/mail-frame'; } catch { ready = false; }
     if (ready) fill();
     node.addEventListener('load', fill);
-    return () => node.removeEventListener('load', fill);
+    return () => {
+      node.removeEventListener('load', fill);
+      // The last fill's timer and observer stop with this showing, not only at the next one.
+      releaseFrame(state.current);
+    };
   }, [props.html, props.images, dark]);
   return (
     <iframe
@@ -76,13 +80,38 @@ function HtmlBody(props: { html: string; images: boolean; onCleaned: (clean: Cle
   );
 }
 
+/** A part of the reader that could not be read, said as failed — never as empty — with its way back. */
+function PartFailed(props: { onRetry: () => void }): JSX.Element {
+  return (
+    <p class="t-meta" role="alert">
+      {t('read.partFailed')}{' '}
+      <button type="button" class="linkbtn" onClick={props.onRetry}>{t('do.retry')}</button>
+    </p>
+  );
+}
+
+interface ConversationEntry {
+  direction?: string; current?: boolean; dedupKey?: string;
+  senderName?: string | null; sender?: string | null; at?: string | null;
+  text?: string; excerpt?: string; summary?: string | null; subject?: string | null;
+  to?: Address[];
+}
+
 function Conversation(props: { id: string; current: string }): JSX.Element | null {
   const loaded = useLoad(
-    (signal) => call<{ messages: Array<Record<string, any>>; omitted: number }>('get_conversation', { messageId: props.id }, signal),
+    (signal) => call<{ messages: ConversationEntry[]; omitted: number }>('get_conversation', { messageId: props.id }, signal),
     [props.id], { live: true },
   );
   const [open, setOpen] = useState<number | null>(null);
   const messages = loaded.data?.messages ?? [];
+  if (loaded.error && !loaded.data) {
+    return (
+      <section class="reader-part">
+        <div class="reader-part-head"><h2 class="t-label">{t('read.conversation')}</h2></div>
+        <PartFailed onRetry={loaded.reload} />
+      </section>
+    );
+  }
   if (messages.length <= 1) return null;
   return (
     <section class="reader-part">
@@ -92,10 +121,18 @@ function Conversation(props: { id: string; current: string }): JSX.Element | nul
         {messages.map((entry, index) => {
           const mine = entry['direction'] === 'out';
           const current = entry['current'] === true;
+          const actionable = mine || (!current && Boolean(entry['dedupKey']));
+          const activate = (): void => { if (mine) setOpen(open === index ? null : index); else if (!current && entry['dedupKey']) openMessage(entry['dedupKey']!, true); };
           return (
             <div
               key={index} class={`convo-item${mine ? ' mine' : ''}${current ? ' current' : ''}`}
-              onClick={() => { if (mine) setOpen(open === index ? null : index); else if (!current && entry['dedupKey']) openMessage(entry['dedupKey'], true); }}
+              role={actionable ? 'button' : undefined} tabIndex={actionable ? 0 : undefined}
+              aria-expanded={mine ? open === index : undefined} aria-current={current ? 'true' : undefined}
+              onClick={activate}
+              onKeyDown={(event) => {
+                if (!actionable) return;
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(); }
+              }}
             >
               <div class="between">
                 <span class="t-strong clip">{mine ? t('read.yours') : entry['senderName'] || entry['sender'] || t('who.unknown')}</span>
@@ -144,15 +181,25 @@ function Safety(props: { id: string; account: string }): JSX.Element {
   );
 }
 
+type AttachmentItem = NonNullable<NonNullable<MailRow['attachmentManifest']>['items'][number]>;
+
 function Attachments(props: { id: string; account: string; row?: MailRow }): JSX.Element | null {
   const stored = props.row?.attachmentManifest?.items.filter((item) => !item.inline) ?? [];
   const [checked, setChecked] = useState<Record<string, { ok: boolean; n: number } | 'busy'>>({});
   // A message mailsift never stored says what it carries only when its mailbox is asked.
   const loaded = useLoad(
-    (signal) => (props.row ? Promise.resolve(undefined) : call<{ attachments: Array<Record<string, any>> }>('list_attachments', { account: props.account, messageId: props.id }, signal).catch(() => undefined)),
+    (signal) => (props.row ? Promise.resolve(undefined) : call<{ attachments: AttachmentItem[] }>('list_attachments', { account: props.account, messageId: props.id }, signal, { timeoutMs: 60_000 })),
     [props.id, Boolean(props.row)],
   );
-  const items = props.row ? stored : (loaded.data?.attachments ?? []).filter((item) => !item['inline']) as typeof stored;
+  const items: AttachmentItem[] = props.row ? stored : (loaded.data?.attachments ?? []).filter((item) => !item.inline);
+  if (!items.length && loaded.error && !props.row) {
+    return (
+      <section class="reader-part">
+        <div class="reader-part-head"><h2 class="t-label">{t('read.attachments')}</h2></div>
+        <PartFailed onRetry={loaded.reload} />
+      </section>
+    );
+  }
   if (!items.length) return null;
   return (
     <section class="reader-part">
@@ -208,13 +255,14 @@ export function Reader(props: { id: string }): JSX.Element {
 
   // What is stored paints at once: from the list it was opened in, or asked for by its key.
   const known = overview.value?.queue.find((row) => row.dedupKey === id);
+  // Failures stay failures (useLoad's error), never dressed as "found nothing" / "no asks" / "no story".
   const stored = useLoad(
-    (signal) => call<{ found?: boolean } & Partial<MailRow>>('get_mail', { messageId: id }, signal).then((found) => (found.found === false ? undefined : found as MailRow)).catch(() => undefined),
+    (signal) => call<{ found?: boolean } & Partial<MailRow>>('get_mail', { messageId: id }, signal).then((found) => (found.found === false ? undefined : found as MailRow)),
     [id], { live: true },
   );
-  const live = useLoad((signal) => call<Live>('read_message', { messageId: id, html: true, fresh: fresh > 0 }, signal), [id, fresh]);
-  const asks = useLoad((signal) => call<{ proposals: Proposal[] }>('list_proposals', { messageId: id }, signal).catch(() => ({ proposals: [] })), [id], { live: true });
-  const story = useLoad((signal) => call<{ activity: Entry[] }>('list_activity', { messageId: id }, signal).catch(() => ({ activity: [] })), [id], { live: true });
+  const live = useLoad((signal) => call<Live>('read_message', { messageId: id, html: true, fresh: fresh > 0 }, signal, { timeoutMs: 60_000 }), [id, fresh]);
+  const asks = useLoad((signal) => call<{ proposals: Proposal[] }>('list_proposals', { messageId: id }, signal), [id], { live: true });
+  const story = useLoad((signal) => call<{ activity: Entry[] }>('list_activity', { messageId: id }, signal), [id], { live: true });
 
   const row: MailRow | undefined = stored.data ?? live.data?.record ?? known;
   const message = live.data;
@@ -338,6 +386,7 @@ export function Reader(props: { id: string }): JSX.Element {
             {failure.code !== 'NOT_FOUND' && <button class="linkbtn" onClick={() => setFresh((n) => n + 1)}>{t('do.retry')}</button>}
           </Notice>
         )}
+        {stored.error && !row && <PartFailed onRetry={() => stored.reload()} />}
       </div>
 
       {pending.map((proposal) => (
@@ -348,6 +397,7 @@ export function Reader(props: { id: string }): JSX.Element {
           />
         </div>
       ))}
+      {asks.error && <div style="margin-top:12px"><PartFailed onRetry={() => asks.reload()} /></div>}
 
       {row?.importance && (
         <div class="verdict">
@@ -383,6 +433,7 @@ export function Reader(props: { id: string }): JSX.Element {
           {lines.map((entry) => <StoryLine key={entry.id} entry={entry} />)}
         </div>
       )}
+      {story.error && <div class="story"><PartFailed onRetry={() => story.reload()} /></div>}
 
       {row?.summary && <p class="reader-summary">{row.summary}</p>}
 

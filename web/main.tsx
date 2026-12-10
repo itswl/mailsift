@@ -11,13 +11,13 @@
  */
 import './app.css';
 import { render, type JSX } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import { auth } from './lib/api.ts';
 import { composing, startCompose } from './lib/compose.ts';
 import { count, lang, setLang, t } from './lib/i18n.ts';
 import type { Key } from './lib/strings.ts';
 import {
-  boot, closeLive, closeMessage, go, hashOf, look, newerBuild, offline, openLive, overview, overviewAt, refreshOverview, route, session,
+  boot, clearPrivateCache, closeLive, closeMessage, go, hashOf, look, newerBuild, offline, openLive, overview, overviewAt, refreshOverview, route, sayFailed, session,
   setLook, start, type Look, type Place,
 } from './lib/state.ts';
 import { ago, isApple, isStandalone } from './lib/util.ts';
@@ -30,7 +30,7 @@ import { Folders, JudgedStream } from './pages/mail.tsx';
 import { Reader } from './pages/reader.tsx';
 import { Settings } from './pages/settings.tsx';
 import { Icon, type IconName } from './ui/icons.tsx';
-import { Menu, Notice, Sheet, Toasts, useWide } from './ui/kit.tsx';
+import { Notice, Sheet, Toasts, useWide } from './ui/kit.tsx';
 
 const PLACE_ICON: Record<Place, IconName> = { inbox: 'inbox', mail: 'mail', activity: 'activity', agents: 'agents', settings: 'settings' };
 /** The places the rail and the menu list: everything judged is the inbox's own, and the folders are reached from it. */
@@ -61,11 +61,8 @@ async function signOut(): Promise<void> {
     await auth('/signout');
   } catch { /* the cookie is this device's to drop either way */ }
   try {
-    // What this device kept of the mail goes with the session: the last overview, the drafts, and whose
-    // pictures load. How the page looks and which language it speaks are the device's, and stay.
-    for (const key of Object.keys(localStorage)) {
-      if (key === 'ms-overview' || key.startsWith('ms-draft:') || key === 'ms-images-from' || key === 'imagesFrom') localStorage.removeItem(key);
-    }
+    // What this device kept of the mail goes with the session (the same clearing a 401 does).
+    clearPrivateCache();
     const registration = await navigator.serviceWorker?.getRegistration();
     registration?.active?.postMessage({ type: 'signout' });
   } catch { /* nothing kept */ }
@@ -150,6 +147,7 @@ function MenuSheet(props: { open: boolean; onClose: () => void }): JSX.Element |
 function Palette(props: { open: boolean; onClose: () => void }): JSX.Element | null {
   const [q, setQ] = useState('');
   const [at, setAt] = useState(0);
+  const uid = useId();
   useEffect(() => { if (props.open) { setQ(''); setAt(0); } }, [props.open]);
   if (!props.open) return null;
   const text = q.trim();
@@ -166,12 +164,16 @@ function Palette(props: { open: boolean; onClose: () => void }): JSX.Element | n
     items.push({ label: t('mail.searchMailbox'), icon: 'folder', run: () => go(hashOf({ place: 'mail', rest: ['folders'], query: { q: text } })) });
   }
   const pick = (index: number): void => { const item = items[index]; if (!item) return; props.onClose(); item.run(); };
+  const listboxId = `${uid}-listbox`;
+  const optionId = (index: number): string => `${uid}-option-${index}`;
+  const active = items[at] ? optionId(at) : undefined;
   return (
     <Sheet open onClose={props.onClose} label={t('shell.palette')} head={
       <div class="searchbox grow">
         <Icon name="search" />
         <input
           class="input" value={q} placeholder={t('shell.palette')} data-autofocus aria-label={t('shell.palette')}
+          role="combobox" aria-expanded={items.length > 0} aria-controls={listboxId} aria-activedescendant={active} aria-autocomplete="list"
           onInput={(event) => { setQ((event.target as HTMLInputElement).value); setAt(0); }}
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown') { event.preventDefault(); setAt(Math.min(items.length - 1, at + 1)); }
@@ -181,9 +183,9 @@ function Palette(props: { open: boolean; onClose: () => void }): JSX.Element | n
         />
       </div>
     }>
-      <div role="listbox">
+      <div role="listbox" id={listboxId}>
         {items.map((item, index) => (
-          <button class="menu-item" role="option" aria-selected={index === at} aria-current={index === at ? 'page' : undefined} key={item.label} onClick={() => pick(index)}>
+          <button type="button" class="menu-item" role="option" id={optionId(index)} tabIndex={-1} aria-selected={index === at} aria-current={index === at ? 'page' : undefined} key={item.label} onClick={() => pick(index)}>
             <Icon name={item.icon} /><span class="grow clip">{item.label}</span>
           </button>
         ))}
@@ -221,8 +223,9 @@ function Freshness(): JSX.Element | null {
         setBusy(true);
         try {
           const { call } = await import('./lib/api.ts');
-          await call('refresh', {});
-        } catch { /* the line under the sentence says how fresh it is */ } finally {
+          // Checking every mailbox can run past the default timeout.
+          await call('refresh', {}, undefined, { timeoutMs: 120_000 });
+        } catch (error) { sayFailed(error); } finally {
           setBusy(false);
           void refreshOverview();
         }

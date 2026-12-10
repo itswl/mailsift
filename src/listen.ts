@@ -12,217 +12,31 @@
  * /mcp from the token alone, and hands that on; the gate decides.
  */
 import './env.js'; // Must run first for DNS defaults.
-import { createHash } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { toNodeHandler, type NodeIncomingMessageLike } from '@modelcontextprotocol/node';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { agentPrincipal } from './agents/principal.js';
-import { adoptLegacyTokens, agentByToken, sawAgent, tokenDigest } from './agents/registry.js';
+import { adoptLegacyTokens, agentByToken, sawAgent } from './agents/registry.js';
 import { createServer } from './mcp.js';
 import { skillCatalogOrNone, SKILL_URI } from './mcp-skills.js';
 import { MCP_MAX_REQUEST_BODY_BYTES, type InFlight } from './ops/catalogue.js';
 import { PushDispatcher, type PushDispatcherOptions } from './services/push-dispatcher.js';
-import { bootId, serverMode, startedAt } from './services/runtime-control.js';
 import { StateStore } from './services/state.js';
-import { HEARTBEAT_KEY, type PollStats } from './services/watcher.js';
+import type { PollStats } from './services/watcher.js';
 import { publicAsset, routeSite, type SiteOptions } from './site.js';
-import { APP_VERSION } from './version.js';
 import { insecureChannelResponse, requestChannel } from './web-access.js';
 import { requestTimeoutMs, webPushEnabled, type WebBackend } from './web-actions.js';
 import { bearerToken } from './web-http.js';
 import { warmSession } from './imap/connection.js';
+import { intEnv } from './env.js';
+import { allowHealthRequest, clientAddress, clientFingerprint, healthReport, overBudget } from './http-support.js';
+export {
+  allowMcpRequest, allowWebRequest, clientAddress, forgetBudgets, healthReport, overBudget,
+  RATE_TABLE_MAX, rateTableSize, STRANGER_PER_MINUTE,
+} from './http-support.js';
+import { getLogger } from './logger.js';
 
-function rateLimit(): number {
-  const value = Number(process.env.MCP_RATE_LIMIT_PER_MINUTE ?? 120);
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 120;
-}
-
-/**
- * How many clients a budget table remembers. It is checked before any
- * token, so every address that knocks would otherwise stay in it for the
- * life of the process; past this, the ones whose minute is over go first,
- * then the oldest.
- */
-export const RATE_TABLE_MAX = 10_000;
-
-/** A per-client budget over a one-minute window, in a table that does not grow without end. */
-function rateLimiter(limit: () => number): { allow: (client: string, now?: number) => boolean; size: () => number; clear: () => void } {
-  // In the order each client's minute began, which is the order they run out in.
-  const windows = new Map<string, { startedAt: number; count: number }>();
-  return {
-    allow: (client, now = Date.now()) => {
-      const key = client || 'unknown';
-      const current = windows.get(key);
-      if (!current || now - current.startedAt >= 60_000) {
-        windows.delete(key);
-        if (windows.size >= RATE_TABLE_MAX) {
-          for (const [other, window] of windows) {
-            if (now - window.startedAt < 60_000 && windows.size < RATE_TABLE_MAX) break;
-            windows.delete(other);
-          }
-        }
-        windows.set(key, { startedAt: now, count: 1 });
-        return true;
-      }
-      if (current.count >= limit()) return false;
-      current.count += 1;
-      return true;
-    },
-    size: () => windows.size,
-    clear: () => windows.clear(),
-  };
-}
-
-/** One agent's budget, wherever it calls from: what MCP_RATE_LIMIT_PER_MINUTE says, counted by its name. */
-const agentRate = rateLimiter(rateLimit);
-/**
- * What one address may send with tokens, whosever they are: a ceiling over
- * all the agents behind it, ten times one agent's, counted before any token
- * is looked up, so that a flood beyond it costs no lookups.
- */
-const addressRate = rateLimiter(() => rateLimit() * 10);
-/**
- * What one address may send with tokens that name no agent: few a minute.
- * Each is looked up first (a token is 192 random bits: this is not what makes
- * guessing one hopeless), so that what strangers send never shuts out an
- * agent at work behind the same address.
- */
-const strangerRate = rateLimiter(() => STRANGER_PER_MINUTE);
-export const STRANGER_PER_MINUTE = 30;
-/**
- * The page's own budget, ten times an agent's. A page reading quickly makes
- * a request or two a message, and an agent on the same machine is the same
- * address: sharing one budget locked the owner's browser out.
- */
-const pageRate = rateLimiter(() => rateLimit() * 10);
-
-/** The budget of one agent, by the key it is counted under (`agent:<name>`), on /mcp or under /v1. */
-export function allowMcpRequest(key: string, now = Date.now()): boolean {
-  return agentRate.allow(key, now);
-}
-
-/** The ceiling of one address over every token it presents. */
-export function allowAddressRequest(client: string, now = Date.now()): boolean {
-  return addressRate.allow(client, now);
-}
-
-/** The budget of one address for tokens that name nobody, or none at all on /mcp. */
-export function allowStrangerRequest(client: string, now = Date.now()): boolean {
-  return strangerRate.allow(client, now);
-}
-
-export function allowWebRequest(client: string, now = Date.now()): boolean {
-  return pageRate.allow(client, now);
-}
-
-/** How many clients the budget tables hold between them. */
-export function rateTableSize(): number {
-  return agentRate.size() + addressRate.size() + strangerRate.size() + pageRate.size();
-}
-
-/** Every budget whole again, and no token remembered: for a server started anew in the same process (the tests). */
-export function forgetBudgets(): void {
-  for (const table of [agentRate, addressRate, strangerRate, pageRate]) table.clear();
-  knownTokens.clear();
-  missedTokens.clear();
-}
-
-/**
- * The agents tokens named lately, by digest, for their budgets: so that
- * counting a request costs no lookup each time. A name is looked up again
- * after a minute, so a token taken away stops counting against its agent.
- * Tokens that named nobody are remembered apart and briefly, so that one
- * guessed again and again costs one lookup, and a flood of them cannot push a
- * known agent out.
- */
-const knownTokens = new Map<string, { name: string; at: number }>();
-const missedTokens = new Map<string, number>();
-const KNOWN_FOR_MS = 60_000;
-const MISSED_FOR_MS = 10_000;
-const KNOWN_MAX = 1_000;
-const STRANGER = 'too many attempts with a token that names no agent; wait a minute';
-
-function lookupName(token: string): string | undefined {
-  const store = new StateStore();
-  try {
-    return agentByToken(store, token)?.name;
-  } finally {
-    store.close();
-  }
-}
-
-/** Keep at most `max` entries, the newest. */
-function bounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
-  map.delete(key);
-  if (map.size >= max) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-  map.set(key, value);
-}
-
-/**
- * The agent a token names, for its budget, or the refusal of an address that
- * spent its tries with tokens that name nobody. A token is looked up (each
- * lookup is within the address's ceiling, counted before); only one that
- * names nobody is charged to the small budget, so a stranger's guesses never
- * cost an agent at work its way in. Whether the request is let in is still
- * the route's to say, by its own lookup.
- */
-function agentOfToken(client: string, token: string, now: number): { name?: string; refused?: string } {
-  if (!token || token.length > 512) return allowStrangerRequest(client, now) ? {} : { refused: STRANGER };
-  const digest = tokenDigest(token);
-  const known = knownTokens.get(digest);
-  if (known && now - known.at < KNOWN_FOR_MS) return { name: known.name };
-  const missed = missedTokens.get(digest);
-  const name = missed !== undefined && now - missed < MISSED_FOR_MS ? undefined : lookupName(token);
-  if (name) {
-    missedTokens.delete(digest);
-    bounded(knownTokens, digest, { name, at: now }, KNOWN_MAX);
-    return { name };
-  }
-  knownTokens.delete(digest);
-  if (missed === undefined || now - missed >= MISSED_FOR_MS) bounded(missedTokens, digest, now, KNOWN_MAX);
-  return allowStrangerRequest(client, now) ? {} : { refused: STRANGER };
-}
-
-/**
- * Whether a request is within its budget, and if not, which one it ran out
- * of. With a token, an address has a ceiling over all its tokens; then the
- * agent its token names has its own budget, wherever it calls from; a token
- * that names nobody shares a small one per address. Without, it is the page.
- */
-export function overBudget(client: string, token: string, mcp: boolean, asset: boolean, now = Date.now()): string | undefined {
-  if (!mcp && !token) return asset || allowWebRequest(client, now) ? undefined : 'too many requests from this address; wait a moment';
-  if (!allowAddressRequest(client, now)) return 'too many requests from this address; wait a moment';
-  const who = agentOfToken(client, token, now);
-  if (who.refused) return who.refused;
-  if (who.name) return allowMcpRequest(`agent:${who.name}`, now) ? undefined : `too many requests from ${who.name} this minute; wait a moment`;
-  return undefined;
-}
-
-function clientFingerprint(value: string): string {
-  return createHash('sha256').update(value || 'unknown').digest('hex').slice(0, 16);
-}
-
-/**
- * The address to rate limit and audit against.
- *
- * Behind a reverse proxy every request arrives from the proxy, so the socket
- * address is identical for everyone and a per-client limit collapses into one
- * shared bucket: a single noisy caller then denies service to every other
- * client, including this operator's own browser. The forwarded headers carry
- * the real address, but anyone can send them, so they are believed only when
- * the deployment states that a proxy is in front.
- */
-export function clientAddress(req: IncomingMessage): string {
-  if ((process.env.TRUSTED_PROXY ?? 'false').toLowerCase() !== 'true') {
-    return req.socket.remoteAddress ?? 'unknown';
-  }
-  const header = (name: string): string => String(req.headers[name] ?? '').split(',')[0]?.trim() ?? '';
-  return header('cf-connecting-ip') || header('x-real-ip') || header('x-forwarded-for')
-    || req.socket.remoteAddress || 'unknown';
-}
+const log = getLogger('http');
 
 /**
  * What a body over the MCP endpoint's size is told, in the SDK's words: its
@@ -254,33 +68,6 @@ function refuseOversizedBody(req: IncomingMessage, res: ServerResponse): Promise
     res.writeHead(413, { 'content-type': 'application/json', connection: 'close' })
       .end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: REQUEST_BODY_TOO_LARGE }, id: null }));
   });
-}
-
-/**
- * What /healthz answers: the container's health check and the page, which
- * watches the boot id to see a restart through. Unhealthy only when
- * mailboxes are being checked and no check has finished for three intervals;
- * waiting for setup is a healthy state.
- */
-export function healthReport(): { status: 'ok' | 'stale'; mode: string; version: string; boot: string; lastPollAt?: string } {
-  const base = { mode: serverMode(), version: APP_VERSION, boot: bootId() };
-  if (serverMode() !== 'running') return { status: 'ok', ...base };
-  let last = '';
-  const db = new StateStore();
-  try {
-    last = db.getMeta(HEARTBEAT_KEY) ?? '';
-  } catch {
-    return { status: 'stale', ...base };
-  } finally {
-    db.close();
-  }
-  const interval = Number(process.env.POLL_INTERVAL_SECONDS ?? 300);
-  const deadline = ((Number.isFinite(interval) && interval > 0 ? interval : 300) * 3 + 120) * 1000;
-  const age = last ? Date.now() - Date.parse(last) : Number.POSITIVE_INFINITY;
-  // Before the first check of this boot has finished (a large backfill can take a while), still fine.
-  const lastOfThisBoot = last && Date.parse(last) >= startedAt();
-  const warmingUp = !lastOfThisBoot && Date.now() - startedAt() < 15 * 60_000;
-  return { status: warmingUp || age <= deadline ? 'ok' : 'stale', ...base, ...(last ? { lastPollAt: last } : {}) };
 }
 
 export interface ListenOptions {
@@ -318,7 +105,7 @@ function carryOverTokens(): void {
   try {
     const adopted = adoptLegacyTokens(store, tokens);
     if (adopted.length) {
-      console.error(`mailsift: the API tokens of 0.3 are now agents of their own (${adopted.join(', ')}); see Agents in the page.`);
+      log.error(`mailsift: the API tokens of 0.3 are now agents of their own (${adopted.join(', ')}); see Agents in the page.`);
     }
   } finally {
     store.close();
@@ -333,7 +120,7 @@ function carryOverTokens(): void {
  * questions and triggers, and need nothing carried from one to the next.
  */
 export async function startHttp(options: ListenOptions = {}): Promise<Server> {
-  const port = options.port ?? Number(process.env.MCP_PORT ?? 8410);
+  const port = options.port ?? intEnv('MCP_PORT', 8410, 0, 65_535);
   const host = options.host ?? process.env.MCP_BIND ?? '127.0.0.1';
   const site: SiteOptions = {
     owner: options.adminAuth ? 'password' : 'open',
@@ -351,13 +138,18 @@ export async function startHttp(options: ListenOptions = {}): Promise<Server> {
       const path = (req.url ?? '/').split('?')[0] ?? '/';
       const forMcp = path === '/mcp';
       if (path === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) {
+        if (!allowHealthRequest(client)) {
+          res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'retry-after': '60' }).end();
+          return;
+        }
         const report = healthReport();
-        res.writeHead(report.status === 'ok' ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        res.writeHead(report.status === 'ok' ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
           .end(req.method === 'HEAD' ? undefined : JSON.stringify(report));
         return;
       }
       // Credentials cross only HTTPS or a loopback address (an SSH tunnel counts); see web-access.ts.
-      if (requestChannel(req) === 'insecure') {
+      const channel = requestChannel(req);
+      if (channel === 'insecure') {
         const refused = insecureChannelResponse(req);
         res.writeHead(refused.status, { 'content-type': refused.contentType, 'cache-control': 'no-store' }).end(refused.body);
         return;
@@ -384,6 +176,8 @@ export async function startHttp(options: ListenOptions = {}): Promise<Server> {
             if (cookies.length) headers['set-cookie'] = cookies.length === 1 ? cookies[0]! : cookies;
             if (answer.cacheControl) headers['cache-control'] = answer.cacheControl;
             Object.assign(headers, answer.headers);
+            headers['x-content-type-options'] ??= 'nosniff';
+            if (channel === 'https') headers['strict-transport-security'] ??= 'max-age=31536000; includeSubDomains';
             if (answer.status === 303) headers['location'] ??= '/';
             if (answer.stream) {
               // A response that stays open: the live line. It reads through the hub's own database
@@ -444,7 +238,7 @@ export async function startHttp(options: ListenOptions = {}): Promise<Server> {
         };
         res.once('close', cleanup);
         res.once('finish', cleanup);
-        const onError = (error: Error): void => console.error('MCP request failed:', error);
+        const onError = (error: Error): void => log.error('MCP request failed:', error);
         const handler = createMcpHandler(
           () => createServer({
             state, client, principal: agentPrincipal(agent.name, agent.grants, 'mcp'), inFlight,
@@ -460,7 +254,10 @@ export async function startHttp(options: ListenOptions = {}): Promise<Server> {
         // url (it is the response's type too), which exactOptionalPropertyTypes insists on. A request has both.
         await toNodeHandler(handler, { maxRequestBodySize: MCP_MAX_REQUEST_BODY_BYTES, onerror: onError })(req as NodeIncomingMessageLike, res);
       } catch (error) {
-        console.error('Request failed:', error);
+        // Through the logger, never console: this catch-all is where a provider's
+        // error object is least predictable, and the logger is what blanks the
+        // credential shapes such errors echo (logger.ts).
+        log.error('Request failed:', error);
         if (!res.headersSent) res.writeHead(500).end();
       }
     })();
@@ -477,12 +274,14 @@ export async function startHttp(options: ListenOptions = {}): Promise<Server> {
     };
     const onListening = (): void => {
       httpServer.off('error', onError);
-      console.error(
+      // Said at every start, so that a deploy where the skill went missing can
+      // be seen for one in the logs. Written plainly, not through the logger:
+      // it must show at every log level, and it carries nothing secret.
+      process.stderr.write(
         `mailsift http://${host}:${port}/ · the page, the API under /v1 and MCP at /mcp · `
         + `the owner signs in ${options.adminAuth ? 'with the administrator password' : 'at a localhost name (no settings store)'}; `
         + 'an agent presents its own token'
-        // Said at every start, so that a deploy where the skill went missing can be seen for one in the logs.
-        + ` · skill: ${skills ? `served at ${SKILL_URI}` : 'none'}`,
+        + ` · skill: ${skills ? `served at ${SKILL_URI}` : 'none'}\n`,
       );
       resolve();
     };

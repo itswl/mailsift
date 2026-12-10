@@ -9,6 +9,7 @@
  * model budget on a question only a person at the page asks.
  */
 import { z } from 'zod';
+import { intEnv } from '../env.js';
 import { McpToolError } from '../mcp-errors.js';
 import { may } from '../agents/principal.js';
 import { listProposals, pendingCount } from '../agents/proposals.js';
@@ -100,7 +101,7 @@ export function definePage(b: Builder): void {
         }),
         mailboxes: mailboxStatuses(store, accounts),
         lastPollAt: store.getMeta(HEARTBEAT_KEY) ?? null,
-        pollIntervalSeconds: Number(process.env.POLL_INTERVAL_SECONDS ?? 300),
+        pollIntervalSeconds: intEnv('POLL_INTERVAL_SECONDS', 300, 1),
         outboxPending: store.notificationOutboxPending(),
         digest: { enabled: next !== null, nextAt: next?.toISOString() ?? null, pending: store.digestPending() },
         firstLook: { holdSeconds: holdSeconds(), held: listening.size > 0 },

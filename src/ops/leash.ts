@@ -182,17 +182,19 @@ export function defineLeash(b: Builder): void {
       description:
         'Change what is written about an agent, and where it is told that there is work. wakeUrl is an address ' +
         'mailsift posts to when work appears that the agent may do; the post says only that there is work, never a ' +
-        'word of any message. wakeToken goes with it as a bearer credential ("" keeps the one stored, null removes it).',
+        'word of any message. wakeToken goes with it as a bearer credential ("" keeps the one stored, null removes it). ' +
+        'expiresAt is when the token stops working (an ISO date; null removes the expiry): a new token clears it.',
       inputSchema: {
         name: NAME,
         note: z.string().max(300).optional(),
         wakeUrl: z.string().max(2000).optional(),
         wakeToken: z.string().max(500).nullable().optional(),
+        expiresAt: z.string().max(40).nullable().optional(),
       },
     },
     async (args) => {
       try {
-        const agent = updateAgent(store, args.name, { note: args.note, wakeUrl: args.wakeUrl, wakeToken: args.wakeToken });
+        const agent = updateAgent(store, args.name, { note: args.note, wakeUrl: args.wakeUrl, wakeToken: args.wakeToken, expiresAt: args.expiresAt });
         b.touch({ target: args.name, detail: { ...(args.wakeUrl !== undefined ? { wake: args.wakeUrl ? 'set' : 'removed' } : {}) } });
         return { agent: agentOut(agent, new Set(listeningAgents(store).map((entry) => entry.name))) };
       } catch (error) {

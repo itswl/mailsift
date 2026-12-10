@@ -7,18 +7,91 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          # node:sqlite requires >= 22.5.
-          node-version: '22'
+          # Matches the node:26-alpine image; node:sqlite requires >= 22.5.
+          node-version: '26'
           cache: npm
+      # allow_scripts='' belongs on the install (the only step that installs
+      # dependency scripts), not on audit, which installs nothing.
       - run: npm ci
-      - run: npm_config_allow_scripts='' npm audit --omit=dev --audit-level=high
+        env:
+          npm_config_allow_scripts: ''
+      # Production stays blocking at high; dev dependencies are audited at
+      # high too (whole-tree audit currently reports 0 vulnerabilities).
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm audit --audit-level=high
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:coverage
       - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Both compose files must stay valid on their own and combined (the
+      # build file overrides image/pull_policy for local builds).
+      - run: docker compose -f docker-compose.yml config -q
+      - run: docker compose -f docker-compose.yml -f docker-compose.build.yml config -q
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  imap-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      greenmail:
+        # Verified against Docker Hub (tag 2.1.17 exists) and locally.
+        image: greenmail/standalone:2.1.17@sha256:5ea864820ea8f3ab478c816690ca5c7aded46f57d063100daf28a74ec785f103
+        ports:
+          - 3143:3143
+          - 8080:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+          cache: npm
+      - run: npm ci
+        env:
+          npm_config_allow_scripts: ''
+      # Create the smoke mailbox through GreenMail's REST API, waiting for
+      # the service to accept connections first.
+      - name: Create GreenMail test user
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS -X POST http://127.0.0.1:8080/api/user \
+              -H 'Content-Type: application/json' \
+              -d '{"login":"mailsift-smoke@example.com","password":"smoke-password","email":"mailsift-smoke@example.com"}'; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "GreenMail API never came up" >&2
+          exit 1
+      # GreenMail serves STARTTLS with its fixed self-signed test
+      # certificate (no SANs); verification is disabled for this throwaway
+      # loopback server only (see test/imap-smoke.test.ts).
+      - run: npx vitest run test/imap-smoke.test.ts
+        env:
+          MAILSIFT_IMAP_SMOKE: '1'
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+          MAILSIFT_TEST_IMAP_HOST: 127.0.0.1
+          MAILSIFT_TEST_IMAP_PORT: '3143'

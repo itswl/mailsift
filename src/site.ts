@@ -88,6 +88,14 @@ export function languageOf(req: IncomingMessage): Language {
  */
 export const allowAuthAttempt = rateWindow(10);
 
+/**
+ * Sign-in attempts from everywhere together. A per-client budget alone leaves
+ * a distributed guesser a fresh ten a minute per address, forever: this caps
+ * the whole door, so guessing the password from many addresses at once is
+ * still slow. Sixty a minute is far beyond a household signing in.
+ */
+export const allowAuthAttemptGlobal = rateWindow(60);
+
 // ---- The built page ----
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -410,7 +418,7 @@ async function route(req: IncomingMessage, url: URL, store: StateStore, options:
     }
     const client = options.origin ?? 'unknown';
     if (path === '/auth') {
-      if (!allowAuthAttempt(client)) return refused(429, 'ACTION_REFUSED', 'too many attempts; wait a minute', { 'retry-after': '60' });
+      if (!allowAuthAttempt(client) || !allowAuthAttemptGlobal('all')) return refused(429, 'ACTION_REFUSED', 'too many attempts; wait a minute', { 'retry-after': '60' });
       const body = await readJson(req, 4096);
       const password = typeof body?.['password'] === 'string' ? body['password'] : '';
       const session = password ? signInAdmin(password) : undefined;
@@ -429,9 +437,11 @@ async function route(req: IncomingMessage, url: URL, store: StateStore, options:
       lang, nonce: '', client, version: APP_VERSION, admin: who.session,
     });
     if (!answered) return refused(404, 'NOT_FOUND', 'there is no such address');
-    // Said in the shape the rest of the page reads.
+    // Said in the shape the rest of the page reads, from the structured body
+    // the settings API answered with (its serialization as a fallback).
     let said: Record<string, unknown> = {};
-    try { said = JSON.parse(String(answered.body)) as Record<string, unknown>; } catch { /* the status speaks */ }
+    if (answered.value && typeof answered.value === 'object') said = answered.value as Record<string, unknown>;
+    else { try { said = JSON.parse(String(answered.body)) as Record<string, unknown>; } catch { /* the status speaks */ } }
     const good = answered.status >= 200 && answered.status < 300;
     return {
       ...noStore(json(answered.status, good

@@ -93,7 +93,7 @@ function FilterSheet(props: { open: boolean; filters: Filters; onChange: (next: 
 /** The model's answer to a question across the stored mail, with the messages it came from. */
 function Answer(props: { question: string }): JSX.Element {
   const asked = useLoad(
-    (signal) => call<{ answer: string; citations: Array<{ n: number; key: string; row: MailRow }>; considered: number }>('ask_mail', { question: props.question }, signal),
+    (signal) => call<{ answer: string; citations: Array<{ n: number; key: string; row: MailRow }>; considered: number }>('ask_mail', { question: props.question }, signal, { timeoutMs: 120_000 }),
     [props.question],
   );
   return (
@@ -316,28 +316,30 @@ interface Folder { path: string; name?: string; role?: string | null; messages?:
 function LiveRow(props: { item: LiveItem; current: boolean }): JSX.Element {
   const { item } = props;
   const unread = item.flags?.seen === false;
+  // A real button for the row's stretch: Enter and Space are the browser's own.
   return (
-    <div
-      class="mail-row" role="button" tabIndex={0} aria-current={props.current ? 'true' : undefined}
-      onClick={() => openMessage(item.key ?? item.handle, Boolean(route.value.message))}
-      onKeyDown={(event) => { if (event.key === 'Enter') openMessage(item.key ?? item.handle); }}
-    >
+    <div class="mail-row">
       {item.stored?.importance && item.stored.importance !== 'info' && <span class={`rail-mark ${item.stored.importance}`} />}
-      <span class={`dot${unread ? ' agent' : ''}`} style={`margin-top:8px;${unread ? 'background:var(--accent)' : 'background:transparent'}`} />
-      <div class="grow">
-        <div class="mail-who" style={unread ? undefined : 'font-weight:500'}>
-          <span class="clip">{item.from.name || item.from.address || t('who.unknown')}</span>
-          <span class="when">{when(item.date)}</span>
-        </div>
-        <div class="mail-what clip">{item.subject || '—'}</div>
-        {(item.stored || item.attachments || item.flags?.flagged) && (
-          <div class="mail-meta">
-            {item.stored && <span class="chip">{t('folders.stored')}</span>}
-            {item.flags?.flagged && <Icon name="star" size={14} fill class="warn" />}
-            {item.attachments && <Icon name="clip" size={14} />}
-          </div>
-        )}
-      </div>
+      <button
+        type="button" class="mail-row-main live" aria-current={props.current ? 'true' : undefined}
+        onClick={() => openMessage(item.key ?? item.handle, Boolean(route.value.message))}
+      >
+        <span class={`dot${unread ? ' agent' : ''}`} style={`margin-top:8px;${unread ? 'background:var(--accent)' : 'background:transparent'}`} />
+        <span class="grow">
+          <span class="mail-who" style={unread ? undefined : 'font-weight:500;display:flex'}>
+            <span class="clip">{item.from.name || item.from.address || t('who.unknown')}</span>
+            <span class="when">{when(item.date)}</span>
+          </span>
+          <span class="mail-what clip" style="display:block">{item.subject || '—'}</span>
+          {(item.stored || item.attachments || item.flags?.flagged) && (
+            <span class="mail-meta">
+              {item.stored && <span class="chip">{t('folders.stored')}</span>}
+              {item.flags?.flagged && <Icon name="star" size={14} fill class="warn" />}
+              {item.attachments && <Icon name="clip" size={14} />}
+            </span>
+          )}
+        </span>
+      </button>
     </div>
   );
 }

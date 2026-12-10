@@ -11,15 +11,27 @@
  *   encrypted by SSH.
  *
  * The decision is made on what the browser was pointed at (Host, Origin), not
- * on the socket's peer address: behind Docker's port forwarding every peer is
- * the bridge gateway, whatever the browser typed. A browser never invents
- * these headers, so someone reaching the port at http://<public address>/ is
- * refused before a password can be typed, which is the point: the check
- * protects the owner's credentials from a plain-text network, while a client
- * that forges headers still needs the credentials themselves.
+ * on the socket's peer address alone: behind Docker's port forwarding every
+ * peer is the bridge gateway, whatever the browser typed. A browser never
+ * invents these headers, so someone reaching the port at
+ * http://<public address>/ is refused before a password can be typed, which
+ * is the point: the check protects the owner's credentials from a plain-text
+ * network, while a client that forges headers still needs the credentials
+ * themselves.
+ *
+ * Forged headers are still a real hole on an unproxied, non-loopback bind: a
+ * script with `X-Forwarded-Proto: https` or `Host: localhost` would pass, and
+ * then guess passwords over plain HTTP. So forwarding headers are believed
+ * only when the deployment declares a trusted proxy (TRUSTED_PROXY) that
+ * strips client-supplied ones, and a loopback Host from a public peer address
+ * counts for nothing. A private peer (the Docker bridge, a LAN) with a
+ * loopback Host still counts: that is exactly the published-on-loopback
+ * container, and a LAN caller who can reach a port the owner bound to the LAN
+ * is inside the owner's own network judgement.
  */
 import type { IncomingMessage } from 'node:http';
 import type { TLSSocket } from 'node:tls';
+import { trustedProxy } from './env.js';
 
 export type Channel = 'https' | 'loopback' | 'insecure';
 
@@ -52,9 +64,22 @@ export function forwardedProto(req: IncomingMessage): string | undefined {
   return match?.[2]?.toLowerCase();
 }
 
+/** A private, link-local or unspecified peer: the Docker bridge, a LAN, or no socket recorded. */
+function peerIsLocal(req: IncomingMessage): boolean {
+  const peer = (req.socket?.remoteAddress ?? '').trim().toLowerCase();
+  if (!peer) return true;
+  const bare = peer.startsWith('::ffff:') ? peer.slice(7) : peer;
+  return isLoopbackName(bare) || bare === '0.0.0.0' || bare === '::' ||
+    /^10(?:\.\d{1,3}){3}$/.test(bare) || /^192\.168(?:\.\d{1,3}){2}$/.test(bare) ||
+    /^172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}$/.test(bare) || /^169\.254(?:\.\d{1,3}){2}$/.test(bare) ||
+    /^[fd][0-9a-f]{1,3}(?::[0-9a-f:]{0,})?$/i.test(bare);
+}
+
 export function requestChannel(req: IncomingMessage): Channel {
   if ((req.socket as TLSSocket | undefined)?.encrypted) return 'https';
-  const proto = forwardedProto(req);
+  // A proxy's word is taken only from a declared trusted proxy: anyone can
+  // send these headers, and behind no proxy they prove nothing.
+  const proto = trustedProxy() ? forwardedProto(req) : undefined;
   if (proto === 'https') return 'https';
   // A proxy in front that says the browser used plain HTTP: whatever the
   // Host header was rewritten to, the browser's leg was not encrypted.
@@ -63,13 +88,15 @@ export function requestChannel(req: IncomingMessage): Channel {
   if (origin && origin !== 'null') {
     try {
       const url = new URL(origin);
-      if (url.protocol === 'https:') return 'https';
+      // An https Origin is a browser over TLS, or a forged header: believe it
+      // only from a trusted proxy or a local peer.
+      if (url.protocol === 'https:' && (trustedProxy() || peerIsLocal(req))) return 'https';
       if (!isLoopbackName(url.hostname)) return 'insecure';
     } catch {
       return 'insecure';
     }
   }
-  return isLoopbackName(hostName(req.headers.host)) ? 'loopback' : 'insecure';
+  return isLoopbackName(hostName(req.headers.host)) && peerIsLocal(req) ? 'loopback' : 'insecure';
 }
 
 /** The answer to a request over a channel credentials must not cross. */

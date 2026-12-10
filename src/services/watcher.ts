@@ -33,6 +33,7 @@ import * as health from './health.js';
 import type { Sink } from './sink.js';
 import type { SentCursorRow, SentRecord, StateStore } from './state.js';
 import { getLogger } from '../logger.js';
+import { intEnv } from '../env.js';
 import { metrics } from '../metrics.js';
 import { requestWake } from '../agents/wake.js';
 import { holdUntil } from '../agents/work.js';
@@ -40,8 +41,7 @@ import { holdUntil } from '../agents/work.js';
 const log = getLogger('watcher');
 
 function threadContextLimit(): number {
-  const configured = Number(process.env.LLM_THREAD_CONTEXT_MESSAGES ?? 3);
-  return Number.isFinite(configured) ? Math.max(0, Math.min(Math.floor(configured), 5)) : 3;
+  return intEnv('LLM_THREAD_CONTEXT_MESSAGES', 3, 0, 5);
 }
 
 export const HEARTBEAT_KEY = 'last_poll_at';
@@ -122,6 +122,9 @@ export class Watcher {
     readonly sink: Sink,
   ) {
     this.settings = config;
+    // The outbox's depth, pulled at export time: the one backlog a health
+    // check cannot see from counters alone.
+    metrics.observeGauge('mailsift.outbox.depth', () => this.state.notificationOutboxPending());
   }
 
   /** The mailboxes this watcher checks, as last put in place, and the rules it was started with. */
@@ -232,10 +235,9 @@ export class Watcher {
   }
 
   async collectAll(stats: PollStats, accounts: readonly Account[] = this.config.accounts): Promise<Collected> {
-    const limit = Math.max(1, Number(process.env.MAX_CONCURRENT_ACCOUNTS ?? 5));
-    const rawBudget = Number(process.env.MAX_MESSAGES_PER_POLL_TOTAL ?? 500);
+    const limit = intEnv('MAX_CONCURRENT_ACCOUNTS', 5, 1, 64);
     const budget: MessageBudget = {
-      remaining: Number.isFinite(rawBudget) && rawBudget > 0 ? Math.floor(rawBudget) : 500,
+      remaining: intEnv('MAX_MESSAGES_PER_POLL_TOTAL', 500, 1),
     };
     const messages: MailMessage[] = [];
     const cursors: PendingCursor[] = [];
@@ -796,7 +798,7 @@ export class Watcher {
 
   /** Prune old seen records once per day. */
   private maybePrune(): void {
-    const keepDays = Number(process.env.STATE_RETENTION_DAYS ?? 90);
+    const keepDays = intEnv('STATE_RETENTION_DAYS', 90);
     if (keepDays <= 0) return;
     const today = new Date().toISOString().slice(0, 10);
     if (this.state.getMeta(PRUNE_KEY) === today) return;

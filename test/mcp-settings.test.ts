@@ -386,12 +386,13 @@ describe('the settings tools', () => {
     for (const key of ['POLL_INTERVAL_SECONDS', 'LLM_MODEL', 'NOT_A_KEY']) expect(String(refused['message'])).toContain(key);
     expect(readSettings().values['LLM_MODEL']).toBeUndefined();
 
-    // An empty string leaves a secret as it is and restores the default of anything else; null removes what is stored.
+    // An empty string leaves a secret as it is and restores the default of anything else; null clears what is stored.
+    // A cleared secret is a tombstone (''): deleting it would let the startup environment's value return.
     await asOwner(store, 'update_settings', { values: { LLM_API_KEY: '', POLL_INTERVAL_SECONDS: '' } });
     expect(readSettings().values['LLM_API_KEY']).toBe('sk-secret-123');
     expect(readSettings().values['POLL_INTERVAL_SECONDS']).toBeUndefined();
     await asOwner(store, 'update_settings', { values: { LLM_API_KEY: null } });
-    expect(readSettings().values['LLM_API_KEY']).toBeUndefined();
+    expect(readSettings().values['LLM_API_KEY']).toBe('');
 
     // Nothing to save is refused, and so is a save too large for the page to read whole.
     expect(await refusal(holder, 'update_settings', { values: {} })).toMatchObject({ code: 'INVALID_ARGUMENT' });

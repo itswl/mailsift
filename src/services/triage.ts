@@ -11,7 +11,6 @@ import { IMPORTANCE, IMPORTANCE_RANK, type Importance, type Rules } from '../con
 import { aiGatewayHeaders, deciderConfigured, decideMessages, type DeciderDecision } from './decider.js';
 import { forMatching } from '../imap/lexicon/index.js';
 import {
-  extractVerificationCode,
   recognise,
   SENSITIVE_WORDS,
   sensitiveKindOf,
@@ -24,7 +23,10 @@ import {
   type SensitiveKind,
 } from '../imap/message.js';
 import { getLogger } from '../logger.js';
+import { intEnv, timeoutMsEnv } from '../env.js';
 import { countIdentifiers, redactForLlm } from './redact.js';
+import { CATEGORIES, canonicalCategory } from './category.js';
+import { metrics } from '../metrics.js';
 
 export { SENSITIVE_LOCAL_KEYWORDS } from '../imap/message.js';
 export { looksLikeChineseId, passesLuhn, redactForLlm } from './redact.js';
@@ -75,18 +77,10 @@ export const RULE_CATEGORIES = {
   forwardedCopy: 'Forwarded copy',
 } as const;
 
-export const CATEGORIES = [
-  'Security', 'Finance', 'Delivery', 'Travel', 'Health', 'Legal',
-  'Work', 'Personal', 'Social', 'Marketing', 'System', 'Other',
-] as const;
-export type Category = (typeof CATEGORIES)[number];
-
-const CATEGORY_BY_NAME = new Map<string, Category>(CATEGORIES.map((c) => [c.toLowerCase(), c]));
-
-/** Map whatever the model returned onto the vocabulary; anything unrecognized becomes Other. */
-export function canonicalCategory(raw: unknown): Category {
-  return CATEGORY_BY_NAME.get(String(raw ?? '').trim().toLowerCase()) ?? 'Other';
-}
+// The vocabulary itself lives in category.ts (a leaf, so the decider need not
+// import this module for it); re-exported here for the callers that read it
+// as part of triage.
+export { CATEGORIES, canonicalCategory, type Category } from './category.js';
 
 export interface TriageResult {
   importance: Importance;
@@ -603,6 +597,7 @@ function extractJson(content: string): unknown {
 }
 
 async function callLlm(body: Record<string, unknown>): Promise<unknown> {
+  const started = Date.now();
   const response = await fetch(`${resolveLlmBaseUrl().replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -611,11 +606,16 @@ async function callLlm(body: Record<string, unknown>): Promise<unknown> {
       ...aiGatewayHeaders(),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(Number(process.env.LLM_TIMEOUT_SECONDS ?? 60) * 1000),
+    redirect: 'manual',
+    signal: AbortSignal.timeout(timeoutMsEnv('LLM_TIMEOUT_SECONDS', 60)),
   });
   if (!response.ok) {
+    metrics.addCounter('mailsift.llm.requests', 1, { outcome: 'error' });
+    metrics.recordHistogram('mailsift.llm.duration_ms', Date.now() - started, { outcome: 'error' });
     throw new Error(`LLM HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
   }
+  metrics.addCounter('mailsift.llm.requests', 1, { outcome: 'ok' });
+  metrics.recordHistogram('mailsift.llm.duration_ms', Date.now() - started, { outcome: 'ok' });
   return response.json();
 }
 
@@ -627,7 +627,7 @@ function requestBody(
   decisions?: ReadonlyArray<DeciderDecision | undefined>,
 ): Record<string, unknown> {
   const twoStage = Boolean(decisions);
-  const bodyChars = Number(process.env.LLM_BODY_CHARS ?? 1200);
+  const bodyChars = intEnv('LLM_BODY_CHARS', 1200, 0);
   const redact = (process.env.LLM_REDACT_PII ?? 'true').toLowerCase() !== 'false';
   const safe = (value: string): string => redact ? redactForLlm(value) : value;
   const payload = {
@@ -890,7 +890,7 @@ export async function triage(
     }
   });
 
-  const batchSize = Number(process.env.LLM_BATCH_SIZE ?? 10);
+  const batchSize = intEnv('LLM_BATCH_SIZE', 10, 1);
   for (let start = 0; start < pending.length; start += batchSize) {
     const chunk = pending.slice(start, start + batchSize);
     const outcomes = await classifyBatch(chunk.map(([, m]) => m), rules, onLlmResult, threadContexts, onDeciderResult);

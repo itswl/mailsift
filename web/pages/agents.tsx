@@ -27,7 +27,7 @@ const ROLES = ['assistant', 'operator', 'apprentice', 'observer'] as const;
 
 interface Agent {
   name: string; note: string; grants: Record<Grant, Mode>; role: string; active: boolean; wakeUrl: string; wakeTokenSet: boolean;
-  createdAt: string; revokedAt: string | null; lastSeenAt: string | null; lastWakeAt: string | null; lastWakeOk: boolean | null; lastWakeError: string | null;
+  createdAt: string; revokedAt: string | null; expiresAt: string | null; lastSeenAt: string | null; lastWakeAt: string | null; lastWakeOk: boolean | null; lastWakeError: string | null;
   listening: boolean; taken: number; proposals: number; week: { done: number; asked: number; refused: number; failed: number; handed: number };
 }
 interface Listing {
@@ -218,6 +218,7 @@ function AgentCard(props: { agent: Agent }): JSX.Element {
           <span class="sep">{t('agents.tallyWeek')}</span>
           {agent.taken > 0 && <span class="chip agent">{t('agents.has', { n: agent.taken })}</span>}
           {agent.proposals > 0 && <span class="chip warn">{t('agents.asks', { n: agent.proposals })}</span>}
+          {agent.expiresAt && <span class="chip">{t('agents.expires')} {agent.expiresAt.slice(0, 10)}</span>}
         </div>
       )}
     </a>
@@ -229,7 +230,10 @@ function AgentPage(props: { name: string; listing: Listing; reload: () => void; 
   const [asking, setAsking] = useState<'' | 'revoke' | 'token' | 'forget'>('');
   const [wakeUrl, setWakeUrl] = useState(agent?.wakeUrl ?? '');
   const [wakeToken, setWakeToken] = useState('');
-  useEffect(() => { setWakeUrl(agent?.wakeUrl ?? ''); setWakeToken(''); }, [agent?.wakeUrl, props.name]);
+  const [expiryDate, setExpiryDate] = useState(agent?.expiresAt?.slice(0, 10) ?? '');
+  useEffect(() => { setWakeUrl(agent?.wakeUrl ?? ''); setWakeToken(''); setExpiryDate(agent?.expiresAt?.slice(0, 10) ?? ''); }, [agent?.wakeUrl, agent?.expiresAt, props.name]);
+  const expiryIso = expiryDate ? new Date(`${expiryDate}T23:59:59`).toISOString() : null;
+  const expiryChanged = expiryIso !== (agent?.expiresAt ?? null);
   const actor = `agent:${props.name}`;
   const recent = useLoad((signal) => call<{ activity: Entry[] }>('list_activity', { actor, limit: 30 }, signal), [props.name], { live: true });
   const asks = useLoad((signal) => call<{ proposals: Proposal[] }>('list_proposals', { status: 'pending' }, signal), [props.name], { live: true });
@@ -339,6 +343,21 @@ function AgentPage(props: { name: string; listing: Listing; reload: () => void; 
                   ? (agent.lastWakeAt ? `${t('agents.wakeLast', { when: ago(agent.lastWakeAt) })}${agent.lastWakeOk === false ? ` · ${agent.lastWakeError ?? ''}` : ''}` : '')
                   : t('agents.wakeNone')}
               </p>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="section-head"><h2 class="t-label">{t('agents.expires')}</h2></div>
+            <div class="stack" style="gap:10px">
+              <p class="t-meta">{t('agents.expiresHelp')}</p>
+              <div class="field">
+                <span class="field-label">{t('agents.expires')}</span>
+                <input class="input" type="date" value={expiryDate} onInput={(event) => setExpiryDate((event.target as HTMLInputElement).value)} />
+              </div>
+              <div><Do
+                class="btn primary" disabled={!expiryChanged}
+                onDo={async () => { await call('update_agent', { name: agent.name, expiresAt: expiryIso }); toast(t('do.saved')); changed(); }}
+              >{t('do.save')}</Do></div>
             </div>
           </section>
 

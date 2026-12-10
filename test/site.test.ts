@@ -468,7 +468,11 @@ describe('the owner, signed in with the administrator password', { timeout: 30_0
     const signIn = async (headers: Record<string, string> = {}, origin = 'tls') =>
       String((await server('/auth', { body: { password: PASSWORD }, headers: { ...posting, ...headers }, origin })).answer.cookie);
     expect(await signIn()).not.toContain('Secure');
+    // A forwarding header is believed only from a declared trusted proxy.
+    expect(await signIn({ 'x-forwarded-proto': 'https' })).not.toContain('Secure');
+    process.env.TRUSTED_PROXY = 'true';
     expect(await signIn({ 'x-forwarded-proto': 'https' })).toContain('; Secure');
+    delete process.env.TRUSTED_PROXY;
     process.env.WEB_COOKIE_SECURE = 'true';
     expect(await signIn()).toContain('; Secure');
     // Cleared on signing out under the same rule.

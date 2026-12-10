@@ -36,16 +36,52 @@ async function answer<T>(response: Response): Promise<T> {
   );
 }
 
-/** Run one operation. Throws ApiError with the server's own code when it does not work. */
-export async function call<T = any>(operation: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+/** How long a call may run before the page gives up on it: a poll or a mailbox read can be slow, but never forever. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
+interface TimedSignal { signal: AbortSignal; timedOut: () => boolean; stop: () => void }
+
+/** A signal that gives up after `timeoutMs`, alongside the caller's own (a superseded read). */
+function timedSignal(external: AbortSignal | undefined, timeoutMs: number): TimedSignal {
+  const control = new AbortController();
+  let timedOut = false;
+  let timer: number | undefined;
+  const onAbort = (): void => control.abort(external?.reason);
+  if (external) {
+    if (external.aborted) control.abort(external.reason);
+    else external.addEventListener('abort', onAbort, { once: true });
+  }
+  if (timeoutMs > 0) {
+    timer = window.setTimeout(() => { timedOut = true; control.abort(); }, timeoutMs);
+  }
+  return {
+    signal: control.signal,
+    timedOut: () => timedOut,
+    stop: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      external?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+/**
+ * Run one operation. Throws ApiError with the server's own code when it does not work.
+ * `options.timeoutMs` stretches the default for work that legitimately runs long (sending, asking).
+ */
+export async function call<T = unknown>(operation: string, args: Record<string, unknown> = {}, signal?: AbortSignal, options: { timeoutMs?: number } = {}): Promise<T> {
+  const timed = timedSignal(signal, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(`/v1/${operation}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args), credentials: 'same-origin', signal,
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args), credentials: 'same-origin', signal: timed.signal,
     });
   } catch (error) {
+    // Our own giving-up is the server not answering in time, said as OFFLINE; a caller's abort stays an abort.
+    if (timed.timedOut()) throw new ApiError('OFFLINE', 'the server could not be reached', 0);
     if ((error as Error)?.name === 'AbortError') throw error;
     throw new ApiError('OFFLINE', 'the server could not be reached', 0);
+  } finally {
+    timed.stop();
   }
   return answer<T>(response);
 }
@@ -62,24 +98,30 @@ export interface Session {
 }
 
 export async function readSession(): Promise<Session> {
+  const timed = timedSignal(undefined, DEFAULT_TIMEOUT_MS);
   let response: Response;
   try {
-    response = await fetch('/v1/session', { credentials: 'same-origin', cache: 'no-store' });
+    response = await fetch('/v1/session', { credentials: 'same-origin', cache: 'no-store', signal: timed.signal });
   } catch {
     throw new ApiError('OFFLINE', 'the server could not be reached', 0);
+  } finally {
+    timed.stop();
   }
   return answer<Session>(response);
 }
 
 /** One of the addresses that make or end the owner's session. */
-export async function auth<T = any>(path: '' | '/signout' | '/claim' | '/password' | '/sessions/end-others', body: Record<string, unknown> = {}): Promise<T> {
+export async function auth<T = unknown>(path: '' | '/signout' | '/claim' | '/password' | '/sessions/end-others', body: Record<string, unknown> = {}): Promise<T> {
+  const timed = timedSignal(undefined, DEFAULT_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(`/auth${path}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin',
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', signal: timed.signal,
     });
   } catch {
     throw new ApiError('OFFLINE', 'the server could not be reached', 0);
+  } finally {
+    timed.stop();
   }
   let parsed: { ok?: boolean; result?: T; error?: { code?: string; message?: string } } = {};
   try { parsed = await response.json(); } catch { /* the status speaks */ }

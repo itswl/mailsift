@@ -36,6 +36,7 @@ import {
 import {
   generateVapidKeys, MAX_PAYLOAD_BYTES, sendPush, type PushSendResult, type VapidKeys,
 } from './webpush.js';
+import { openTextOrLegacy, sealText } from './settings-store.js';
 
 const log = getLogger('push');
 
@@ -46,6 +47,7 @@ export const NOTIFY_CHECKED_KEY = 'notify_checked_at';
 /** Up to when reminders have been looked for, as an ISO 8601 time; the store reads it too. */
 export { SNOOZE_CHECKED_KEY };
 const VAPID_META_KEY = 'web_push_vapid';
+const VAPID_PURPOSE = 'web-push-vapid';
 
 const DEFAULT_INTERVAL_MS = 1_500;
 /** Reminders are asked for to the minute, so they are looked for once in each. */
@@ -148,12 +150,13 @@ function readVapid(raw: string | undefined): VapidKeys | undefined {
  */
 export function vapidKeys(store: StateStore): VapidKeys {
   const raw = store.getMeta(VAPID_META_KEY);
-  const existing = readVapid(raw);
+  const existing = readVapid(openTextOrLegacy(VAPID_PURPOSE, raw ?? ''));
   if (existing) return existing;
   const fresh = generateVapidKeys();
   // An unreadable value is replaced: nothing subscribed against it can be served anyway.
-  store.casMeta(VAPID_META_KEY, raw, JSON.stringify(fresh));
-  return readVapid(store.getMeta(VAPID_META_KEY)) ?? fresh;
+  // Sealed at rest: the private half signs for this server towards every push service.
+  store.casMeta(VAPID_META_KEY, raw, sealText(VAPID_PURPOSE, JSON.stringify(fresh)));
+  return readVapid(openTextOrLegacy(VAPID_PURPOSE, store.getMeta(VAPID_META_KEY) ?? '')) ?? fresh;
 }
 
 function isPublicHostname(hostname: string): boolean {

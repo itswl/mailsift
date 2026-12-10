@@ -7,12 +7,21 @@
  * changes something makes first: who is asking, and from where.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
+import { Readable } from 'node:stream';
+import { metrics } from './metrics.js';
 import type { LiveChannel } from './web-live.js';
 
 export interface WebResponse {
   status: number;
   body: string | Buffer;
+  /**
+   * The structured body, when the response was built by `json()`: the same
+   * value `body` serializes. Internal callers that answer one door from
+   * another's response (the catalogue from the page's, /auth from the
+   * settings API's) read this instead of parsing the serialization back.
+   */
+  value?: unknown;
   contentType: string;
   /** Set-Cookie value, when a request establishes or ends a session. */
   cookie?: string;
@@ -30,8 +39,27 @@ export interface WebResponse {
 export const json = (status: number, value: unknown): WebResponse => ({
   status,
   body: JSON.stringify(value),
+  value,
   contentType: 'application/json; charset=utf-8',
 });
+
+/**
+ * A request made by mailsift itself, in the shape the routes read: a method,
+ * a path, a JSON body and the headers it is given. This is the one place
+ * such a request is assembled — the settings operations call the page's
+ * routes, and the page's routes answer MCP operations — so each check and
+ * each save keeps one implementation. It carries no session and no socket:
+ * a caller is admitted by what its credential earned, never by this shape.
+ */
+export function syntheticRequest(
+  path: string, body: unknown, headers: IncomingHttpHeaders = {}, method?: string,
+): IncomingMessage {
+  return Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
+    method: method ?? (body === undefined ? 'GET' : 'POST'),
+    url: path,
+    headers: { 'content-type': 'application/json', ...headers },
+  }) as unknown as IncomingMessage;
+}
 
 /**
  * What a request may do.
@@ -44,7 +72,6 @@ export const json = (status: number, value: unknown): WebResponse => ({
  */
 export type Session = 'none' | 'read' | 'write';
 
-export const SESSION_COOKIE = 'mailsift_session';
 
 const digest = (value: string): Buffer => createHash('sha256').update(value, 'utf8').digest();
 
@@ -60,11 +87,6 @@ export function secretEquals(expected: string, presented: string): boolean {
 }
 
 /** Whether a presented token is the expected one; with none configured, everything is. */
-export function tokenMatches(expected: string, presented: string): boolean {
-  if (!expected) return true;
-  return secretEquals(expected, presented);
-}
-
 /**
  * A name for a credential that is not the credential.
  *
@@ -124,18 +146,6 @@ export function readCookie(header: string | undefined, name: string): string {
 export function bearerToken(req: IncomingMessage): string {
   const header = req.headers.authorization;
   return header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : '';
-}
-
-/** The credential a request carries: a bearer token, else the session cookie. */
-export function presentedToken(req: IncomingMessage): string {
-  return bearerToken(req) || readCookie(req.headers.cookie, SESSION_COOKIE);
-}
-
-export function sessionOf(req: IncomingMessage, token: string, writeToken = ''): Session {
-  const presented = presentedToken(req);
-  if (writeToken && presented && tokenMatches(writeToken, presented)) return 'write';
-  if (!token) return 'read';
-  return presented && tokenMatches(token, presented) ? 'read' : 'none';
 }
 
 /**
@@ -208,21 +218,37 @@ export async function readJsonOrSize(
   }
 }
 
+export type RateWindow = ((client: string, now?: number) => boolean) & {
+  giveBack: (client: string) => void;
+  size: () => number;
+  clear: () => void;
+};
+
 /**
- * A per-client budget over a one-minute window. giveBack returns one use to a
- * client, for a request that turned out to cost nothing the budget is for.
+ * A per-client budget over a one-minute window — the one limiter in the
+ * server (the request budgets in http-support.ts are built on it too).
+ * giveBack returns one use to a client, for a request that turned out to cost
+ * nothing the budget is for. The limit may be a function, for budgets read
+ * from the environment at each knock.
  */
-export function rateWindow(perMinute: number): ((client: string, now?: number) => boolean) & { giveBack: (client: string) => void } {
+export function rateWindow(perMinute: number | (() => number), maxEntries = 2_000): RateWindow {
+  const limit = (): number => typeof perMinute === 'function' ? perMinute() : perMinute;
   const windows = new Map<string, { startedAt: number; count: number }>();
   const take = (client: string, now = Date.now()): boolean => {
     const current = windows.get(client);
     if (!current || now - current.startedAt >= 60_000) {
-      // Bound the table: a spread of client fingerprints must not grow it forever.
-      if (windows.size > 2000) windows.clear();
+      // Bound the table: a spread of client fingerprints must not grow it
+      // forever. The oldest windows go first; clearing all of them would hand
+      // every client its full budget back at once.
+      while (windows.size >= maxEntries) {
+        const oldest = windows.keys().next().value;
+        if (oldest === undefined) break;
+        windows.delete(oldest);
+      }
       windows.set(client, { startedAt: now, count: 1 });
       return true;
     }
-    if (current.count >= perMinute) return false;
+    if (current.count >= limit()) return false;
     current.count += 1;
     return true;
   };
@@ -231,6 +257,8 @@ export function rateWindow(perMinute: number): ((client: string, now?: number) =
       const current = windows.get(client);
       if (current && current.count > 0) current.count -= 1;
     },
+    size: (): number => windows.size,
+    clear: (): void => windows.clear(),
   });
 }
 
@@ -240,9 +268,15 @@ export const timedOut = (value: unknown): value is TimedOut => value === TIMED_O
 
 /** Settle with the work or with a marker, whichever comes first; the work is not cancelled. */
 export function within<T>(work: Promise<T>, ms: number): Promise<T | TimedOut> {
+  // Counted when the timeout wins: the work still runs to its end behind the
+  // answer (it is not cancelled), and how often that happens is exactly what
+  // an operator needs to know before raising budgets.
   return Promise.race([
     work,
-    new Promise<TimedOut>((resolve) => setTimeout(() => resolve(TIMED_OUT), ms).unref()),
+    new Promise<TimedOut>((resolve) => setTimeout(() => {
+      metrics.addCounter('mailsift.within.timeouts');
+      resolve(TIMED_OUT);
+    }, ms).unref()),
   ]);
 }
 

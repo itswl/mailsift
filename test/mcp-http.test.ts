@@ -9,7 +9,8 @@ import type { AddressInfo, Server } from 'node:net';
 import { Client, StreamableHTTPClientTransport, type VersionNegotiationOptions } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { CLIENT_CAPABILITIES_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
-import { MCP_MAX_REQUEST_BODY_BYTES, startMcpHttp } from '../src/mcp.js';
+import { MCP_MAX_REQUEST_BODY_BYTES } from '../src/mcp.js';
+import { startHttp as startMcpHttp } from '../src/listen.js';
 import { forgetBudgets } from '../src/listen.js';
 import { SKILL_URI, skillCatalogOrNone } from '../src/mcp-skills.js';
 import { StateStore } from '../src/services/state.js';
@@ -385,6 +386,9 @@ describe('a server reached under a name', () => {
 
   it('takes a request at a localhost name for the owner only where no settings store stands behind the page', async () => {
     delete process.env.MCP_ALLOWED_HOSTS;
+    // The TLS proxy these requests simulate is a declared one: forwarding
+    // headers are believed only when the deployment says a proxy is in front.
+    process.env.TRUSTED_PROXY = 'true';
     // The preview and the tests: no password to sign in with, so the owner is whoever asks at this machine's own name.
     await start();
     const { port } = server!.address() as AddressInfo;
@@ -405,9 +409,11 @@ describe('a server reached under a name', () => {
     const closed = await under(served, `127.0.0.1:${served}`, '/v1/whoami', {}, 'GET');
     expect(closed.status).toBe(401);
     expect(closed.body).not.toContain('owner');
+    delete process.env.TRUSTED_PROXY;
   });
 
   it('takes a public name only over HTTPS, and then asks for the token', async () => {
+    process.env.TRUSTED_PROXY = 'true'; // the TLS proxy simulated below is a declared one
     process.env.MCP_TOKEN = READ;
     delete process.env.MCP_WRITE_TOKEN;
     delete process.env.MCP_ADMIN_TOKEN;
@@ -426,6 +432,7 @@ describe('a server reached under a name', () => {
     // A token that names no agent is refused there too, and is never taken for the owner's browser.
     const wrong = await under(port, `127.0.0.1:${port}`, '/v1/whoami', { authorization: `Bearer ${'x'.repeat(64)}` });
     expect(wrong.status).toBe(401);
+    delete process.env.TRUSTED_PROXY;
   });
 });
 
@@ -668,10 +675,11 @@ describe('the skill over the endpoint', () => {
 
   it('is said at every start: served, or not there', async () => {
     process.env.MCP_TOKEN = READ;
-    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // Through the logger now, which writes to stderr itself.
+    const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
       await start();
-      expect(said.mock.calls.flat().some((line) => String(line).endsWith(` · skill: served at ${SKILL_URI}`))).toBe(true);
+      expect(said.mock.calls.flat().some((line) => String(line).includes(` · skill: served at ${SKILL_URI}`))).toBe(true);
     } finally {
       said.mockRestore();
     }

@@ -11,6 +11,7 @@ import type { TriageResult } from './triage.js';
 import type { Sink } from './sink.js';
 import { StateStore } from './state.js';
 import { getLogger } from '../logger.js';
+import { intEnv } from '../env.js';
 
 const log = getLogger('health');
 
@@ -27,7 +28,7 @@ export const DECIDER_FAILED_SINCE_KEY = 'decider_failed_since';
 export const DECIDER_ALERTED_AT_KEY = 'decider_alerted_at';
 
 function cooldownSeconds(): number {
-  return Number(process.env.ACCOUNT_ALERT_COOLDOWN_SECONDS ?? 21_600);
+  return intEnv('ACCOUNT_ALERT_COOLDOWN_SECONDS', 21_600, 0);
 }
 
 function withinCooldown(state: StateStore, key: string): boolean {
@@ -149,8 +150,7 @@ function hourStamp(): string {
 }
 
 export function accountAlertThreshold(): number {
-  const value = Number(process.env.ACCOUNT_ALERT_AFTER_FAILURES ?? 2);
-  return Number.isFinite(value) && value > 0 ? Math.max(1, Math.floor(value)) : 2;
+  return intEnv('ACCOUNT_ALERT_AFTER_FAILURES', 2, 1);
 }
 
 /** Where one mailbox stands, as the web view shows it. */
@@ -282,7 +282,7 @@ export async function recordLlmFailure(state: StateStore, sink: Sink, error: unk
   const failures = Number(state.getMeta(LLM_FAIL_COUNT_KEY) ?? 0) + 1;
   state.setMeta(LLM_FAIL_COUNT_KEY, String(failures));
 
-  if (failures < Number(process.env.LLM_ALERT_AFTER_FAILURES ?? 2)) {
+  if (failures < intEnv('LLM_ALERT_AFTER_FAILURES', 2, 1)) {
     log.warn(`LLM failure ${failures}; alert threshold not reached: ${error}`);
     return false;
   }
@@ -354,7 +354,7 @@ export async function recordDeciderFailure(state: StateStore, sink: Sink, error:
   state.setMeta(DECIDER_FAIL_COUNT_KEY, String(failures));
   if (!state.getMeta(DECIDER_FAILED_SINCE_KEY)) state.setMeta(DECIDER_FAILED_SINCE_KEY, new Date().toISOString());
 
-  if (failures < Number(process.env.LLM_ALERT_AFTER_FAILURES ?? 2)) {
+  if (failures < intEnv('LLM_ALERT_AFTER_FAILURES', 2, 1)) {
     log.warn(`Decider failure ${failures}; alert threshold not reached: ${error}`);
     return false;
   }

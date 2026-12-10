@@ -16,7 +16,8 @@ import { handToOwner, hasWork, holdSeconds, listWork, releaseMail, takeMail, tak
 import { APP_VERSION } from '../version.js';
 import { configuredAccounts, deviceId } from '../web-actions.js';
 import { readSettings } from '../services/settings-store.js';
-import { serverZone, type Builder } from './catalogue.js';
+import { serverZone } from './target.js';
+import type { Builder } from './catalogue.js';
 import { decide } from './gate.js';
 import { grantsOf, standingOf } from './standing.js';
 

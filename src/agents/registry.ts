@@ -20,7 +20,7 @@ import {
 import { actorOfAgent } from './principal.js';
 import { withdrawAllOf } from './proposals.js';
 import { getLogger } from '../logger.js';
-import { readSettings, updateSettings } from '../services/settings-store.js';
+import { openTextOrLegacy, readSettings, sealText, updateSettings } from '../services/settings-store.js';
 import { ACCESS_TOKEN_KEYS } from '../settings-catalog.js';
 
 const log = getLogger('agents');
@@ -41,6 +41,8 @@ export interface Agent {
   createdAt: string;
   rotatedAt: string | null;
   revokedAt: string | null;
+  /** When the token stops working, or null when it does not expire. Expiry is not revocation: the agent stays on the record. */
+  expiresAt: string | null;
   lastSeenAt: string | null;
   /** When it last asked what waits (list_work): an agent at work, as opposed to one that only reads. */
   lastWorkAt: string | null;
@@ -56,7 +58,7 @@ const RESERVED = new Set(['owner', 'mailsift', 'person', 'admin-password', 'you'
 
 export class AgentError extends Error {
   override readonly name = 'AgentError';
-  constructor(readonly code: 'bad_name' | 'reserved' | 'no_agent' | 'revoked' | 'bad_wake' | 'bad_grant', message: string) {
+  constructor(readonly code: 'bad_name' | 'reserved' | 'no_agent' | 'revoked' | 'bad_wake' | 'bad_grant' | 'bad_expiry', message: string) {
     super(message);
   }
 }
@@ -89,17 +91,20 @@ function toAgent(raw: Record<string, unknown>): Agent {
     // Unreadable grants are no grants: the agent reads, and nothing more.
   }
   const wakeOk = raw['last_wake_ok'];
+  const expiresAt = (raw['expires_at'] as string) ?? null;
+  const expired = expiresAt !== null && Date.parse(expiresAt) <= Date.now();
   return {
     name: String(raw['name']),
     note: String(raw['note'] ?? ''),
     grants,
     role: roleOf(grants),
-    active: Boolean(raw['token_hash']),
+    active: Boolean(raw['token_hash']) && !expired,
     wakeUrl: String(raw['wake_url'] ?? ''),
     wakeTokenSet: Boolean(raw['wake_token']),
     createdAt: String(raw['created_at'] ?? ''),
     rotatedAt: (raw['rotated_at'] as string) ?? null,
     revokedAt: (raw['revoked_at'] as string) ?? null,
+    expiresAt,
     lastSeenAt: (raw['last_seen_at'] as string) ?? null,
     lastWorkAt: (raw['last_work_at'] as string) ?? null,
     lastWakeAt: (raw['last_wake_at'] as string) ?? null,
@@ -109,7 +114,7 @@ function toAgent(raw: Record<string, unknown>): Agent {
 }
 
 const COLUMNS =
-  'name, token_hash, note, grants, wake_url, wake_token, created_at, rotated_at, revoked_at, last_seen_at, last_work_at, last_wake_at, last_wake_ok, last_wake_error';
+  'name, token_hash, note, grants, wake_url, wake_token, created_at, rotated_at, revoked_at, expires_at, last_seen_at, last_work_at, last_wake_at, last_wake_ok, last_wake_error';
 
 export function getAgent(store: StateStore, name: string): Agent | undefined {
   const raw = store.sql.prepare(`SELECT ${COLUMNS} FROM agents WHERE name = ?`).get(name) as Record<string, unknown> | undefined;
@@ -172,8 +177,10 @@ export function makeAgent(
   const asked = input.grants ? normalizeGrants(input.grants) : input.role ? normalizeGrants(ROLES[input.role]) : undefined;
   if (existing) {
     const before = storedDigest(store, name);
+    // A renewed token starts clean: an expiry set for the old one does not
+    // silently kill its replacement a moment after the owner renewed it.
     store.sql.prepare(
-      `UPDATE agents SET token_hash = ?, rotated_at = ?, revoked_at = NULL, grants = ?, note = ? WHERE name = ?`,
+      `UPDATE agents SET token_hash = ?, rotated_at = ?, revoked_at = NULL, expires_at = NULL, grants = ?, note = ? WHERE name = ?`,
     ).run(tokenDigest(token), at, JSON.stringify(asked ?? existing.grants), (input.note ?? existing.note).slice(0, 300), name);
     if (before !== tokenDigest(token)) dropLegacyToken(before);
     store.touch();
@@ -277,10 +284,22 @@ export function setGrants(
 
 /** The note, and where the agent is woken. A wake token of '' keeps the one stored; null removes it. */
 export function updateAgent(
-  store: StateStore, name: string, change: { note?: string | undefined; wakeUrl?: string | undefined; wakeToken?: string | null | undefined },
+  store: StateStore, name: string, change: {
+    note?: string | undefined; wakeUrl?: string | undefined; wakeToken?: string | null | undefined;
+    /** ISO time the token stops working; null removes the expiry. */
+    expiresAt?: string | null | undefined;
+  },
 ): Agent {
   const agent = getAgent(store, name);
   if (!agent) throw new AgentError('no_agent', `there is no agent named ${name}`);
+  if (change.expiresAt !== undefined) {
+    if (change.expiresAt === null) {
+      store.sql.prepare('UPDATE agents SET expires_at = NULL WHERE name = ?').run(name);
+    } else {
+      if (!Number.isFinite(Date.parse(change.expiresAt))) throw new AgentError('bad_expiry', 'expiresAt is not a date');
+      store.sql.prepare('UPDATE agents SET expires_at = ? WHERE name = ?').run(new Date(change.expiresAt).toISOString(), name);
+    }
+  }
   if (change.wakeUrl !== undefined) {
     const problem = wakeUrlProblem(change.wakeUrl.trim());
     if (problem) throw new AgentError('bad_wake', problem);
@@ -290,7 +309,8 @@ export function updateAgent(
   }
   if (change.note !== undefined) store.sql.prepare('UPDATE agents SET note = ? WHERE name = ?').run(change.note.slice(0, 300), name);
   if (change.wakeToken === null) store.sql.prepare('UPDATE agents SET wake_token = NULL WHERE name = ?').run(name);
-  else if (change.wakeToken) store.sql.prepare('UPDATE agents SET wake_token = ? WHERE name = ?').run(change.wakeToken.slice(0, 500), name);
+  // Sealed at rest like the settings it arms: the wake token is a bearer credential in a plain-text table otherwise.
+  else if (change.wakeToken) store.sql.prepare('UPDATE agents SET wake_token = ? WHERE name = ?').run(sealText('agent-wake-token', change.wakeToken.slice(0, 500)), name);
   store.touch();
   return getAgent(store, name)!;
 }
@@ -300,7 +320,11 @@ export function agentByToken(store: StateStore, token: string): Agent | undefine
   if (!token || token.length > 512) return undefined;
   const raw = store.sql.prepare(`SELECT ${COLUMNS} FROM agents WHERE token_hash = ?`).get(tokenDigest(token)) as
     | Record<string, unknown> | undefined;
-  return raw ? toAgent(raw) : undefined;
+  if (!raw) return undefined;
+  const agent = toAgent(raw);
+  // An expired token is no token: from its moment the agent is refused, though
+  // it stays listed (inactive) until the owner renews or revokes it.
+  return agent.expiresAt !== null && Date.parse(agent.expiresAt) <= Date.now() ? undefined : agent;
 }
 
 /** How often an agent's last call is written down: enough to say whether it is at work. */
@@ -336,7 +360,7 @@ export function wakeAddress(store: StateStore, name: string): { url: string; tok
   const raw = store.sql.prepare('SELECT wake_url, wake_token FROM agents WHERE name = ? AND token_hash != \'\'').get(name) as
     | Record<string, unknown> | undefined;
   const url = String(raw?.['wake_url'] ?? '');
-  return url ? { url, token: String(raw?.['wake_token'] ?? '') } : undefined;
+  return url ? { url, token: openTextOrLegacy('agent-wake-token', String(raw?.['wake_token'] ?? '')) } : undefined;
 }
 
 /**

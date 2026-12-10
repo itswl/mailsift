@@ -50,6 +50,8 @@ docker compose exec mailsift node dist/src/main.js agent hermes --forget        
 
 `agent <name>` prints the token alone on the first line of its output, so a script can take it, and what it was granted on the lines after. Run for a name that exists, it gives that agent a new token and leaves its grants as they were, unless `--role` says otherwise; a revoked agent is put back to work that way. This is how the first agent is made on a server nobody has opened in a browser, and how an agent is stopped when the page cannot be reached. Without Docker, run `node dist/src/main.js agent …` from the application directory, as the service's user.
 
+A token may also carry an expiry (**Token expires** on the agent's page, or `expiresAt` on `update_agent`): from that moment the agent is refused, though it stays on the list, inactive, until you give it a new token (which clears the date) or take the date away. Expiry is not revocation — nothing it had taken is given back or withdrawn until you revoke it — so an agent that holds mail keeps holding it past the date, visible on its page.
+
 **Revoke** on the agent's page, or `--revoke`, takes the token away: the agent is refused from its next call. What it had taken is given back, and you are told then of anything that its taking had kept from you; what it was still asking for is withdrawn. What it did stays on the record. An agent carried over from a 0.3 token takes that token with it: revoked, or given a new token, the copy 0.3 kept in the stored settings is removed too, so a server rolled back to 0.3 does not answer to it (one set in the environment is removed there; see [Deployment](deployment.md#upgrading-from-03)). A revoked agent can be put back to work with a new token, or removed from the list (**Remove from the list**, `--forget`); its rows in the ledger stay, under its name.
 
 Agents are kept in the state database beside the mail, not in the settings, so a change to one needs no restart: a new token, a revoked one or a moved grant holds from the agent's next call.
@@ -119,7 +121,7 @@ Everything an agent can change is one of eight grants, and each grant stands on 
 | `settings` | Change settings | Read and change settings: how mail is checked and judged, the model's name, limits, the mailboxes, the devices that are told. Never the agents, their grants or your password, nor the settings that are yours alone (see [The leash](#the-leash)); the rules that decide mail are `rules`'s, by `set_triage_rules`. | `get_settings`, `update_settings`, `manage_mailbox`, `test_notifications`, `test_model`, `remove_push_device` |
 | `codes` | See codes | See verification codes, sign-in links and credentials: in what mailsift stored and in the messages themselves; quote or forward such a message (see [Reading, and codes](#reading-and-codes)). | none of its own: it changes what answers show |
 
-`codes` has no middle rung: there is nothing to carry out later about having seen a code, so it is either off or on. An operation that only reads and needs a grant (`get_settings`) runs on Ask me as it does on On, for the same reason. `manage_mail` needs `organize` or `delete` by what it is asked to do; `list_operations` shows it under both. For a `move`, where the folder is decides: mailsift asks the mailbox what its folders are, and a move it cannot place, because the mailbox did not answer, is taken for binning.
+`codes` has no middle rung: there is nothing to carry out later about having seen a code, so it is either off or on. An operation that only reads but needs a grant is refused on Ask me as it is on Off: there is no proposal for a read to wait in, and running it would make Ask me mean On for that one (`get_settings`, needing `settings`, is the case today). `manage_mail` needs `organize` or `delete` by what it is asked to do; `list_operations` shows it under both. For a `move`, where the folder is decides: mailsift asks the mailbox what its folders are, and a move it cannot place, because the mailbox did not answer, is taken for binning.
 
 `record_feedback` needs `triage`, and an agent's judgement is always kept, but two judgements of one sender make a standing rule (never important, or always), so they count toward one only from you or from an agent whose `rules` stands On; the answer says `counted: false` otherwise. The same holds for the spam and not-spam an agent records by moving mail.
 
@@ -363,7 +365,7 @@ These are all the operations there are, whichever door they are reached by. Effe
 | `revoke_agent` | Take an agent's token away. | owner only | write |
 | `forget_agent` | Remove a revoked agent from the list. | owner only | write |
 | `set_grants` | Move an agent's grants, or set them all as a role. | owner only | write |
-| `update_agent` | Change an agent's note and where it is woken. | owner only | write |
+| `update_agent` | Change an agent's note, where it is woken, and when its token expires (`expiresAt`). | owner only | write |
 | `test_wake` | Send one wake to an agent's address now. | owner only | write |
 | `decide_proposal` | Approve a proposal, approve it with changes, or reject it. | owner only | write |
 | `finish_setup` | Finish first-run setup: from then on the mailboxes are checked. | owner only | write |

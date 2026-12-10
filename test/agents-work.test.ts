@@ -23,6 +23,10 @@ import { Watcher } from '../src/services/watcher.js';
 import type { sendPush } from '../src/services/webpush.js';
 
 const later = (minutes: number): string => new Date(Date.now() + minutes * 60_000).toISOString();
+/** End a hold now, by moving its notify time into the past: deterministic, where sleeping out a real second is not. */
+const endHold = (store: StateStore, key: string): void => {
+  store.holdNotification(key, new Date(Date.now() - 1_000).toISOString());
+};
 const earlier = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
 
 function seeded(): StateStore {
@@ -312,7 +316,7 @@ describe('the watcher, with an agent at work', () => {
 
     await watcher.flushDue();
     expect(sink.pushed).toHaveLength(1);
-    await sleep(1_100);
+    endHold(store, key);
     await watcher.flushDue();
     expect(sink.pushed.map(([message]) => message.messageId)).toEqual(['<code@x>', '<bill@x>']);
     expect(store.getMail(key)!.pushed).toBe(true);
@@ -328,7 +332,7 @@ describe('the watcher, with an agent at work', () => {
     await watcher.dispatch([makeMessage({ messageId: '<bill@x>' })], stats());
     const key = 'me@qq.com|<bill@x>';
     store.setHandled(key, true, false, { actor: 'agent:hermes', note: 'paid already' });
-    await sleep(1_100);
+    endHold(store, key);
     await watcher.flushDue();
     expect(sink.pushed).toEqual([]);
     expect(store.getMail(key)).toMatchObject({ withheld: true, handledBy: 'agent:hermes' });
@@ -351,7 +355,7 @@ describe('the watcher, with an agent at work', () => {
     const row = handToOwner(store, key, hermes.principal, 'the owner signs this', false)!;
     expect(Date.parse(row.notifyAt!) - Date.now()).toBeLessThanOrEqual(1_500);
     expect(store.notificationOwed(key)).toBe(true);
-    await sleep(1_100);
+    endHold(store, key);
     await watcher.flushDue();
     expect(sink.pushed.map(([message]) => message.messageId)).toEqual(['<bill@x>']);
     // Nothing owed, nothing told: a quiet handing-over of mail the owner was never to hear of stays quiet.
@@ -399,9 +403,14 @@ describe('browser notifications, with agents at work', () => {
     w.subscribe('warning');
     w.file('held', 'critical');
     w.writer.holdNotification('held', new Date(Date.now() + 150).toISOString());
-    await sleep(2);
     expect(await w.dispatcher.tick()).toBe(0);
-    await sleep(200);
+    // The dispatcher takes what came due since its last look (its mark in
+    // the meta table): put the notify time just after that mark, and wait
+    // the millisecond out, rather than sleeping a real hold.
+    const heldMark = w.writer.getMeta(NOTIFY_CHECKED_KEY)!;
+    const heldDue = new Date(Date.parse(heldMark) + 1).toISOString();
+    w.writer.holdNotification('held', heldDue);
+    await sleep(Math.max(0, Date.parse(heldDue) - Date.now() + 1));
     expect(await w.dispatcher.tick()).toBe(1);
     expect(w.sent[0]).toMatchObject({ kind: 'mail', key: 'held' });
     w.dispatcher.stop();
@@ -411,13 +420,15 @@ describe('browser notifications, with agents at work', () => {
     const w = world();
     w.subscribe('critical');
     w.file('quiet', 'info');
-    await sleep(2);
     await w.dispatcher.tick();
     handToOwner(w.writer, 'quiet', agentPrincipal('hermes', ROLES.operator), 'your landlord wants an answer by Friday');
-    // Told a second after it was handed over, and only then.
-    await sleep(5);
+    // Told after the grace that follows a handing-over, and only then: the
+    // tick before it expires sees nothing, the one after sees the notice.
     expect(await w.dispatcher.tick()).toBe(0);
-    await sleep(1_050);
+    const quietMark = w.writer.getMeta(NOTIFY_CHECKED_KEY)!;
+    const quietDue = new Date(Date.parse(quietMark) + 1).toISOString();
+    w.writer.holdNotification('quiet', quietDue);
+    await sleep(Math.max(0, Date.parse(quietDue) - Date.now() + 1));
     expect(await w.dispatcher.tick()).toBe(1);
     expect(w.sent[0]).toMatchObject({ kind: 'handed', title: 'hermes · needs you · Sender', body: 'your landlord wants an answer by Friday' });
     w.dispatcher.stop();

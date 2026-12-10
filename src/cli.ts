@@ -173,6 +173,7 @@ async function callCommand(argv: string[]): Promise<number> {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify(args),
+      redirect: 'manual',
       signal: AbortSignal.timeout(120_000),
     });
   } catch (error) {

@@ -9,7 +9,7 @@ import { AssistantError } from '../src/services/assistant.js';
 import { StateStore } from '../src/services/state.js';
 import { SendError, type OutgoingMail, type SentMail } from '../src/smtp.js';
 import { forgetLive, forgetSends, resetAssistantBudget, type WebBackend } from '../src/web-actions.js';
-import { credentialMark, secretEquals, tokenMatches, type WebResponse } from '../src/web-http.js';
+import { credentialMark, secretEquals, type WebResponse } from '../src/web-http.js';
 import {
   agentEnv, asOwner, callAction, READ_CREDENTIAL as READ, refusalOf, WRITE_CREDENTIAL as WRITE, type ActionCall,
 } from './helpers.js';
@@ -177,12 +177,11 @@ describe('what a session may do', () => {
 
   it('compares tokens without ever throwing, whatever bytes are presented', () => {
     // Same length as a string, different length as bytes: this used to throw.
-    expect(tokenMatches('abcd', 'ab\u00e9d')).toBe(false);
     expect(secretEquals('abcd', 'ab\u00e9d')).toBe(false);
     expect(secretEquals('s\u00e9cret', 's\u00e9cret')).toBe(true);
-    expect(tokenMatches('token', 'token')).toBe(true);
-    expect(tokenMatches('token', 'tokeN')).toBe(false);
-    expect(tokenMatches('token', '')).toBe(false);
+    expect(secretEquals('token', 'token')).toBe(true);
+    expect(secretEquals('token', 'tokeN')).toBe(false);
+    expect(secretEquals('token', '')).toBe(false);
     expect(secretEquals('', '')).toBe(true);
   });
 });

@@ -176,12 +176,14 @@ describe('the settings API', { timeout: 30_000 }, () => {
     expect(state['values']).toMatchObject({ POLL_INTERVAL_SECONDS: '900' });
     expect(state['secrets']).toMatchObject({ LLM_API_KEY: true });
     expect(JSON.stringify(state)).not.toContain('sk-secret-123');
-    // Leaving a secret empty keeps it; null removes it; '' resets a value to its default.
+    // Leaving a secret empty keeps it; null clears it; '' resets a value to its default.
+    // A cleared secret is a tombstone (''): deleting the key would let the
+    // value the environment held at startup come back into use.
     await call('/api/admin/settings', { body: { values: { LLM_API_KEY: '', POLL_INTERVAL_SECONDS: '' } } });
     expect(readSettings().values['LLM_API_KEY']).toBe('sk-secret-123');
     expect(readSettings().values['POLL_INTERVAL_SECONDS']).toBeUndefined();
     await call('/api/admin/settings', { body: { values: { LLM_API_KEY: null } } });
-    expect(readSettings().values['LLM_API_KEY']).toBeUndefined();
+    expect(readSettings().values['LLM_API_KEY']).toBe('');
     // During setup the values are applied in place.
     await call('/api/admin/settings', { body: { values: { DIGEST_HOUR: '7' } } });
     expect(process.env.DIGEST_HOUR).toBe('7');

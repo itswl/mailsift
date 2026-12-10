@@ -14,7 +14,10 @@ Wants=network-online.target
 Type=simple
 # WorkingDirectory determines the application and local data/ locations; change it to your path.
 WorkingDirectory=/opt/mailsift
-# Confirm the absolute node path with which node; nvm installs under ~/.nvm/versions/.
+# Confirm the absolute node path with `which node` (as the service user:
+# `sudo -u mailsift sh -c 'command -v node'`); nvm installs under
+# ~/.nvm/versions/ and are usually invisible to a system user, so a system
+# Node (e.g. /usr/bin/node) is the norm here. Do not guess the path.
 ExecStart=/usr/bin/node dist/src/server.js
 
 # After SIGTERM the app finishes the current poll before exiting.
@@ -22,12 +25,23 @@ TimeoutStopSec=90
 Restart=on-failure
 RestartSec=10
 
-# Run with a low-privilege user:
-# useradd -r -s /usr/sbin/nologin mailsift
-# chown -R mailsift:mailsift /opt/mailsift
-# User=mailsift
-# Group=mailsift
+# Run with a low-privilege user (create it and give it the application
+# directory before first start):
+#   sudo useradd -r -s /usr/sbin/nologin mailsift
+#   sudo chown -R mailsift:mailsift /opt/mailsift
+User=mailsift
+Group=mailsift
 NoNewPrivileges=true
+# The filesystem is read-only except the application directory (its data/
+# and key live there by default). If you move the data elsewhere, point
+# ReadWritePaths at that directory instead.
+ProtectSystem=strict
+ReadWritePaths=/opt/mailsift
+PrivateTmp=true
+# Behind a trusted HTTPS reverse proxy that strips/rewrites client-supplied
+# X-Forwarded-* headers, also set TRUSTED_PROXY=true in the environment
+# (see docs/deployment.md); without it the forwarded protocol is not
+# trusted and the HTTPS channel gate refuses proxied requests.
 
 [Install]
 WantedBy=multi-user.target

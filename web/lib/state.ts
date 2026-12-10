@@ -23,16 +23,35 @@ export async function start(): Promise<void> {
     const now = await readSession();
     session.value = now;
     if (BUILD && now.build && now.build !== BUILD) newerBuild.value = true;
-    boot.value = !now.claimed ? 'claim' : !now.signedIn ? 'signin' : 'ready';
-  } catch {
-    // A page kept by the worker opens with no network: say so over what was last seen.
-    boot.value = readStore<Overview | null>('ms-overview', null) ? 'ready' : 'offline';
+    const next: Boot = !now.claimed ? 'claim' : !now.signedIn ? 'signin' : 'ready';
+    // What a previous session kept on this device is not this session's to show: it goes before the
+    // sign-in (or claim) screen, so a cold start on an ended session never paints the old queue.
+    if (next !== 'ready') clearPrivateCache();
+    boot.value = next;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      // The server says this browser is nobody: the kept queue and drafts go, whatever the boot state.
+      clearPrivateCache();
+      session.value = null;
+      boot.value = 'signin';
+      return;
+    }
+    if (error instanceof ApiError && error.code === 'OFFLINE') {
+      // A page kept by the worker opens with no network: say so over what was last seen.
+      boot.value = readStore<Overview | null>('ms-overview', null) ? 'ready' : 'offline';
+    } else {
+      // Any other failure is not licence to show the kept copy as if it were current.
+      boot.value = 'offline';
+    }
     offline.value = true;
   }
 }
 
 whenSignedOut(() => {
-  if (boot.value === 'ready') boot.value = 'signin';
+  // A 401 at any moment — cold start included, not only once ready — ends what this device may show.
+  clearPrivateCache();
+  session.value = null;
+  if (boot.value !== 'claim') boot.value = 'signin';
 });
 
 // ---- Where things stand ----
@@ -52,7 +71,7 @@ export interface MailRow {
 
 export interface Proposal {
   id: number; agent: string; op: string; title: string; reason: string; createdAt: string; expiresAt: string;
-  status?: string; messageId?: string; account?: string; args?: Record<string, any>;
+  status?: string; messageId?: string; account?: string; args?: Record<string, unknown>;
   mail?: { subject: string | null; sender: string | null; senderName: string | null; importance: string | null; summary?: string | null };
   /** What an id in the arguments names: the device to stop telling, the mailbox to change. */
   device?: string; mailbox?: string;
@@ -88,6 +107,22 @@ export const overview = signal<Overview | null>(readStore<Overview | null>('ms-o
 /** When what `overview` holds was read from the server; 0 for a copy kept from an earlier visit. */
 export const overviewAt = signal(0);
 export const offline = signal(false);
+
+/**
+ * What this device kept of the mail goes with the session: the last overview (the queue's subjects and
+ * summaries), every kept draft, and whose pictures load. How the page looks and its language stay.
+ */
+export function clearPrivateCache(): void {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key === 'ms-overview' || key === 'ms-images-from' || key === 'imagesFrom' || key.startsWith('ms-draft:')) localStorage.removeItem(key);
+    }
+  } catch { /* nothing kept */ }
+  overview.value = null;
+  overviewAt.value = 0;
+  setBadge(0);
+}
+
 /** Counts up whenever the server says something changed: a page that lists things reads again. */
 export const pulse = signal(0);
 
@@ -107,7 +142,8 @@ export function refreshOverview(): Promise<void> {
       setBadge(next.needsYou + next.proposals);
     } catch (error) {
       if (error instanceof ApiError && error.code === 'OFFLINE') offline.value = true;
-      else if (!(error instanceof ApiError && error.status === 401)) throw error;
+      else if (error instanceof ApiError && error.status === 401) clearPrivateCache();
+      else throw error;
     } finally {
       loading = undefined;
     }

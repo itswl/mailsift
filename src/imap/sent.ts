@@ -28,6 +28,7 @@ import type { FetchMessageObject, ImapFlow, MessageAddressObject } from 'imapflo
 import { simpleParser } from 'mailparser';
 import type { Account } from '../config.js';
 import { getLogger } from '../logger.js';
+import { intEnv } from '../env.js';
 import { SENT_TEXT_CHARS, type SentAddress, type SentCursorRow, type SentRecord } from '../services/state.js';
 import type { OutgoingMail } from '../smtp.js';
 import { ownTextEnd } from './body.js';
@@ -62,7 +63,7 @@ export function sentLookbackDays(): number {
   const value = raw ? Number(raw) : SENT_LOOKBACK_DEFAULT_DAYS;
   if (value === 0) return 0;
   const days = Number.isFinite(value) && value >= 1 ? Math.min(Math.floor(value), SENT_LOOKBACK_MAX_DAYS) : SENT_LOOKBACK_DEFAULT_DAYS;
-  const keep = Number(process.env.STATE_RETENTION_DAYS ?? 90);
+  const keep = intEnv('STATE_RETENTION_DAYS', 90);
   return Number.isFinite(keep) && keep >= 1 ? Math.min(days, Math.floor(keep)) : days;
 }
 

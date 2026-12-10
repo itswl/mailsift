@@ -13,7 +13,7 @@ import { askWords } from './mail.tsx';
 
 export interface Entry {
   id: number; at: string; actor: string; op: string; outcome: 'done' | 'asked' | 'refused' | 'failed';
-  key: string | null; account: string | null; target: string | null; detail: Record<string, any> | null; reason: string | null;
+  key: string | null; account: string | null; target: string | null; detail: Record<string, unknown> | null; reason: string | null;
   proposalId: number | null; via: string | null;
   mail?: { subject: string | null; sender: string | null; senderName: string | null; importance: string | null };
 }

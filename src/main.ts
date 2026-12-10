@@ -9,6 +9,7 @@
  * door and the leash at the server's own keyboard: see cli.ts.
  */
 import './env.js'; // Must run first for DNS defaults.
+import { intEnv } from './env.js';
 import { bootstrapError } from './bootstrap.js'; // Load stored settings before other modules read them.
 import { realpathSync } from 'node:fs';
 import type { Server } from 'node:http';
@@ -161,7 +162,7 @@ async function checkConfig(): Promise<number> {
     console.log(`   ⚠️  DIGEST_HOUR=${digest.invalid} is not a whole hour from 0 to 23; using ${digest.hour}.`);
   }
   if (idleEnabled()) {
-    const interval = Number(process.env.POLL_INTERVAL_SECONDS ?? 300);
+    const interval = intEnv('POLL_INTERVAL_SECONDS', 300, 1);
     console.log(`   IMAP IDLE: enabled for ${idleFolderTokens().join(', ')}; the poll interval is the reconciliation pass`);
     if (interval < 900) {
       console.log('   ℹ️  With IDLE on, POLL_INTERVAL_SECONDS can usually be raised to 900-1800.');
@@ -202,11 +203,12 @@ async function checkConfig(): Promise<number> {
  * database alone could not tell.
  */
 async function healthcheck(): Promise<number> {
-  const port = Number(process.env.MCP_PORT ?? 8410);
+  const port = intEnv('MCP_PORT', 8410, 0, 65_535);
   const bind = process.env.MCP_BIND?.trim() || '127.0.0.1';
   const host = ['0.0.0.0', '::', '127.0.0.1', 'localhost', ''].includes(bind) ? '127.0.0.1' : bind;
   try {
     const response = await fetch(`http://${host.includes(':') ? `[${host}]` : host}:${port}/healthz`, {
+      redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     });
     const body = await response.json().catch(() => ({})) as { status?: string; mode?: string; lastPollAt?: string };
@@ -239,7 +241,7 @@ function recover(): number {
 }
 
 async function runForever(coordinator: PollCoordinator): Promise<void> {
-  const interval = Number(process.env.POLL_INTERVAL_SECONDS ?? 300) * 1000;
+  const interval = intEnv('POLL_INTERVAL_SECONDS', 300, 1) * 1000;
   log.info(`mailsift started; poll interval ${interval / 1000}s`);
 
   while (!stopping) {
@@ -373,7 +375,14 @@ async function serveWithoutMonitoring(mode: ServerMode, waiting: number): Promis
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   await new Promise<void>((resolve) => server.once('close', resolve));
+  await flushMetrics();
   return restartRequested() ? RESTART_EXIT_CODE : 0;
+}
+
+/** Flush whatever OTel has gathered, in every mode: metrics off makes this a no-op. */
+async function flushMetrics(): Promise<void> {
+  try { await metrics.shutdown(); }
+  catch (error) { log.warn(`Failed to flush OTel metrics: ${error}`); }
 }
 
 /** A watcher over the mailboxes that can be checked, or a startup failure already reported. */
@@ -397,14 +406,17 @@ async function runOnce(once: boolean | undefined, digestNow: boolean | undefined
   if (!watcher) return 1;
   if (digestNow) {
     await sendDigest(watcher.state, watcher.sink);
+    await flushMetrics();
     return 0;
   }
   if (once) {
     const stats = await watcher.pollOnce();
     // The ping is not awaited inside the poll; a cron run must not exit before it is sent.
     await flushHeartbeats();
+    await flushMetrics();
     return stats.failures.length ? 2 : 0;
   }
+  await flushMetrics();
   return 0;
 }
 
@@ -475,7 +487,7 @@ async function monitor(): Promise<number> {
     stopConnecting();
     // Log the IDLE sessions out now so the server keeps no zombie connections.
     void idle?.stop().catch((error) => log.warn(`Failed to stop IDLE listeners: ${error}`));
-    void metrics.shutdown().catch((error) => log.warn(`Failed to flush OTel metrics: ${error}`));
+    void flushMetrics();
   };
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => stop(`Received ${signal}`));
   onRestartRequested(() => stop('Restarting to apply settings'));

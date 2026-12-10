@@ -1,16 +1,29 @@
 # mailsift — start with:  docker compose up -d
 # Then read the setup address and one-time code from:  docker compose logs mailsift
 #
-# Nothing here reads a .env file: every setting is made in the web view and
-# stored in the volumes below. See docs/deployment.md.
+# The application itself reads no .env file: every setting is made in the web
+# view and stored in the volumes below (see docs/deployment.md). Compose
+# *does* read a .env in this directory for its own variable interpolation —
+# currently only TRUSTED_PROXY, below; unset it means false.
 services:
   mailsift:
-    # The published image. See docker-compose.build.yml to build from this checkout instead.
-    image: ghcr.io/itswl/mailsift:latest
-    pull_policy: missing
+    # The published image, pinned to a release (0.2.1 exists on GHCR).
+    # To upgrade: change the tag here, then `docker compose pull` — with a
+    # pinned tag Compose will not re-pull on its own. See
+    # docker-compose.build.yml to build from this checkout instead.
+    image: ghcr.io/itswl/mailsift:0.2.1
     container_name: mailsift
     restart: unless-stopped
     init: true
+    # The app needs no Linux capabilities and gains nothing from setuid.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # 仅当 mailsift 前面是可信的 HTTPS 反代（它负责剥离/重写客户端自带的转发头）时设为 true；
+      # 通过 SSH 隧道/仅本机使用时保持 false（默认）。见 docs/deployment.md。
+      - TRUSTED_PROXY=${TRUSTED_PROXY:-false}
     ports:
       # Only this machine can reach it. From elsewhere, use an SSH tunnel
       # (ssh -N -L 8410:127.0.0.1:8410 you@server) or an HTTPS reverse proxy.

@@ -677,7 +677,6 @@ async function scanFolder(
 }
 
 // Anything outside printable ASCII is text some servers do not search.
-// eslint-disable-next-line no-control-regex
 const nonAscii = (value: string): boolean => /[^\x20-\x7e]/.test(value);
 
 /**

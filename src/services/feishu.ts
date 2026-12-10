@@ -12,12 +12,16 @@ import {
   SENSITIVE_WORDS,
   sensitiveKindOf,
   snippet,
+  subjectWithoutSecrets,
   type MailMessage, senderMismatch } from '../imap/message.js';
 import { effectiveRank, headline, hidesContent, type TriageResult } from './triage.js';
 import { deliverWithRetry, isRetryableStatus, type RetryState } from './delivery.js';
 import { getLogger } from '../logger.js';
 
 const log = getLogger('feishu');
+
+/** A subject as a log line may carry it: secrets in it are put out of sight first, and it is kept short. */
+const subjectForLog = (subject: string): string => subjectWithoutSecrets(subject).slice(0, 80);
 
 /** Returned with HTTP 200 when a custom bot exceeds its request rate. */
 const FEISHU_RATE_LIMIT_CODE = 11232;
@@ -219,6 +223,7 @@ export class FeishuSink implements Sink {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
+          redirect: 'manual',
           signal: AbortSignal.timeout(30_000),
         });
         if (!response.ok) {
@@ -235,7 +240,7 @@ export class FeishuSink implements Sink {
           };
         }
         log.info(
-          `Feishu delivered | ${result.importance} | ${message.subject}${message.inSpam ? ' (recovered from spam)' : ''}`,
+          `Feishu delivered | ${result.importance} | ${subjectForLog(message.subject)}${message.inSpam ? ' (recovered from spam)' : ''}`,
         );
         return { delivered: true, retryable: false, detail: '' };
       } catch (error) {

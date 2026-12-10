@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { MessageStructureObject } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { cleanBody, normalizeWhitespace } from './body.js';
-import { ANNOUNCEMENT, CODE_WORDS, EXPIRY, LEXICONS, LIFETIMES, NOT_A_CODE, STRONG_LABELS, SUBJECT_CODE, SUBJECT_LINK, SUBJECT_NOT_LINK, SUBJECT_WITH_CODE, WEAK_LABELS, forMatching } from './lexicon/index.js';
+import { ANNOUNCEMENT, CODE_WORDS, EXPIRY, LEXICONS, LIFETIMES, NOT_A_CODE, STRONG_LABELS, SUBJECT_CODE, SUBJECT_NOT_LINK, SUBJECT_WITH_CODE, WEAK_LABELS, forMatching } from './lexicon/index.js';
 
 export const SNIPPET_CHARS = 400;
 export const MAX_ATTACHMENT_MANIFEST_ITEMS = 100;
@@ -73,7 +73,7 @@ export interface MailMessage {
 
 const MIME_TYPE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 const BODY_TEXT_TYPES = new Set(['text/plain', 'text/html', 'text/x-amp-html']);
-const EXECUTABLE_EXTENSIONS = new Set([
+export const EXECUTABLE_EXTENSIONS = new Set([
   'app', 'apk', 'com', 'cpl', 'deb', 'dmg', 'dll', 'exe', 'jar', 'msi', 'msp', 'pkg', 'rpm', 'scr', 'sys',
 ]);
 const EXECUTABLE_MIME_TYPES = new Set([
@@ -81,11 +81,11 @@ const EXECUTABLE_MIME_TYPES = new Set([
   'application/x-executable', 'application/x-mach-binary', 'application/x-msdownload',
   'application/x-msdos-program',
 ]);
-const SCRIPT_EXTENSIONS = new Set([
+export const SCRIPT_EXTENSIONS = new Set([
   'bash', 'bat', 'cmd', 'command', 'hta', 'js', 'jse', 'lnk', 'ps1', 'psm1', 'sh', 'url', 'vbe', 'vbs',
   'wsf', 'wsh', 'zsh',
 ]);
-const MACRO_EXTENSIONS = new Set(['docm', 'dotm', 'ppsm', 'pptm', 'potm', 'xlam', 'xlsm', 'xltm']);
+export const MACRO_EXTENSIONS = new Set(['docm', 'dotm', 'ppsm', 'pptm', 'potm', 'xlam', 'xlsm', 'xltm']);
 const MACRO_MIME_TYPES = new Set([
   'application/vnd.ms-excel.addin.macroenabled.12',
   'application/vnd.ms-excel.sheet.macroenabled.12',
@@ -93,7 +93,7 @@ const MACRO_MIME_TYPES = new Set([
   'application/vnd.ms-powerpoint.slideshow.macroenabled.12',
   'application/vnd.ms-word.document.macroenabled.12',
 ]);
-const ACTIVE_CONTENT_EXTENSIONS = new Set(['htm', 'html', 'mht', 'mhtml', 'svg', 'xhtml']);
+export const ACTIVE_CONTENT_EXTENSIONS = new Set(['htm', 'html', 'mht', 'mhtml', 'svg', 'xhtml']);
 const ACTIVE_CONTENT_MIME_TYPES = new Set(['application/xhtml+xml', 'image/svg+xml', 'text/html']);
 const ARCHIVE_EXTENSIONS = new Set(['7z', 'bz2', 'gz', 'iso', 'img', 'rar', 'tar', 'tgz', 'xz', 'zip']);
 const ARCHIVE_MIME_TYPES = new Set([
@@ -545,6 +545,38 @@ function aboutACode(subject: string): boolean {
 }
 
 /**
+ * The conservative fallback for code mail no lexicon knows: a word for a code
+ * or a sign-in, in any of the languages mailsift has words for, beside a
+ * digit-bearing token. The lexicons are the precise instrument; this one only
+ * has to catch the wording of a new sender or a new language before the code
+ * in it reaches a model, a stored snippet or an agent without the codes
+ * grant. It errs toward hiding: a subject it over-reads costs an agent a
+ * preview, never a credential.
+ */
+const SUBJECT_CODE_FALLBACK_PATTERNS: RegExp[] = [
+  // "code: 4829", "code is 482913", "your Uber code: 4829" is the first with its colon.
+  /\bcode\s*(?:is|:|=)\s*\d/,
+  // A code word within a dozen characters of a following digit — near enough
+  // to govern it, far enough that "code review: PR #4821" (fourteen) is safe.
+  /\bcode\b.{0,12}?\d/,
+  /\bpin\b.{0,12}?\d/,
+  // Digits first, the word after: "482913 is your Instagram code".
+  /\d.{0,24}?\b(?:code|otp)\b/,
+  // Words that name the thing itself, with a digit token anywhere (checked below).
+  /\b(?:verification|verify|otp|passcode|one[- ]time code|confirmation code|login code|sign[- ]?in code)\b/,
+  /(?:验证码|驗證碼|确认码|確認碼|验证代码|驗證代碼|一次性密码)/,
+];
+/** A letter/digit token holding a digit — never a plain word like "code" itself. */
+const SUBJECT_DIGIT_TOKEN = /(?<![\p{L}\p{N}])(?=[\p{L}\p{N}]*\p{Nd})[\p{L}\p{N}-]{3,12}(?![\p{L}\p{N}])/gu;
+
+export function subjectLooksLikeCodeMail(subject: string): boolean {
+  if (!subject) return false;
+  const plain = forMatching(subject);
+  if (!SUBJECT_CODE_FALLBACK_PATTERNS.some((pattern) => pattern.test(plain))) return false;
+  return /(?<![\p{L}\p{N}])\p{Nd}{3,8}(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?=[\p{L}\p{N}]*\p{Nd})[\p{L}\p{N}]{3,12}(?![\p{L}\p{N}])/u.test(plain);
+}
+
+/**
  * The code put out of sight wherever the text has it: as the recogniser read it, or as the
  * text writes it before forMatching (fullwidth digits, Traditional letters).
  */
@@ -563,8 +595,14 @@ function maskCode(text: string, code: string): string {
 export function subjectWithoutSecrets(subject: string): string {
   if (!subject) return subject;
   if (containsCredentialMaterial(subject, '')) return '(a credential)';
-  if (!aboutACode(subject)) return subject;
+  const fallback = subjectLooksLikeCodeMail(subject);
+  if (!aboutACode(subject) && !fallback) return subject;
   let masked = subject.replace(SUBJECT_CODE_TOKEN, (token) => token.replace(/[\p{L}\p{N}]/gu, '•'));
+  // A wording no lexicon knows may carry the code in a letter-and-digit token
+  // the code-shaped patterns above do not take ("4F8K2" is covered, a longer
+  // mixed token is not): in a subject judged to be about a code, every
+  // digit-bearing token goes out of sight too.
+  if (fallback) masked = masked.replace(SUBJECT_DIGIT_TOKEN, (token) => token.replace(/[\p{L}\p{N}]/gu, '•'));
   const code = extractVerificationCode(subject, '');
   if (code) masked = maskCode(masked, code);
   return masked;
@@ -583,6 +621,7 @@ export function sayingWithoutSecrets(text: string, subject = ''): string {
   if (!text) return text;
   if (containsCredentialMaterial(subject, text) || containsSignInLink(subject, text)) return WITHHELD_SAYING;
   let masked = text.replace(SUBJECT_CODE_TOKEN, (token) => token.replace(/[\p{L}\p{N}]/gu, '•'));
+  if (subjectLooksLikeCodeMail(subject)) masked = masked.replace(SUBJECT_DIGIT_TOKEN, (token) => token.replace(/[\p{L}\p{N}]/gu, '•'));
   const code = extractVerificationCode(subject, text);
   if (code) masked = maskCode(masked, code);
   return masked;
@@ -590,7 +629,7 @@ export function sayingWithoutSecrets(text: string, subject = ''): string {
 
 /** Whether a subject, read alone, says its message carries a code or a credential. */
 export function subjectCarriesSecret(subject: string): boolean {
-  return Boolean(subject) && (subjectWithoutSecrets(subject) !== subject || containsSensitiveVerificationContent(subject, ''));
+  return Boolean(subject) && (subjectWithoutSecrets(subject) !== subject || containsSensitiveVerificationContent(subject, '') || subjectLooksLikeCodeMail(subject));
 }
 
 /**
@@ -725,7 +764,7 @@ export function recognise(subject: string, body: string, extra: { otpToken?: str
 }
 
 export function sensitiveKindOf(subject: string, body: string): SensitiveKind | undefined {
-  if (containsSensitiveVerificationContent(subject, body)) return 'code';
+  if (containsSensitiveVerificationContent(subject, body) || subjectLooksLikeCodeMail(subject)) return 'code';
   if (containsSignInLink(subject, body)) return 'link';
   if (secretMailEnabled() && containsCredentialMaterial(subject, body)) return 'secret';
   return undefined;

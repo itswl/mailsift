@@ -57,7 +57,7 @@ export function Row(props: RowProps): JSX.Element {
 
   // Swipes, for a thumb: only sideways, only past a threshold, and never while picking.
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
-  const body = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLSpanElement>(null);
   const swipe = isCoarse() && props.ring && !props.picking;
   const move = (dx: number): void => {
     if (body.current) body.current.style.transform = dx ? `translateX(${dx}px)` : '';
@@ -86,15 +86,12 @@ export function Row(props: RowProps): JSX.Element {
   };
   const swallow = useRef(false);
 
+  // The row itself is no button: its main stretch is a real button (Enter and Space are the browser's),
+  // and the ring beside it is its sibling, never a button inside a button.
   return (
     <div
-      class={`mail-row${done ? ' handled' : ''}${props.muted ? ' muted' : ''}`} role="button" tabIndex={0} aria-current={props.current ? 'true' : undefined}
+      class={`mail-row${done ? ' handled' : ''}${props.muted ? ' muted' : ''}`}
       data-key={row.dedupKey}
-      onClick={() => {
-        if (swallow.current) { swallow.current = false; return; }
-        if (props.picking) props.onPick?.(row); else props.onOpen(row);
-      }}
-      onKeyDown={(event) => { if (event.key === 'Enter') props.onOpen(row); }}
       onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => { start.current = null; move(0); }}
     >
       {props.picking
@@ -102,7 +99,14 @@ export function Row(props: RowProps): JSX.Element {
         : props.ring
           ? <Ring level={row.importance} done={done} label={t(done ? 'act.notDone' : 'act.done')} onClick={() => { void setDone(row, !done); }} />
           : <span style="width:2px" />}
-      <div class="grow" ref={body} style="transition:transform .12s">
+      <button
+        type="button" class="mail-row-main" aria-current={props.current ? 'true' : undefined}
+        onClick={() => {
+          if (swallow.current) { swallow.current = false; return; }
+          if (props.picking) props.onPick?.(row); else props.onOpen(row);
+        }}
+      >
+        <span class="grow" ref={body} style="transition:transform .12s">
         <div class="mail-who">
           <span class="clip">{senderOf(row)}</span>
           <span class="when">{when(row.mailDate ?? row.createdAt)}</span>
@@ -124,7 +128,8 @@ export function Row(props: RowProps): JSX.Element {
         {done && row.handledBy?.startsWith('agent:') && (
           <div class="said"><span class="who">{agentName(row.handledBy)}</span><span class="clip2 wrap">{row.handledNote || t('did.mark_handled')}</span></div>
         )}
-      </div>
+        </span>
+      </button>
     </div>
   );
 }
@@ -328,7 +333,7 @@ export function AskCard(props: { proposal: Proposal; onOpenMail?: (key: string) 
   const decide = async (decision: 'approve' | 'reject'): Promise<void> => {
     const answer = await call<{ proposal: Proposal; error?: { message: string } }>('decide_proposal', {
       id: proposal.id, decision, ...(decision === 'reject' && note.trim() ? { note: note.trim() } : {}),
-    });
+    }, undefined, { timeoutMs: 120_000 });
     tick();
     if (answer.error) toast(t('ask.failed', { message: answer.error.message }), { bad: true, ms: 6000 });
     else toast(t(decision === 'approve' ? 'ask.approved' : 'ask.rejected', { agent: proposal.agent }));

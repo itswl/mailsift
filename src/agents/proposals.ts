@@ -14,9 +14,34 @@
  *
  * What is kept is what was asked, which for a letter is the letter. It is the
  * owner's own unsent mail and is stored like the rest of it, for as long as
- * the proposal is.
+ * the proposal is — but sealed: arguments can carry a mailbox password or a
+ * fresh API key, and the state database is not the encrypted settings store,
+ * so a database-only leak must not hand those over. Once nothing will be
+ * carried out of a proposal (turned down, taken back, lapsed), its arguments
+ * are also slimmed and their secrets scrubbed: what nothing will run again
+ * needs only its shape.
  */
 import type { StateStore } from '../services/state.js';
+import { openText, sealText } from '../services/settings-store.js';
+
+/** The purposes these values are sealed under (bound into the authentication tag). */
+const ARGS_PURPOSE = 'proposal-args';
+const RESULT_PURPOSE = 'proposal-result';
+
+/** Seal a JSON text. Legacy rows written before sealing are read as they stand. */
+function sealJsonText(purpose: string, json: string): string {
+  return sealText(purpose, json);
+}
+
+/** Open a sealed JSON text, or a legacy plaintext one from before sealing existed. */
+function openJsonText(purpose: string, stored: string): string {
+  return stored.startsWith('v1.') ? openText(purpose, stored) : stored;
+}
+
+function parseSealedJson(purpose: string, value: unknown): unknown {
+  if (typeof value !== 'string' || !value) return null;
+  try { return JSON.parse(openJsonText(purpose, value)) as unknown; } catch { return null; }
+}
 
 export type ProposalStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'expired' | 'failed';
 
@@ -58,16 +83,12 @@ const KEPT_VALUE_CHARS = 2_000;
 const now = (): string => new Date().toISOString();
 
 function toProposal(raw: Record<string, unknown>): Proposal {
-  const parse = (value: unknown): unknown => {
-    if (typeof value !== 'string' || !value) return null;
-    try { return JSON.parse(value) as unknown; } catch { return null; }
-  };
   return {
     id: Number(raw['id']),
     createdAt: String(raw['created_at']),
     agent: String(raw['agent']),
     op: String(raw['op']),
-    args: (parse(raw['args']) as Record<string, unknown> | null) ?? {},
+    args: (parseSealedJson(ARGS_PURPOSE, raw['args']) as Record<string, unknown> | null) ?? {},
     key: (raw['dedup_key'] as string) ?? null,
     account: (raw['account'] as string) ?? null,
     title: String(raw['title'] ?? ''),
@@ -76,7 +97,7 @@ function toProposal(raw: Record<string, unknown>): Proposal {
     decidedAt: (raw['decided_at'] as string) ?? null,
     decidedBy: (raw['decided_by'] as string) ?? null,
     decisionNote: (raw['decision_note'] as string) ?? null,
-    result: parse(raw['result']),
+    result: parseSealedJson(RESULT_PURPOSE, raw['result']),
     expiresAt: String(raw['expires_at']),
   };
 }
@@ -104,12 +125,25 @@ export function fileProposal(
   if (Buffer.byteLength(args, 'utf8') > MAX_PROPOSAL_BYTES) {
     throw new ProposalError('too_large', 'what was asked is too large to keep as a proposal');
   }
-  const same = store.sql.prepare(
-    `SELECT ${COLUMNS} FROM proposals WHERE agent = ? AND op = ? AND status = 'pending' AND args = ? LIMIT 1`,
-  ).get(input.agent, input.op, args) as Record<string, unknown> | undefined;
-  if (same) return { proposal: toProposal(same), again: true };
+  // Sealed arguments never compare equal as text (each sealing has its own
+  // nonce), so the duplicate check opens this agent's waiting rows for this
+  // operation — at most MAX_PENDING_PER_AGENT of them — and compares the
+  // arguments as asked.
+  const waitingSameOp = store.sql.prepare(
+    `SELECT ${COLUMNS} FROM proposals WHERE agent = ? AND op = ? AND status = 'pending'`,
+  ).all(input.agent, input.op) as Array<Record<string, unknown>>;
+  for (const row of waitingSameOp) {
+    const stored = typeof row['args'] === 'string' ? row['args'] : '';
+    let plain: string;
+    try { plain = openJsonText(ARGS_PURPOSE, stored); } catch { continue; }
+    if (plain === args) return { proposal: toProposal(row), again: true };
+  }
+  // The budget is counted in plaintext bytes (args_bytes): the sealed text
+  // in the row is base64 and a third larger than what was asked. Rows from
+  // before the column count at their stored length, which for them was plain.
   const waiting = store.sql.prepare(
-    `SELECT COUNT(*) AS n, COALESCE(SUM(length(CAST(args AS BLOB))), 0) AS bytes FROM proposals WHERE agent = ? AND status = 'pending'`,
+    `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN args_bytes > 0 THEN args_bytes ELSE length(CAST(args AS BLOB)) END), 0) AS bytes
+     FROM proposals WHERE agent = ? AND status = 'pending'`,
   ).get(input.agent) as Record<string, unknown>;
   if (Number(waiting['n'] ?? 0) >= MAX_PENDING_PER_AGENT) {
     throw new ProposalError('too_many', `${input.agent} already has ${MAX_PENDING_PER_AGENT} proposals waiting for the owner`);
@@ -124,11 +158,12 @@ export function fileProposal(
   }
   const at = now();
   const result = store.sql.prepare(
-    `INSERT INTO proposals (created_at, agent, op, args, dedup_key, account, title, reason, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO proposals (created_at, agent, op, args, dedup_key, account, title, reason, expires_at, args_bytes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
-    at, input.agent, input.op, args, input.key ?? null, input.account ?? null, input.title.slice(0, 300),
+    at, input.agent, input.op, sealJsonText(ARGS_PURPOSE, args), input.key ?? null, input.account ?? null, input.title.slice(0, 300),
     (input.reason ?? '').slice(0, 500), new Date(Date.parse(at) + PROPOSAL_DAYS * 86_400_000).toISOString(),
+    Buffer.byteLength(args, 'utf8'),
   );
   store.touch();
   return { proposal: getProposal(store, Number(result.lastInsertRowid))!, again: false };
@@ -189,8 +224,12 @@ export function settleProposal(
     `UPDATE proposals SET status = ?, decided_at = ?, decided_by = ?, decision_note = ?, result = ?, told_agent = 0 WHERE id = ?`,
   ).run(
     outcome.status, now(), outcome.by, outcome.note ? outcome.note.slice(0, 500) : null,
-    outcome.result === undefined ? null : JSON.stringify(outcome.result).slice(0, 20_000), id,
+    outcome.result === undefined ? null : sealJsonText(RESULT_PURPOSE, JSON.stringify(outcome.result).slice(0, 20_000)), id,
   );
+  // Nothing runs from a turned-down, taken-back or lapsed proposal's arguments
+  // again, so they are slimmed and scrubbed. An approved one's are kept whole
+  // (sealed, as at filing): they are the record of what was carried out. A
+  // failed one's are kept whole too, because the owner may try it again.
   if (CLOSED.has(outcome.status)) slimArguments(store, [id]);
   store.touch();
   return getProposal(store, id)!;
@@ -205,9 +244,30 @@ const CLOSED = new Set<ProposalStatus>(['rejected', 'withdrawn', 'expired']);
  * bytes are dropped with its name and type kept, so that an agent asking for
  * a great deal and taking it back cannot fill the disk.
  */
+const SECRET_FIELD = /password|passwd|secret|token|api[_-]?key|apikey|webhook|credential|authorization/i;
+
+/** A secret is scrubbed by name, never by length: a short password is a password whole. */
+function scrubbedValue(key: string, value: unknown): unknown {
+  if (!SECRET_FIELD.test(key) || typeof value !== 'string' || value === '') return value;
+  return { secret: true };
+}
+
 export function slimmed(args: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(args)) {
+    const scrubbed = scrubbedValue(key, value);
+    if (scrubbed !== value) { out[key] = scrubbed; continue; }
+    if (key === 'mailbox' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const mailbox = { ...(value as Record<string, unknown>) };
+      mailbox['password'] = scrubbedValue('password', mailbox['password']);
+      out[key] = mailbox;
+      continue;
+    }
+    if (key === 'values' && value && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] = Object.fromEntries(Object.entries(value as Record<string, unknown>)
+        .map(([innerKey, inner]) => [innerKey, scrubbedValue(innerKey, inner)]));
+      continue;
+    }
     if (key === 'attachments' && Array.isArray(value)) {
       out[key] = value.slice(0, 50).map((file) => {
         const named = file && typeof file === 'object' ? file as Record<string, unknown> : {};
@@ -278,10 +338,14 @@ function slimArguments(store: StateStore, ids: number[]): void {
   const write = store.sql.prepare('UPDATE proposals SET args = ? WHERE id = ?');
   for (const id of ids) {
     const row = read.get(id) as Record<string, unknown> | undefined;
-    if (!row || typeof row['args'] !== 'string' || row['args'].length <= KEPT_VALUE_CHARS) continue;
+    if (!row || typeof row['args'] !== 'string') continue;
     let args: Record<string, unknown>;
-    try { args = JSON.parse(row['args']) as Record<string, unknown>; } catch { args = {}; }
-    write.run(JSON.stringify(slimmed(args)), id);
+    try {
+      args = JSON.parse(openJsonText(ARGS_PURPOSE, row['args'])) as Record<string, unknown>;
+    } catch {
+      continue; // unreadable (a lost key): leave it sealed rather than replace it with nothing
+    }
+    write.run(sealJsonText(ARGS_PURPOSE, JSON.stringify(slimmed(args))), id);
   }
 }
 
