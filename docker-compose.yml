@@ -7,11 +7,11 @@
 # currently only TRUSTED_PROXY, below; unset it means false.
 services:
   mailsift:
-    # The published image, pinned to a release (0.2.1 exists on GHCR).
-    # To upgrade: change the tag here, then `docker compose pull` — with a
-    # pinned tag Compose will not re-pull on its own. See
-    # docker-compose.build.yml to build from this checkout instead.
-    image: ghcr.io/itswl/mailsift:0.2.1
+    # The published image, pinned to a release. To upgrade: change the tag
+    # here, then `docker compose pull` — with a pinned tag Compose will not
+    # re-pull on its own. See docker-compose.build.yml to build from this
+    # checkout instead.
+    image: ghcr.io/itswl/mailsift:0.6.0
     container_name: mailsift
     restart: unless-stopped
     init: true
