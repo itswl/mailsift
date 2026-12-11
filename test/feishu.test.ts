@@ -45,6 +45,14 @@ describe('self-contained cards', () => {
     expect(cardTitle(buildCard(makeMessage({ inSpam: true, folder: 'Junk' }), makeResult()))).toContain('Recovered from spam');
   });
 
+  it('leads a code title with the code, and ends it with the spam mark', () => {
+    const title = cardTitle(buildCard(
+      makeMessage({ inSpam: true, folder: 'Junk' }),
+      makeResult({ importance: 'warning', sensitiveVerification: true, verificationCode: '208282', deadline: '' }),
+    ));
+    expect(title).toBe('🟠 208282 验证码邮件 [Recovered from spam]');
+  });
+
   it('colors by importance', () => {
     const color = (imp: 'critical' | 'info'): unknown =>
       (buildCard(makeMessage(), makeResult({ importance: imp }))['card'] as { header: { template: string } }).header.template;
@@ -90,7 +98,7 @@ describe('self-contained cards', () => {
       makeMessage({ subject: '验证码', body: '您的验证码是 227857' }),
       makeResult({ importance: 'warning', sensitiveVerification: true, verificationCode: '227857', deadline: '' }),
     );
-    expect(cardTitle(card)).toBe('🟠 验证码邮件 227857');
+    expect(cardTitle(card)).toBe('🟠 227857 验证码邮件');
     const body = cardBody(card);
     expect(body.startsWith('🔐 **验证码** 227857')).toBe(true);
     expect(body).not.toContain('`227857`');

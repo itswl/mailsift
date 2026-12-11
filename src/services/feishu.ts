@@ -88,12 +88,13 @@ export function buildCard(message: MailMessage, result: TriageResult): Record<st
     };
   }
 
-  const spamTag = message.inSpam ? '[Recovered from spam] ' : '';
+  const spamSuffix = message.inSpam ? ' [Recovered from spam]' : '';
   const subject = isSensitiveVerification ? SENSITIVE_WORDS[kind].subject : message.subject;
-  // A verification code belongs in the title: it is the whole message, and the
-  // header is the largest, always-visible line on a phone notification.
-  const codeSuffix = isSensitiveVerification && verificationCode ? ` ${verificationCode}` : '';
-  const title = `${PREFIX[result.importance] ?? ''} ${spamTag}${subject}${codeSuffix}`.slice(0, 200);
+  // A verification code leads the title: it is the whole message, and the
+  // header is the largest, always-visible line on a phone notification — a
+  // clipped title must lose the subject's end, never the code.
+  const codePrefix = isSensitiveVerification && verificationCode ? `${verificationCode} ` : '';
+  const title = `${PREFIX[result.importance] ?? ''} ${codePrefix}${subject}${spamSuffix}`.slice(0, 200);
 
   const lines: string[] = [];
   if (isSensitiveVerification) {
