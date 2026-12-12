@@ -871,8 +871,9 @@ function labelBonus(lower: string, start: number, end: number, floor: number): {
       evidence = [{ rule: 'weakLabel', detail: weak, points: 25 }];
     }
   }
-  // "322435 是你的 Zoom 验证码": the label follows, joined by a copula.
-  if (best < 50 && /^\s*(?:是|is\b)/i.test(after)) {
+  // "322435 是你的 Zoom 验证码" and "123827 as your verification code": the
+  // label follows, joined by a copula or an "as your" bridge.
+  if (best < 50 && /^\s*(?:是|is\b|as\s+(?:your|the)\b|[:：=])/i.test(after)) {
     const followed = STRONG_LABELS.find((label) => after.includes(label));
     if (followed) {
       best = 50;
@@ -905,6 +906,18 @@ const SPLIT_CODE_BONUS = 25;
 /** A value that turns up more than once in a mail is more likely its code. */
 const REPEATED: Evidence = { rule: 'repeated', points: 20 };
 
+/** Digit groups of seven-plus digits in all ("(888) 823-4502", "+1 650 252 0000"): a phone number, whatever role a group could play alone. */
+const PHONE_LIKE = /(?:\+\d{1,3}[\s.-]?)?\(?\d{2,4}\)?(?:[\s.-]+\d{2,4}){1,3}/g;
+
+function inPhoneSequence(subjectText: string, start: number, end: number): boolean {
+  for (const match of subjectText.matchAll(PHONE_LIKE)) {
+    const spanStart = match.index!;
+    const spanEnd = spanStart + match[0].length;
+    if (start >= spanStart && end <= spanEnd && match[0].replace(/\D/g, '').length >= 7) return true;
+  }
+  return false;
+}
+
 function scoreCandidate(
   text: string,
   lower: string,
@@ -923,7 +936,11 @@ function scoreCandidate(
   };
   if (bonus) note('split', bonus);
   const inSubject = start < subjectLength;
-  if (inSubject) note('inSubject', 90);
+  // A phone number in the subject ("收到来自 (888) 823-4502 的新短信") puts its
+  // last group exactly where a code in the subject would sit. Digit groups
+  // totalling seven or more are a number being called, not a code being
+  // announced: no inSubject points for a group inside one.
+  if (inSubject && !inPhoneSequence(text.slice(0, subjectLength), start, end)) note('inSubject', 90);
   const label = labelBonus(lower, start, end, inSubject ? 0 : subjectLength + 1);
   score += label.score;
   evidence.push(...label.evidence);

@@ -455,6 +455,28 @@ describe('how the HTML sets a code or a button apart', () => {
   });
 });
 
+describe('a forwarded text message is not a code in its subject', () => {
+  // Google Voice forwards an SMS as mail whose subject names the sender's
+  // number: "收到来自 (888) 823-4502 的新短信". The last group of that number
+  // used to outscore the real code in the body.
+  const subject = '收到来自 (888) 823-4502 的新短信';
+  const body = '<https://voice.google.com> [Lark]Use 123827 as your verification code, valid for 10 minutes.';
+
+  it('reads the code the body announces, not the phone number in the subject', () => {
+    expect(extractVerificationCode(subject, body)).toBe('123827');
+  });
+
+  it('finds nothing when the subject phone number is the only digit group', () => {
+    // A code mail by its words (the gate opens), but the only digits anywhere
+    // are the sender's number in the subject.
+    expect(extractVerificationCode(subject, 'Your verification code expired earlier today.')).toBeUndefined();
+  });
+
+  it('still takes a real code shown in a subject', () => {
+    expect(extractVerificationCode('482913 is your Instagram code', 'hello')).toBe('482913');
+  });
+});
+
 describe('recognise, with why', () => {
   it('names the word that opened the gate and the label that scored the code', () => {
     const found = recognise('Your GitHub code', 'Your verification code is 482913. It expires in 10 minutes.');
