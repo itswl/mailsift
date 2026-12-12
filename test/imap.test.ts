@@ -217,6 +217,9 @@ const fake = vi.hoisted(() => {
 });
 
 vi.mock('imapflow', () => ({ ImapFlow: fake.ImapFlow }));
+// No DNS in these tests: the pinning lookup's cold/warm variance would
+// otherwise eat the sign-in spacing the tests below measure.
+vi.mock('../src/host-pin.js', () => ({ pinHost: async (host: string) => ({ host }) }));
 // A mailbox that signs in with a token gets one here without a token file or a provider.
 const tokens = vi.hoisted(() => ({ asked: 0 }));
 vi.mock('../src/imap/auth.js', async (original) => ({

@@ -186,6 +186,9 @@ const fake = vi.hoisted(() => {
 });
 
 vi.mock('imapflow', () => ({ ImapFlow: fake.ImapFlow }));
+// No DNS in these tests: the pinning lookup's cold/warm variance would
+// otherwise eat the sign-in spacing the tests below measure.
+vi.mock('../src/host-pin.js', () => ({ pinHost: async (host: string) => ({ host }) }));
 
 import { applyMailActions, applyWebMailAction, fetchAttachmentManifestByMessageId, fetchReadableByMessageId, LiveMailError } from '../src/imap/client.js';
 import { closeSessions, ownConnections, resumeConnecting, setSignInGap } from '../src/imap/connection.js';
